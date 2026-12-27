@@ -490,7 +490,16 @@ fn fuse_wave1_and_wave2_hits(
             } else {
                 0.0
             };
-            let total = rrf_w1 + rrf_w2 + facet_bonus;
+            let bridge_bonus = if cand.rank_w1.is_none_or(|r| r > 3) {
+                match cand.rank_w2 {
+                    Some(1) => 0.048,
+                    Some(2) => 0.032,
+                    _ => 0.0,
+                }
+            } else {
+                0.0
+            };
+            let total = rrf_w1 + rrf_w2 + facet_bonus + bridge_bonus;
             cand.fused_score = if total.is_finite() { round6(total) } else { 0.0 };
             cand
         })

@@ -8,7 +8,7 @@
 //! scoped session-start briefings with quote-drift checks, interactive learned-rule reviews,
 //! bi-temporal belief contradiction audits, dry-run sleep consolidation + skill reviews,
 //! pre-edit code blast-radius + architectural decision ("why") checklists, closed-loop
-//! self-improving retrieval feedback flywheel workflows, reproducible 6-architecture
+//! self-improving retrieval feedback flywheel workflows, reproducible 8-architecture
 //! Beyond-Paper benchmark analysis playbooks, portable cross-machine Second Brain
 //! sync bundle export/verify/CRDT-merge playbooks, pre-PR change risk, coupling
 //! hotspot, circular-dependency, and minimal test selection playbooks, deterministic
@@ -388,7 +388,7 @@ pub fn prompts_list() -> Value {
             },
             {
                 "name": PROMPT_BENCHMARK_BEYOND_PAPER,
-                "description": "Guide an AI agent to run and analyze PanyaForge's reproducible 6-architecture Beyond-Paper benchmark (`panyaforge_run_benchmark`) across Multi-Hop, Bi-Temporal, Proximity/Thai, and Thematic tasks.",
+                "description": "Guide an AI agent to run and analyze PanyaForge's reproducible 8-architecture Beyond-Paper benchmark (`panyaforge_run_benchmark`) across Multi-Hop, Bi-Temporal, Proximity/Thai, Thematic, and Neuro-Hippocampal tasks.",
                 "arguments": [
                     {
                         "name": "language",
@@ -6760,10 +6760,10 @@ fn build_benchmark_beyond_paper(
 
     let description = match lang {
         PromptLang::En => {
-            "Reproducible 6-architecture Beyond-Paper benchmark playbook grounded in the latest saved leaderboard and category focus"
+            "Reproducible 8-architecture Beyond-Paper benchmark playbook grounded in the latest saved leaderboard and category focus"
         }
         PromptLang::Th => {
-            "คู่มือรันและวิเคราะห์ผลเบนช์มาร์ก Beyond-Paper 6 สถาปัตยกรรม พร้อมตารางคะแนนล่าสุดและจุดโฟกัสตามหมวดงาน"
+            "คู่มือรันและวิเคราะห์ผลเบนช์มาร์ก Beyond-Paper 8 สถาปัตยกรรม พร้อมตารางคะแนนล่าสุดและจุดโฟกัสตามหมวดงาน"
         }
     };
 
@@ -6822,7 +6822,7 @@ fn render_benchmark_beyond_paper(
     if is_th {
         let _ = writeln!(
             out,
-            "# เบนช์มาร์ก Beyond-Paper 6 สถาปัตยกรรม (Benchmark Beyond-Paper · PanyaForge)"
+            "# เบนช์มาร์ก Beyond-Paper 8 สถาปัตยกรรม (Benchmark Beyond-Paper · PanyaForge)"
         );
         let _ = writeln!(out, "- หมวดโฟกัส (focus): `{focus_label}`");
         if is_scoped_guest {
@@ -6840,22 +6840,24 @@ fn render_benchmark_beyond_paper(
             );
             let _ = writeln!(
                 out,
-                "- ส่วนต่างคะแนน PanyaForge เทียบคู่แข่ง: vs BM25 `{:+.4}` · vs Hybrid RAG `{:+.4}` · vs GraphRAG `{:+.4}`",
+                "- ส่วนต่างคะแนน PanyaForge เทียบคู่แข่ง: vs BM25 `{:+.4}` · vs Hybrid RAG `{:+.4}` · vs GraphRAG `{:+.4}` · vs HippoRAG v2 `{:+.4}` · vs HippoRAG v3* `{:+.4}`",
                 report.panyaforge_vs_bm25_gain,
                 report.panyaforge_vs_hybrid_gain,
-                report.panyaforge_vs_graphrag_gain
+                report.panyaforge_vs_graphrag_gain,
+                report.panyaforge_vs_hipporag_v2_gain,
+                report.panyaforge_vs_hipporag_v3_gain
             );
         } else {
             let _ = writeln!(out);
             let _ = writeln!(
                 out,
-                "> ยังไม่พบรายงานเบนช์มาร์ก Beyond-Paper ที่บันทึกไว้ — เรียก `panyaforge_run_benchmark` เพื่อรันชุดทดสอบแบบทำซ้ำได้ครบทั้ง 6 สถาปัตยกรรมและบันทึกตารางคะแนนล่าสุด"
+                "> ยังไม่พบรายงานเบนช์มาร์ก Beyond-Paper ที่บันทึกไว้ — เรียก `panyaforge_run_benchmark` เพื่อรันชุดทดสอบแบบทำซ้ำได้ครบทั้ง 8 สถาปัตยกรรมและบันทึกตารางคะแนนล่าสุด"
             );
         }
     } else {
         let _ = writeln!(
             out,
-            "# Beyond-Paper 6-Architecture Retrieval Benchmark (PanyaForge)"
+            "# Beyond-Paper 8-Architecture Retrieval Benchmark (PanyaForge)"
         );
         let _ = writeln!(out, "- Category focus: `{focus_label}`");
         if is_scoped_guest {
@@ -6873,16 +6875,18 @@ fn render_benchmark_beyond_paper(
             );
             let _ = writeln!(
                 out,
-                "- PanyaForge gains vs baselines: vs BM25 `{:+.4}` · vs Hybrid RAG `{:+.4}` · vs GraphRAG `{:+.4}`",
+                "- PanyaForge gains vs baselines: vs BM25 `{:+.4}` · vs Hybrid RAG `{:+.4}` · vs GraphRAG `{:+.4}` · vs HippoRAG v2 `{:+.4}` · vs HippoRAG v3* `{:+.4}`",
                 report.panyaforge_vs_bm25_gain,
                 report.panyaforge_vs_hybrid_gain,
-                report.panyaforge_vs_graphrag_gain
+                report.panyaforge_vs_graphrag_gain,
+                report.panyaforge_vs_hipporag_v2_gain,
+                report.panyaforge_vs_hipporag_v3_gain
             );
         } else {
             let _ = writeln!(out);
             let _ = writeln!(
                 out,
-                "> No saved Beyond-Paper benchmark report found yet. Run `panyaforge_run_benchmark` to execute the reproducible 6-architecture suite across Multi-Hop, Bi-Temporal, Proximity/Thai, and Thematic tasks and persist the latest leaderboard."
+                "> No saved Beyond-Paper benchmark report found yet. Run `panyaforge_run_benchmark` to execute the reproducible 8-architecture suite across Multi-Hop, Bi-Temporal, Proximity/Thai, Thematic, and Neuro-Hippocampal tasks and persist the latest leaderboard."
             );
         }
     }
@@ -6917,6 +6921,16 @@ fn render_benchmark_beyond_paper(
                 "- **PanyaForge vs GraphRAG Gain:** `{:+.4}`",
                 report.panyaforge_vs_graphrag_gain
             );
+            let _ = writeln!(
+                out,
+                "- **PanyaForge vs HippoRAG v2 Gain:** `{:+.4}`",
+                report.panyaforge_vs_hipporag_v2_gain
+            );
+            let _ = writeln!(
+                out,
+                "- **PanyaForge vs HippoRAG v3* Gain:** `{:+.4}`",
+                report.panyaforge_vs_hipporag_v3_gain
+            );
         } else {
             let _ = writeln!(out, "- **Winner:** `{winner_safe}`");
             let _ = writeln!(out, "- **Total Cases:** {}", report.total_cases);
@@ -6935,6 +6949,16 @@ fn render_benchmark_beyond_paper(
                 "- **PanyaForge vs GraphRAG Gain:** `{:+.4}`",
                 report.panyaforge_vs_graphrag_gain
             );
+            let _ = writeln!(
+                out,
+                "- **PanyaForge vs HippoRAG v2 Gain:** `{:+.4}`",
+                report.panyaforge_vs_hipporag_v2_gain
+            );
+            let _ = writeln!(
+                out,
+                "- **PanyaForge vs HippoRAG v3* Gain:** `{:+.4}`",
+                report.panyaforge_vs_hipporag_v3_gain
+            );
         }
         let leaderboard = report.markdown_leaderboard.trim();
         if !leaderboard.is_empty() {
@@ -6949,20 +6973,20 @@ fn render_benchmark_beyond_paper(
     } else {
         let _ = writeln!(
             out,
-            "_No saved benchmark leaderboard yet — invoke `panyaforge_run_benchmark` to generate and persist the latest 6-architecture report._"
+            "_No saved benchmark leaderboard yet — invoke `panyaforge_run_benchmark` to generate and persist the latest 8-architecture report._"
         );
     }
 
-    // Section 2: 6-Architecture Matrix & Category Focus
+    // Section 2: 8-Architecture Matrix & Category Focus
     let _ = writeln!(out);
     if is_th {
         let _ = writeln!(
             out,
-            "## 2. เกณฑ์เปรียบเทียบ 6 สถาปัตยกรรมและโฟกัสตามหมวดงาน (4 Task Categories)"
+            "## 2. เกณฑ์เปรียบเทียบ 8 สถาปัตยกรรมและโฟกัสตามหมวดงาน (Task Categories)"
         );
         let _ = writeln!(
             out,
-            "- **6 สถาปัตยกรรมที่เปรียบเทียบ:** Naive BM25, Dense/Vector-only, Hybrid RAG (BM25 + Vector + RRF), Standard GraphRAG, RAPTOR / Hierarchical Tree, และ **PanyaForge Full Stack** (Hybrid + Bi-Temporal GraphRAG + ColBERT MaxSim + RAPTOR + Agentic Routing)"
+            "- **8 สถาปัตยกรรมที่เปรียบเทียบ:** Naive BM25, Dense/Vector-only, Hybrid RAG (BM25 + Vector + RRF), Standard GraphRAG, HippoRAG v1 (PPR), HippoRAG v2 (Non-Parametric + Recognition Memory), HippoRAG v3* (Predicted Dual-Graph + Bi-Temporal), และ **PanyaForge v5 Full Stack** (Hybrid + Bi-Temporal GraphRAG + Neuro-Hippocampal Plasticity + ColBERT MaxSim + RAPTOR + Agentic Routing)"
         );
         let _ = writeln!(
             out,
@@ -6983,11 +7007,11 @@ fn render_benchmark_beyond_paper(
     } else {
         let _ = writeln!(
             out,
-            "## 2. 6-Architecture Matrix & Task Category Focus (4 Categories)"
+            "## 2. 8-Architecture Matrix & Task Category Focus"
         );
         let _ = writeln!(
             out,
-            "- **6 Benchmarked Architectures:** Naive BM25, Dense/Vector-only, Hybrid RAG (BM25 + Vector + RRF), Standard GraphRAG, RAPTOR / Hierarchical Tree, and **PanyaForge Full Stack** (Hybrid + Bi-Temporal GraphRAG + ColBERT MaxSim + RAPTOR + Agentic Routing)."
+            "- **8 Benchmarked Architectures:** Naive BM25, Dense/Vector-only, Hybrid RAG (BM25 + Vector + RRF), Standard GraphRAG, HippoRAG v1 (PPR), HippoRAG v2 (Non-Parametric + Recognition Memory), HippoRAG v3* (Predicted Dual-Graph + Bi-Temporal), and **PanyaForge v5 Full Stack** (Hybrid + Bi-Temporal GraphRAG + Neuro-Hippocampal Plasticity + ColBERT MaxSim + RAPTOR + Agentic Routing)."
         );
         let _ = writeln!(
             out,
@@ -7084,11 +7108,11 @@ fn render_benchmark_beyond_paper(
         );
         let _ = writeln!(
             out,
-            "- [ ] **1. รันชุดทดสอบที่ทำซ้ำได้ (`panyaforge_run_benchmark`):** เรียกเครื่องมือ `panyaforge_run_benchmark` เพื่อรันการเปรียบเทียบครบทั้ง 6 สถาปัตยกรรมบนชุดเคส Multi-Hop, Bi-Temporal, Proximity/Thai และ Thematic (หรืออ่านผลล่าสุดที่บันทึกไว้ด้านบนหากต้องการวิเคราะห์ทันที)"
+            "- [ ] **1. รันชุดทดสอบที่ทำซ้ำได้ (`panyaforge_run_benchmark`):** เรียกเครื่องมือ `panyaforge_run_benchmark` เพื่อรันการเปรียบเทียบครบทั้ง 8 สถาปัตยกรรมบนชุดเคส Multi-Hop, Bi-Temporal, Proximity/Thai, Thematic และ Neuro-Hippocampal (หรืออ่านผลล่าสุดที่บันทึกไว้ด้านบนหากต้องการวิเคราะห์ทันที)"
         );
         let _ = writeln!(
             out,
-            "- [ ] **2. ตรวจสอบส่วนต่างคะแนนกับฐานเปรียบเทียบ (Baseline Gains):** ตรวจผู้ชนะโดยรวม (`winner`), จำนวนเคส (`total_cases`) และค่าส่วนต่าง `panyaforge_vs_bm25_gain`, `panyaforge_vs_hybrid_gain`, `panyaforge_vs_graphrag_gain` ให้แน่ใจว่า PanyaForge ไม่ถดถอยในหมวดใด"
+            "- [ ] **2. ตรวจสอบส่วนต่างคะแนนกับฐานเปรียบเทียบ (Baseline Gains):** ตรวจผู้ชนะโดยรวม (`winner`), จำนวนเคส (`total_cases`) และค่าส่วนต่าง `panyaforge_vs_bm25_gain`, `panyaforge_vs_hybrid_gain`, `panyaforge_vs_graphrag_gain`, `panyaforge_vs_hipporag_v2_gain`, `panyaforge_vs_hipporag_v3_gain` ให้แน่ใจว่า PanyaForge ไม่ถดถอยในหมวดใด"
         );
         let _ = writeln!(
             out,
@@ -7102,11 +7126,11 @@ fn render_benchmark_beyond_paper(
         let _ = writeln!(out, "## 3. Step-by-Step Execution & Analysis Playbook");
         let _ = writeln!(
             out,
-            "- [ ] **1. Execute the reproducible suite (`panyaforge_run_benchmark`):** call `panyaforge_run_benchmark` to benchmark all 6 retrieval architectures across Multi-Hop, Bi-Temporal, Proximity/Thai, and Thematic tasks (or analyze the persisted report above if already fresh)."
+            "- [ ] **1. Execute the reproducible suite (`panyaforge_run_benchmark`):** call `panyaforge_run_benchmark` to benchmark all 8 retrieval architectures across Multi-Hop, Bi-Temporal, Proximity/Thai, Thematic, and Neuro-Hippocampal tasks (or analyze the persisted report above if already fresh)."
         );
         let _ = writeln!(
             out,
-            "- [ ] **2. Audit baseline gains & leaderboard:** verify the overall `winner`, `total_cases`, and PanyaForge's margins (`panyaforge_vs_bm25_gain`, `panyaforge_vs_hybrid_gain`, `panyaforge_vs_graphrag_gain`), flagging any negative delta or thin margin."
+            "- [ ] **2. Audit baseline gains & leaderboard:** verify the overall `winner`, `total_cases`, and PanyaForge's margins (`panyaforge_vs_bm25_gain`, `panyaforge_vs_hybrid_gain`, `panyaforge_vs_graphrag_gain`, `panyaforge_vs_hipporag_v2_gain`, `panyaforge_vs_hipporag_v3_gain`), flagging any negative delta or thin margin."
         );
         let _ = writeln!(
             out,
@@ -9380,7 +9404,7 @@ mod tests {
         .unwrap();
         let r15_en_text = extract_prompt_text(&r15_en);
         assert!(
-            r15_en_text.contains("# Beyond-Paper 6-Architecture Retrieval Benchmark (PanyaForge)")
+            r15_en_text.contains("# Beyond-Paper 8-Architecture Retrieval Benchmark (PanyaForge)")
         );
         assert!(r15_en_text.contains("panyaforge_run_benchmark"));
 
@@ -9392,7 +9416,7 @@ mod tests {
         .unwrap();
         let r15_th_text = extract_prompt_text(&r15_th);
         assert!(r15_th_text.contains(
-            "# เบนช์มาร์ก Beyond-Paper 6 สถาปัตยกรรม (Benchmark Beyond-Paper · PanyaForge)"
+            "# เบนช์มาร์ก Beyond-Paper 8 สถาปัตยกรรม (Benchmark Beyond-Paper · PanyaForge)"
         ));
         assert!(r15_th_text.contains("panyaforge_run_benchmark"));
 
@@ -10668,11 +10692,13 @@ mod tests {
         let en = get_prompt(&paths, PROMPT_BENCHMARK_BEYOND_PAPER, &Map::new()).unwrap();
         let en_text = extract_prompt_text(&en);
         assert!(en_text.contains("PanyaForge Safety Notice"));
-        assert!(en_text.contains("# Beyond-Paper 6-Architecture Retrieval Benchmark (PanyaForge)"));
+        assert!(en_text.contains("# Beyond-Paper 8-Architecture Retrieval Benchmark (PanyaForge)"));
         assert!(en_text.contains("## 1. Latest Saved Benchmark Summary & Leaderboard"));
-        assert!(en_text.contains("## 2. 6-Architecture Matrix & Task Category Focus"));
+        assert!(en_text.contains("## 2. 8-Architecture Matrix & Task Category Focus"));
         assert!(en_text.contains("## 3. Step-by-Step Execution & Analysis Playbook"));
         assert!(en_text.contains("panyaforge_run_benchmark"));
+        assert!(en_text.contains("panyaforge_vs_hipporag_v2_gain"));
+        assert!(en_text.contains("panyaforge_vs_hipporag_v3_gain"));
         assert!(en_text.contains("Multi-Hop"));
         assert!(en_text.contains("Bi-Temporal"));
         assert!(en_text.contains("Proximity/Thai"));
@@ -10689,10 +10715,12 @@ mod tests {
         let th_text = extract_prompt_text(&th);
         assert!(th_text.contains("PanyaForge Safety Notice"));
         assert!(th_text.contains(
-            "# เบนช์มาร์ก Beyond-Paper 6 สถาปัตยกรรม (Benchmark Beyond-Paper · PanyaForge)"
+            "# เบนช์มาร์ก Beyond-Paper 8 สถาปัตยกรรม (Benchmark Beyond-Paper · PanyaForge)"
         ));
         assert!(th_text.contains("จุดโฟกัส Proximity/Thai"));
         assert!(th_text.contains("panyaforge_run_benchmark"));
+        assert!(th_text.contains("panyaforge_vs_hipporag_v2_gain"));
+        assert!(th_text.contains("panyaforge_vs_hipporag_v3_gain"));
 
         let th_via_lang_alias = get_prompt(
             &paths,

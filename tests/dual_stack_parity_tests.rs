@@ -251,6 +251,29 @@ fn e2e_benchmark_determinism_fingerprint_and_spdx_batch_gate() {
     )
     .expect("run_beyond_paper_benchmark should succeed");
 
+    assert_eq!(
+        report.architectures.len(),
+        8,
+        "beyond-paper benchmark must evaluate 8 architectures"
+    );
+    assert_eq!(
+        report.category_breakdown.len(),
+        7,
+        "beyond-paper benchmark must cover 7 categories"
+    );
+    assert_eq!(
+        report.total_cases, 28,
+        "beyond-paper benchmark must evaluate 28 cases"
+    );
+    assert!(
+        report.panyaforge_vs_hipporag_v2_gain.is_finite(),
+        "panyaforge_vs_hipporag_v2_gain must be finite"
+    );
+    assert!(
+        report.panyaforge_vs_hipporag_v3_gain.is_finite(),
+        "panyaforge_vs_hipporag_v3_gain must be finite"
+    );
+
     let fingerprint = verify_benchmark_determinism_fingerprint(&report);
     assert_eq!(
         fingerprint.len(),

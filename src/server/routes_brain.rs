@@ -32,7 +32,7 @@ use crate::brain::{
     BlackboardEntry, BlackboardPostRequest, ConsolidationConfig, ConsolidationReport,
     NoseKnowsExportConfig, NoseKnowsExportReport, WatchConfig, WatchState, WatchSyncReport,
 };
-use crate::bridge::benchmark::BenchmarkConfig;
+use crate::bridge::benchmark::{BenchmarkArchitecture, BenchmarkConfig};
 use crate::bridge::flywheel::{FeedbackKind, FlywheelRunConfig, LogFeedbackRequest};
 use crate::config::StorePaths;
 use crate::graphrag::graph::{UiGraphEdge, UiGraphNode};
@@ -3991,15 +3991,26 @@ async fn get_beyond_paper_summary(
         let latest_benchmark = if is_guest {
             None
         } else {
-            crate::brain::latest_benchmark_summary(&paths).map(
-                |(winner, panyaforge_overall, gain_vs_hybrid)| {
+            crate::bridge::benchmark::load_latest_benchmark(&paths)
+                .ok()
+                .flatten()
+                .map(|report| {
+                    let panyaforge_overall = report
+                        .architectures
+                        .iter()
+                        .find(|m| m.architecture == BenchmarkArchitecture::PanyaforgeFullStack)
+                        .map_or(0.0, |m| m.overall_score);
                     json!({
-                        "winner": winner,
+                        "winner": report.winner,
                         "panyaforge_overall": panyaforge_overall,
-                        "gain_vs_hybrid": gain_vs_hybrid,
+                        "gain_vs_hybrid": report.panyaforge_vs_hybrid_gain,
+                        "vs_hipporag_v1_gain": report.panyaforge_vs_hipporag_v1_gain,
+                        "vs_hipporag_v2_gain": report.panyaforge_vs_hipporag_v2_gain,
+                        "vs_hipporag_v3_gain": report.panyaforge_vs_hipporag_v3_gain,
+                        "architectures_count": report.architectures.len(),
+                        "total_cases": report.total_cases,
                     })
-                },
-            )
+                })
         };
 
         Ok(json!({
@@ -12477,7 +12488,26 @@ mod tests {
         let Json(admin_summary) = get_beyond_paper_summary(State(state.clone()), None)
             .await
             .unwrap();
-        assert!(admin_summary["summary"]["latest_benchmark"].is_object());
+        let latest_bench = &admin_summary["summary"]["latest_benchmark"];
+        assert!(latest_bench.is_object());
+        assert!(latest_bench["winner"].is_string());
+        assert!(latest_bench["panyaforge_overall"]
+            .as_f64()
+            .is_some_and(f64::is_finite));
+        assert!(latest_bench["gain_vs_hybrid"]
+            .as_f64()
+            .is_some_and(f64::is_finite));
+        assert!(latest_bench["vs_hipporag_v1_gain"]
+            .as_f64()
+            .is_some_and(f64::is_finite));
+        assert!(latest_bench["vs_hipporag_v2_gain"]
+            .as_f64()
+            .is_some_and(f64::is_finite));
+        assert!(latest_bench["vs_hipporag_v3_gain"]
+            .as_f64()
+            .is_some_and(f64::is_finite));
+        assert_eq!(latest_bench["architectures_count"], json!(8));
+        assert_eq!(latest_bench["total_cases"], json!(28));
         let Json(guest_summary) = get_beyond_paper_summary(State(state), alpha_ro)
             .await
             .unwrap();

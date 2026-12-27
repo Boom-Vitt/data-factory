@@ -872,7 +872,7 @@ const RAPTOR_MIN_CHUNKS_THRESHOLD: usize = 10;
 /// Builds concise bilingual (EN + TH) governance recommendations by inspecting
 /// pending self-learning drafts, folder exclusions, scoped guest tokens, any local
 /// approved 500k+ corpus catalog, RAPTOR hierarchical summary tree, Code Impact
-/// Index, Closed-Loop Retrieval Flywheel readiness, Beyond-Paper 6-architecture
+/// Index, Closed-Loop Retrieval Flywheel readiness, Beyond-Paper 8-architecture
 /// benchmark baseline, Portable Brain Sync readiness, Hallucination Guardrail
 /// verification readiness, and Knowledge Gap & Workflow Audit readiness.
 pub fn build_governance_recommendations(paths: &StorePaths) -> Vec<serde_json::Value> {
@@ -1290,10 +1290,10 @@ fn build_benchmark_governance_card(
         Some((winner, panyaforge_overall, gain_vs_hybrid)) => (
             "ready",
             format!(
-                "Beyond-Paper 6-architecture RAG benchmark baseline is recorded (winner: {winner}, PanyaForge overall: {panyaforge_overall:.3}, gain vs hybrid: {gain_vs_hybrid:+.3}), verifying reproducible retrieval quality across Thai/English and multi-hop queries."
+                "Beyond-Paper 8-architecture RAG benchmark baseline is recorded (winner: {winner}, PanyaForge overall: {panyaforge_overall:.3}, gain vs hybrid: {gain_vs_hybrid:+.3}), verifying reproducible retrieval quality across 7 task categories including Thai/English and multi-hop queries."
             ),
             format!(
-                "บันทึกผลเกณฑ์มาตรฐานการทดสอบ RAG 6 สถาปัตยกรรมแล้ว (ผู้ชนะ: {winner}, คะแนนรวม PanyaForge: {panyaforge_overall:.3}, ส่วนต่างเทียบ Hybrid: {gain_vs_hybrid:+.3}) ยืนยันคุณภาพการค้นหาที่ทำซ้ำได้ทั้งภาษาไทย/อังกฤษและคำถามหลายขั้นตอน"
+                "บันทึกผลเกณฑ์มาตรฐานการทดสอบ RAG 8 สถาปัตยกรรมแล้ว (ผู้ชนะ: {winner}, คะแนนรวม PanyaForge: {panyaforge_overall:.3}, ส่วนต่างเทียบ Hybrid: {gain_vs_hybrid:+.3}) ยืนยันคุณภาพการค้นหาที่ทำซ้ำได้ครบ 7 หมวดงาน ทั้งภาษาไทย/อังกฤษและคำถามหลายขั้นตอน"
             ),
             "Re-run `panyaforge bridge benchmark` or invoke MCP `panyaforge_run_benchmark` after corpus, chunking, or flywheel updates to confirm gains remain regression-free.",
             "รัน `panyaforge bridge benchmark` หรือเรียก MCP `panyaforge_run_benchmark` ซ้ำหลังอัปเดตคลังข้อมูล การแบ่งชิ้นส่วน หรือรอบ Flywheel เพื่อยืนยันว่าคุณภาพไม่ถดถอย",
@@ -1306,8 +1306,8 @@ fn build_benchmark_governance_card(
         ),
         None => (
             "recommended",
-            "No Beyond-Paper 6-architecture RAG benchmark baseline has been recorded yet. Running the reproducible suite compares BM25, Dense Vector, Naive Hybrid RRF, GraphRAG, HippoRAG PPR, and PanyaForge Full Stack.".to_string(),
-            "ยังไม่ได้บันทึกผลเกณฑ์มาตรฐานการทดสอบ RAG 6 สถาปัตยกรรม (Beyond-Paper Benchmark) การรันชุดทดสอบที่ทำซ้ำได้จะเปรียบเทียบ BM25, Dense Vector, Naive Hybrid RRF, GraphRAG, HippoRAG PPR และ PanyaForge Full Stack".to_string(),
+            "No Beyond-Paper 8-architecture RAG benchmark baseline has been recorded yet. Running the reproducible 8-Architecture × 7-Category (28-case) Arena compares BM25, Dense Vector, Naive Hybrid RRF, GraphRAG, HippoRAG v1, HippoRAG v2 ICML'25, Predicted HippoRAG v3, and PanyaForge v5 Full-Stack.".to_string(),
+            "ยังไม่ได้บันทึกผลเกณฑ์มาตรฐานการทดสอบ RAG 8 สถาปัตยกรรม (Beyond-Paper Benchmark) การรันสนามทดสอบ 8 สถาปัตยกรรม × 7 หมวดงาน (28 เคส) ที่ทำซ้ำได้จะเปรียบเทียบ BM25, Dense Vector, Naive Hybrid RRF, GraphRAG, HippoRAG v1, HippoRAG v2 ICML'25, Predicted HippoRAG v3 และ PanyaForge v5 Full-Stack".to_string(),
             "Run `panyaforge bridge benchmark` or call MCP `panyaforge_run_benchmark` to establish a reproducible baseline report.",
             "รัน `panyaforge bridge benchmark` หรือเรียก MCP `panyaforge_run_benchmark` เพื่อสร้างรายงานเกณฑ์มาตรฐานที่ทำซ้ำได้",
             json!({
@@ -1323,8 +1323,8 @@ fn build_benchmark_governance_card(
         "id": "benchmark_baseline",
         "category": "governance",
         "status": status,
-        "title_en": "Beyond-Paper 6-Architecture Benchmark Baseline",
-        "title_th": "เกณฑ์มาตรฐานการทดสอบ 6 สถาปัตยกรรม (Beyond-Paper Benchmark)",
+        "title_en": "Beyond-Paper 8-Architecture Benchmark Baseline",
+        "title_th": "เกณฑ์มาตรฐานการทดสอบ 8 สถาปัตยกรรม (Beyond-Paper Benchmark)",
         "what_en": what_en,
         "what_th": what_th,
         "next_en": next_en,
@@ -2748,6 +2748,10 @@ mod tests {
         )
         .unwrap();
         assert!(paths.evals.join("latest_benchmark.json").is_file());
+        assert_eq!(report.architectures.len(), 8);
+        assert_eq!(report.category_breakdown.len(), 7);
+        assert_eq!(report.total_cases, 28);
+        assert!(report.panyaforge_vs_hipporag_v2_gain.is_finite());
 
         let ready_cards = build_governance_recommendations(&paths);
         assert_governance_cards_bilingual_and_clean(&ready_cards);

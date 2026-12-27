@@ -208,8 +208,8 @@ pub fn resources_list() -> Value {
             },
             {
                 "uri": "panyaforge://brain/benchmark/latest",
-                "name": "Beyond-Paper 6-Architecture Benchmark Report",
-                "description": "Latest reproducible 6-architecture retrieval benchmark comparing BM25, Dense Vector, Naive Hybrid RRF, GraphRAG, HippoRAG PPR, and PanyaForge Full Stack.",
+                "name": "Beyond-Paper 8-Architecture Benchmark Report",
+                "description": "Latest reproducible 8-Architecture × 7-Category Benchmark Arena comparing BM25, Dense Vector, Naive Hybrid RRF, GraphRAG, HippoRAG v1, HippoRAG v2 ICML'25, Predicted HippoRAG v3, and PanyaForge v5 Full-Stack.",
                 "mimeType": MIME_JSON
             },
             {
@@ -5421,10 +5421,10 @@ mod tests {
             .iter()
             .find(|r| r["uri"] == uri)
             .expect("missing benchmark latest static resource");
-        assert_eq!(entry["name"], "Beyond-Paper 6-Architecture Benchmark Report");
+        assert_eq!(entry["name"], "Beyond-Paper 8-Architecture Benchmark Report");
         assert_eq!(
             entry["description"],
-            "Latest reproducible 6-architecture retrieval benchmark comparing BM25, Dense Vector, Naive Hybrid RRF, GraphRAG, HippoRAG PPR, and PanyaForge Full Stack."
+            "Latest reproducible 8-Architecture × 7-Category Benchmark Arena comparing BM25, Dense Vector, Naive Hybrid RRF, GraphRAG, HippoRAG v1, HippoRAG v2 ICML'25, Predicted HippoRAG v3, and PanyaForge v5 Full-Stack."
         );
         assert_eq!(entry["mimeType"], MIME_JSON);
 

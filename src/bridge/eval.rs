@@ -8,6 +8,7 @@
 //! along with a bounded JSONL history in `paths.evals / "rag_eval_history.jsonl"`.
 
 use crate::brain::ingest::load_chunks;
+use crate::brain::tokens::narrow_scopes;
 use crate::brain::types::{
     BrainChunk, BrainDocKind, GraphClaim, GraphCommunity, GraphEntity, GraphQueryRequest,
     KnowledgeGraphSnapshot, PackedCitation, PackedContext, RagEvalCase, RagEvalCaseScore,
@@ -55,6 +56,12 @@ const ALL_RETRIEVAL_MODES: [RetrievalMode; 6] = [
     RetrievalMode::GraphLocal,
     RetrievalMode::GraphGlobal,
     RetrievalMode::GraphHybrid,
+];
+const HIPPO_ABLATION_MODES: [&str; 4] = [
+    "hippo_v2",
+    "hippo_conductance",
+    "hippo_multires",
+    "hippo_wave2",
 ];
 
 const EN_STOPWORDS: &[&str] = &[
@@ -743,6 +750,33 @@ pub fn evaluate_mode_by_name_scoped(
         }
         other => anyhow::bail!("unsupported evaluation retrieval mode: {other}"),
     }
+}
+
+/// Evaluates `cases` across the 4 progressive Neuro-Hippocampal retrieval
+/// generations (`hippo_v2`, `hippo_conductance`, `hippo_multires`,
+/// `hippo_wave2`) in deterministic order under strict fail-closed scope
+/// narrowing via [`narrow_scopes`] without writing graph or evaluation
+/// artifacts to disk.
+pub fn run_hippo_ablation_matrix_scoped(
+    paths: &StorePaths,
+    cases: &[RagEvalCase],
+    top_k: usize,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Vec<(String, RagEvalReport)>> {
+    let effective_scopes = narrow_scopes(None, allowed_scopes)?;
+    let mut results = Vec::with_capacity(HIPPO_ABLATION_MODES.len());
+    for mode_name in HIPPO_ABLATION_MODES {
+        let report = evaluate_mode_by_name_scoped(
+            paths,
+            cases,
+            mode_name,
+            top_k,
+            effective_scopes.as_deref(),
+        )
+        .with_context(|| format!("Hippo ablation matrix failed for mode {mode_name}"))?;
+        results.push((mode_name.to_string(), report));
+    }
+    Ok(results)
 }
 
 /// Evaluates `cases` against the Second Brain using the specified [`RetrievalMode`]
@@ -4859,5 +4893,122 @@ mod tests {
         );
         assert!(!paths.evals.join(LATEST_RAG_EVAL_FILE).exists());
         assert!(evaluate_mode_by_name_scoped(&paths, &cases, "unknown_mode", 5, None).is_err());
+    }
+
+    #[test]
+    fn test_phase47_run_hippo_ablation_matrix_scoped_zero_writes() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+
+        let alpha_dir = dir.path().join("alpha_notes");
+        let beta_dir = dir.path().join("beta_notes");
+        fs::create_dir_all(&alpha_dir).unwrap();
+        fs::create_dir_all(&beta_dir).unwrap();
+
+        fs::write(
+            alpha_dir.join("alpha_meridian.md"),
+            "# Alpha Meridian Architecture\n\nMeridianCore uses QuantumLattice to route multi-hop passages inside the alpha workspace.\n",
+        )
+        .unwrap();
+        fs::write(
+            beta_dir.join("beta_cobalt.md"),
+            "# Beta Cobalt Vault\n\nCobaltLedger protects VelvetCipher inside the isolated beta workspace.\n",
+        )
+        .unwrap();
+
+        crate::brain::ingest::ingest_single_path(&paths, &alpha_dir, "alpha", false).unwrap();
+        crate::brain::ingest::ingest_single_path(&paths, &beta_dir, "beta", false).unwrap();
+
+        let all_chunks = load_chunks(&paths).unwrap();
+        let alpha_doc_id = all_chunks
+            .iter()
+            .find(|c| c.namespace == "alpha")
+            .expect("alpha chunk ingested")
+            .doc_id
+            .clone();
+        let beta_doc_id = all_chunks
+            .iter()
+            .find(|c| c.namespace == "beta")
+            .expect("beta chunk ingested")
+            .doc_id
+            .clone();
+
+        let cases = [
+            RagEvalCase {
+                query: "MeridianCore QuantumLattice multi-hop passages".to_string(),
+                expected_doc_ids: vec![alpha_doc_id],
+                expected_keywords: vec!["meridiancore".to_string(), "quantumlattice".to_string()],
+                reference_answer: Some(
+                    "MeridianCore uses QuantumLattice to route multi-hop passages.".to_string(),
+                ),
+                candidate_answer: None,
+            },
+            RagEvalCase {
+                query: "CobaltLedger VelvetCipher isolated beta".to_string(),
+                expected_doc_ids: vec![beta_doc_id],
+                expected_keywords: vec!["cobaltledger".to_string(), "velvetcipher".to_string()],
+                reference_answer: Some("CobaltLedger protects VelvetCipher.".to_string()),
+                candidate_answer: None,
+            },
+        ];
+
+        let hippo_graph_path = crate::graphrag::hippo::hippo_dual_graph_path(&paths);
+        assert!(!hippo_graph_path.exists());
+        let graph_entries_before = fs::read_dir(&paths.graph).unwrap().count();
+        let evals_entries_before = fs::read_dir(&paths.evals).unwrap().count();
+
+        // Empty allowlist must fail closed via narrow_scopes(None, Some(&[])).
+        assert!(run_hippo_ablation_matrix_scoped(&paths, &cases, 5, Some(&[])).is_err());
+
+        let alpha_scopes = ["alpha".to_string()];
+        let matrix =
+            run_hippo_ablation_matrix_scoped(&paths, &cases, 5, Some(alpha_scopes.as_slice()))
+                .unwrap();
+
+        let mode_names: Vec<&str> = matrix.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            mode_names,
+            [
+                "hippo_v2",
+                "hippo_conductance",
+                "hippo_multires",
+                "hippo_wave2",
+            ]
+        );
+
+        for (mode_name, report) in &matrix {
+            assert_eq!(report.top_k, 5);
+            assert_eq!(report.total_cases, 2);
+            assert_eq!(report.cases.len(), 2);
+            assert_finite_unit_metrics(report);
+            assert!(
+                report.cases[0].recall_at_k > 0.0,
+                "{mode_name} should retrieve alpha doc in alpha scope"
+            );
+            assert!(
+                report.cases[0].mrr > 0.0,
+                "{mode_name} should rank alpha doc with positive MRR"
+            );
+            assert_eq!(
+                report.cases[1].recall_at_k, 0.0,
+                "{mode_name} must not leak beta doc into alpha scope"
+            );
+            assert_eq!(report.cases[1].precision_at_k, 0.0);
+            assert_eq!(report.cases[1].mrr, 0.0);
+        }
+
+        // Ablation matrix must perform zero disk writes for graph or eval artifacts.
+        assert!(!hippo_graph_path.exists());
+        assert_eq!(
+            fs::read_dir(&paths.graph).unwrap().count(),
+            graph_entries_before
+        );
+        assert_eq!(
+            fs::read_dir(&paths.evals).unwrap().count(),
+            evals_entries_before
+        );
+        assert!(!paths.evals.join(LATEST_RAG_EVAL_FILE).exists());
+        assert!(!rag_eval_history_path(&paths).exists());
     }
 }

@@ -5162,17 +5162,20 @@ pub fn run_bridge_command(paths: &StorePaths, cmd: BridgeCommand) -> Result<()> 
                         Ok(())
                     } else {
                         println!(
-                            "Beyond-Paper RAG Benchmark [{}] (ผลการทดสอบ 6 สถาปัตยกรรม): winner={} | cases={} | architectures={}",
+                            "Beyond-Paper RAG Benchmark [{}] (ผลการทดสอบ {} สถาปัตยกรรม): winner={} | cases={} | architectures={}",
                             report.benchmark_id,
+                            report.architectures.len(),
                             report.winner,
                             report.total_cases,
                             report.architectures.len()
                         );
                         println!(
-                            "PanyaForge Gains (ส่วนต่างคะแนน): vs BM25={:+.3}, vs Hybrid={:+.3}, vs GraphRAG={:+.3}",
+                            "PanyaForge Gains (ส่วนต่างคะแนน): vs BM25={:+.3}, vs Hybrid RRF={:+.3}, vs GraphRAG={:+.3}, vs HippoRAG v2={:+.3}, vs HippoRAG v3*={:+.3}",
                             report.panyaforge_vs_bm25_gain,
                             report.panyaforge_vs_hybrid_gain,
-                            report.panyaforge_vs_graphrag_gain
+                            report.panyaforge_vs_graphrag_gain,
+                            report.panyaforge_vs_hipporag_v2_gain,
+                            report.panyaforge_vs_hipporag_v3_gain
                         );
                         println!("{}", report.markdown_leaderboard);
                         Ok(())
@@ -5204,10 +5207,12 @@ pub fn run_bridge_command(paths: &StorePaths, cmd: BridgeCommand) -> Result<()> 
                                     report.architectures.len()
                                 );
                                 println!(
-                                    "PanyaForge Gains (ส่วนต่างคะแนน): vs BM25={:+.3}, vs Hybrid={:+.3}, vs GraphRAG={:+.3}",
+                                    "PanyaForge Gains (ส่วนต่างคะแนน): vs BM25={:+.3}, vs Hybrid RRF={:+.3}, vs GraphRAG={:+.3}, vs HippoRAG v2={:+.3}, vs HippoRAG v3*={:+.3}",
                                     report.panyaforge_vs_bm25_gain,
                                     report.panyaforge_vs_hybrid_gain,
-                                    report.panyaforge_vs_graphrag_gain
+                                    report.panyaforge_vs_graphrag_gain,
+                                    report.panyaforge_vs_hipporag_v2_gain,
+                                    report.panyaforge_vs_hipporag_v3_gain
                                 );
                                 println!("{}", report.markdown_leaderboard);
                             }

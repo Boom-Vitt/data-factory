@@ -10,6 +10,10 @@
 //!   requests to validated upstream inference engines.
 
 pub mod benchmark;
+pub mod benchmark_v5_cases;
+pub mod benchmark_v5_corpus;
+pub mod benchmark_v5_report;
+pub mod benchmark_v5_runners;
 pub mod datasets;
 pub mod eval;
 pub mod flywheel;
