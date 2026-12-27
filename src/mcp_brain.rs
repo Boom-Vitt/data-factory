@@ -2093,43 +2093,63 @@ pub fn brain_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "panyaforge_hippo_graph",
-            "description": "Build, inspect, or query PanyaForge's Bipartite Phrase+Passage+Synonymy Dual-Graph (HippoRAG v2/v3-grade). Actions: 'stats' (read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), or 'build' (admin-only full build & persist).",
+            "description": "Build, inspect, or query PanyaForge's Bipartite Phrase+Passage+Synonymy Dual-Graph (HippoRAG v2/v3-grade). Actions: 'stats' (read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), 'conductance' (read-only, scoped, zero disk writes; Relation-Typed Bi-Temporal Conductance + Pattern Separation PPR), or 'build' (admin-only full build & persist).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["stats", "query", "build"],
+                        "enum": ["stats", "query", "conductance", "build"],
                         "default": "stats",
-                        "description": "Hippo dual-graph operation: 'stats' (default; read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), or 'build' (admin-only; full build and persist to graph/hippo_dual_graph.json)"
+                        "description": "Hippo dual-graph operation: 'stats' (default; read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), 'conductance' (read-only, scoped, zero disk writes; Relation-Typed Bi-Temporal Conductance + Dentate-Gyrus Pattern Separation PPR), or 'build' (admin-only; full build and persist to graph/hippo_dual_graph.json)"
                     },
                     "namespace": {
                         "type": "string",
-                        "description": "Optional namespace/scope filter for action='stats' or action='query' (max 128 chars; fail-closed against guest token allowed_scopes)"
+                        "description": "Optional namespace/scope filter for action='stats', action='query', or action='conductance' (max 128 chars; fail-closed against guest token allowed_scopes)"
                     },
                     "query": {
                         "type": "string",
-                        "description": "Query text required when action='query' (non-empty; max 4096 bytes)"
+                        "description": "Query text required when action='query' or action='conductance' (non-empty; max 4096 bytes)"
                     },
                     "mode": {
                         "type": "string",
                         "enum": ["enhanced", "v2"],
                         "default": "enhanced",
-                        "description": "Retrieval mode for action='query': 'enhanced' (default; PanyaForge bi-temporal + hub-damped dual-graph) or 'v2' (faithful HippoRAG v2)"
+                        "description": "Retrieval mode for action='query' or action='conductance': 'enhanced' (default; PanyaForge bi-temporal + hub-damped dual-graph) or 'v2' (faithful HippoRAG v2)"
                     },
                     "top_k": {
                         "type": "integer",
                         "default": 8,
                         "minimum": 1,
                         "maximum": crate::graphrag::hippo::MAX_HIPPO_TOP_K,
-                        "description": "Maximum ranked passages to return for action='query' (1..=50, default 8)"
+                        "description": "Maximum ranked passages to return for action='query' or action='conductance' (1..=50, default 8)"
                     },
                     "passage_weight": {
                         "type": "number",
                         "default": 0.22,
                         "minimum": 0.0,
                         "maximum": 1.0,
-                        "description": "Direct query-to-passage seed weight relative to phrase/triple seeds for action='query' (0.0..=1.0, default 0.22)"
+                        "description": "Direct query-to-passage seed weight relative to phrase/triple seeds for action='query' or action='conductance' (0.0..=1.0, default 0.22)"
+                    },
+                    "intent": {
+                        "type": "string",
+                        "description": "Optional explicit query intent override for action='conductance' (temporal, causal, multi_hop, thematic, code_impact, procedural, balanced); auto-classified when omitted"
+                    },
+                    "as_of": {
+                        "type": "string",
+                        "description": "Optional ISO-8601 date (YYYY-MM-DD) or RFC3339 timestamp for bi-temporal time-travel filtering in action='conductance'"
+                    },
+                    "enable_pattern_separation": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Enable Dentate-Gyrus Pattern Separation (hub inhibition + near-duplicate orthogonalization) for action='conductance' (default true)"
+                    },
+                    "hub_inhibition_strength": {
+                        "type": "number",
+                        "default": 0.65,
+                        "minimum": 0.0,
+                        "maximum": 0.9,
+                        "description": "GABAergic-style hub inhibition strength in [0.0, 0.9] for action='conductance' when pattern separation is enabled (default 0.65)"
                     }
                 }
             }
@@ -5864,6 +5884,98 @@ fn handle_hippo_graph(
             }
             tool_structured_result(value)
         }
+        "conductance" => {
+            let effective_scopes =
+                crate::brain::tokens::narrow_scopes(namespace, auth.allowed_scopes())
+                    .map_err(|e| format!("hippo conductance query failed: {e}"))?;
+            let query = require_non_empty_string(args, "query")?;
+            if query.len() > crate::graphrag::hippo::MAX_HIPPO_QUERY_BYTES {
+                return Err(format!(
+                    "argument 'query' exceeds maximum length of {} bytes",
+                    crate::graphrag::hippo::MAX_HIPPO_QUERY_BYTES
+                ));
+            }
+            let mode = match optional_string(args, "mode")? {
+                Some(raw) => parse_hippo_retrieval_mode(raw)?,
+                None => crate::graphrag::hippo::HippoRetrievalMode::PanyaForgeEnhanced,
+            };
+            let top_k = optional_usize_clamped(
+                args,
+                "top_k",
+                8,
+                1,
+                crate::graphrag::hippo::MAX_HIPPO_TOP_K,
+            )?;
+            let passage_node_weight =
+                optional_f64_clamped(args, "passage_weight", 0.22, 0.0, 1.0)?;
+            let intent_override = match optional_string(args, "intent")? {
+                Some(raw) => Some(
+                    crate::graphrag::hippo::HippoQueryIntent::parse_intent(raw).ok_or_else(
+                        || {
+                            format!(
+                                "unknown hippo query intent '{}'; valid values: temporal, causal, multi_hop, thematic, code_impact, procedural, balanced",
+                                crate::redact::redact(raw)
+                            )
+                        },
+                    )?,
+                ),
+                None => None,
+            };
+            let as_of = optional_string(args, "as_of")?;
+            if let Some(ts) = as_of {
+                check_max_chars(ts, "as_of", MAX_TIME_TRAVEL_TIMESTAMP_CHARS)?;
+            }
+            let enable_pattern_separation =
+                optional_bool(args, "enable_pattern_separation", true)?;
+            let hub_inhibition_strength =
+                optional_f64_clamped(args, "hub_inhibition_strength", 0.65, 0.0, 0.9)?;
+
+            let creq = crate::graphrag::hippo::ConductanceQueryRequest {
+                base: crate::graphrag::hippo::HippoQueryRequest {
+                    query: query.to_string(),
+                    mode,
+                    top_k,
+                    namespace: namespace.map(str::to_string),
+                    passage_node_weight,
+                    ..Default::default()
+                },
+                intent_override,
+                as_of: as_of.map(str::to_string),
+                enable_typed_conductance: true,
+                pattern_separation: crate::graphrag::hippo::PatternSeparationConfig {
+                    enabled: enable_pattern_separation,
+                    hub_inhibition_strength,
+                    ..Default::default()
+                },
+            };
+            let cresp = crate::graphrag::hippo::query_hippo_conductance_scoped(
+                paths,
+                &creq,
+                auth.allowed_scopes(),
+            )
+            .map_err(|e| format!("hippo conductance query failed: {e}"))?;
+            let detected_intent = serde_json::to_value(cresp.detected_intent)
+                .map_err(|e| format!("serialize hippo conductance intent failed: {e}"))?;
+            let conductance_profile = serde_json::to_value(&cresp.conductance_profile)
+                .map_err(|e| format!("serialize hippo conductance profile failed: {e}"))?;
+            let pattern_separation = serde_json::to_value(&cresp.pattern_separation)
+                .map_err(|e| format!("serialize hippo pattern separation failed: {e}"))?;
+            let response = serde_json::to_value(&cresp.response)
+                .map_err(|e| format!("serialize hippo conductance response failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "conductance",
+                "namespace": namespace,
+                "scopes": effective_scopes,
+                "persisted": crate::graphrag::hippo::hippo_dual_graph_path(paths).is_file(),
+                "detected_intent": detected_intent,
+                "intent_confidence": cresp.intent_confidence,
+                "intent_cues": cresp.intent_cues,
+                "conductance_profile": conductance_profile,
+                "pattern_separation": pattern_separation,
+                "as_of": cresp.as_of,
+                "response": response,
+            }))
+        }
         "stats" => {
             let effective_scopes =
                 crate::brain::tokens::narrow_scopes(namespace, auth.allowed_scopes())
@@ -6704,9 +6816,10 @@ fn parse_hippo_graph_action(raw: &str) -> Result<&'static str, String> {
     match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
         "stats" => Ok("stats"),
         "query" => Ok("query"),
+        "conductance" => Ok("conductance"),
         "build" => Ok("build"),
         _ => Err(format!(
-            "unknown hippo graph action '{}'; valid values: stats, query, build",
+            "unknown hippo graph action '{}'; valid values: stats, query, conductance, build",
             crate::redact::redact(raw.trim())
         )),
     }
@@ -14880,12 +14993,12 @@ mod tests {
             .expect("panyaforge_hippo_graph definition must exist");
         assert_eq!(
             hippo_def["description"],
-            json!("Build, inspect, or query PanyaForge's Bipartite Phrase+Passage+Synonymy Dual-Graph (HippoRAG v2/v3-grade). Actions: 'stats' (read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), or 'build' (admin-only full build & persist).")
+            json!("Build, inspect, or query PanyaForge's Bipartite Phrase+Passage+Synonymy Dual-Graph (HippoRAG v2/v3-grade). Actions: 'stats' (read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), 'conductance' (read-only, scoped, zero disk writes; Relation-Typed Bi-Temporal Conductance + Pattern Separation PPR), or 'build' (admin-only full build & persist).")
         );
         let hippo_props = &hippo_def["inputSchema"]["properties"];
         assert_eq!(
             hippo_props["action"]["enum"],
-            json!(["stats", "query", "build"])
+            json!(["stats", "query", "conductance", "build"])
         );
         assert_eq!(hippo_props["action"]["default"], json!("stats"));
         assert_eq!(hippo_props["namespace"]["type"], json!("string"));
@@ -14896,6 +15009,24 @@ mod tests {
         assert_eq!(hippo_props["top_k"]["default"], json!(8));
         assert_eq!(hippo_props["passage_weight"]["type"], json!("number"));
         assert_eq!(hippo_props["passage_weight"]["default"], json!(0.22));
+        assert_eq!(hippo_props["intent"]["type"], json!("string"));
+        assert_eq!(hippo_props["as_of"]["type"], json!("string"));
+        assert_eq!(
+            hippo_props["enable_pattern_separation"]["type"],
+            json!("boolean")
+        );
+        assert_eq!(
+            hippo_props["enable_pattern_separation"]["default"],
+            json!(true)
+        );
+        assert_eq!(
+            hippo_props["hub_inhibition_strength"]["type"],
+            json!("number")
+        );
+        assert_eq!(
+            hippo_props["hub_inhibition_strength"]["default"],
+            json!(0.65)
+        );
 
         let dir = tempdir().unwrap();
         let paths = StorePaths::from_root(dir.path().to_path_buf());
@@ -15324,5 +15455,150 @@ mod tests {
                 .is_some_and(|hits| hits.iter().any(|h| h["namespace"] == json!("personal"))),
             "master query should retrieve personal namespace hit"
         );
+    }
+
+    #[test]
+    fn test_phase43_hippo_graph_tool_conductance_scoped_zero_writes_and_as_of() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Acme Payment Gateway",
+                "content": "AcmeGateway connects PaymentLedger to SettlementEngine using mTLS.",
+                "kind": "decision",
+                "namespace": "work"
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Weekend Garden Plan",
+                "content": "WeekendGarden grows ThaiBasil and CherryTomatoes on the balcony.",
+                "kind": "semantic",
+                "namespace": "personal"
+            }),
+        );
+
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-p43-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let empty_guest = AuthContext::Guest {
+            token_id: "tok-p43-empty".to_string(),
+            label: "empty".to_string(),
+            scopes: vec![],
+            permission: TokenPermission::ReadOnly,
+        };
+
+        // 1. Validation: missing query and unknown intent fail cleanly.
+        let missing_query = call_scoped_err(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "conductance" }),
+            &guest_ro,
+        );
+        assert!(missing_query.contains("query"));
+
+        let bad_intent = call_scoped_err(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "conductance", "query": "AcmeGateway", "intent": "bogus" }),
+            &guest_ro,
+        );
+        assert!(bad_intent.contains("unknown hippo query intent"));
+
+        // 2. Scoped ReadOnly guest conductance query succeeds with future as_of, zero leaks, zero writes.
+        let res = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({
+                "action": "conductance",
+                "query": "Why did AcmeGateway connect to SettlementEngine?",
+                "intent": "causal",
+                "as_of": "2099-01-01",
+                "enable_pattern_separation": true,
+                "hub_inhibition_strength": 0.65,
+                "top_k": 4
+            }),
+            &guest_ro,
+        );
+        let sc = &res["structuredContent"];
+        assert_eq!(sc["action"], json!("conductance"));
+        assert_eq!(sc["detected_intent"], json!("causal"));
+        assert!(sc["intent_confidence"].is_f64());
+        assert!(sc["conductance_profile"].is_object());
+        assert!(sc["pattern_separation"].is_object());
+        assert_eq!(sc["as_of"], json!("2099-01-01"));
+        assert_eq!(sc["scopes"], json!(["work"]));
+        assert_eq!(sc["persisted"], json!(false));
+
+        let hits = sc["response"]["hits"]
+            .as_array()
+            .expect("response.hits must be array");
+        assert!(!hits.is_empty(), "scoped work conductance query should return hits");
+        for hit in hits {
+            assert_eq!(hit["namespace"], json!("work"));
+        }
+        let text = res["content"][0]["text"].as_str().unwrap_or("");
+        assert!(!text.contains("WeekendGarden") && !text.contains("ThaiBasil"));
+
+        // 3. Historical as_of before document creation filters out future passages.
+        let past = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({
+                "action": "conductance",
+                "query": "AcmeGateway SettlementEngine",
+                "as_of": "2000-01-01",
+                "top_k": 4
+            }),
+            &guest_ro,
+        );
+        let past_sc = &past["structuredContent"];
+        assert_eq!(past_sc["as_of"], json!("2000-01-01"));
+        assert!(
+            past_sc["response"]["hits"]
+                .as_array()
+                .is_some_and(|h| h.is_empty()),
+            "as_of before document timestamps must filter out newer passages"
+        );
+        assert!(
+            past_sc["pattern_separation"]["as_of_filtered_passages"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1,
+            "as_of_filtered_passages must count filtered passages"
+        );
+
+        // 4. Out-of-scope explicit namespace and empty-scope guest fail closed.
+        let oos_err = call_scoped_err(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({
+                "action": "conductance",
+                "query": "WeekendGarden",
+                "namespace": "personal"
+            }),
+            &guest_ro,
+        );
+        assert!(oos_err.contains("forbidden"));
+
+        let empty_err = call_scoped_err(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "conductance", "query": "AcmeGateway" }),
+            &empty_guest,
+        );
+        assert!(empty_err.contains("forbidden"));
+
+        // 5. Strict zero disk writes for ReadOnly guest.
+        assert!(!crate::graphrag::hippo::hippo_dual_graph_path(&paths).exists());
+        assert!(!crate::graphrag::graph::graph_file_path(&paths).exists());
     }
 }

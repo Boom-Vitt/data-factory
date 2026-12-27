@@ -922,6 +922,21 @@ pub enum GraphCommand {
         /// Passage reset seed weight relative to phrase seeds [0.0..=1.0]
         #[arg(long, default_value_t = 0.22)]
         passage_weight: f64,
+        /// Optional Phase 43 query intent override (temporal, causal, multihop, thematic, code, procedural, balanced)
+        #[arg(long)]
+        intent: Option<String>,
+        /// Optional ISO-8601 date (YYYY-MM-DD) or RFC3339 timestamp for bi-temporal time-travel PPR
+        #[arg(long)]
+        as_of: Option<String>,
+        /// Enable Phase 43 relation-typed conductance + Dentate-Gyrus pattern separation
+        #[arg(long)]
+        conductance: bool,
+        /// Disable Dentate-Gyrus hub inhibition & hit orthogonalization
+        #[arg(long)]
+        no_pattern_separation: bool,
+        /// Dentate-Gyrus hub inhibition strength [0.0..=0.9]
+        #[arg(long, default_value_t = 0.65)]
+        hub_inhibition: f64,
         /// Output JSON
         #[arg(long)]
         json: bool,
@@ -4030,9 +4045,14 @@ pub fn run_graph_command(paths: &StorePaths, cmd: GraphCommand) -> Result<()> {
             top_k,
             namespace,
             passage_weight,
+            intent,
+            as_of,
+            conductance,
+            no_pattern_separation,
+            hub_inhibition,
             json,
         } => {
-            let req = crate::graphrag::hippo::HippoQueryRequest {
+            let base_req = crate::graphrag::hippo::HippoQueryRequest {
                 query,
                 mode: crate::graphrag::hippo::HippoRetrievalMode::parse_mode(&mode),
                 top_k,
@@ -4042,7 +4062,84 @@ pub fn run_graph_command(paths: &StorePaths, cmd: GraphCommand) -> Result<()> {
                 passage_node_weight: passage_weight,
                 ..Default::default()
             };
-            let resp = crate::graphrag::hippo::query_hippo_scoped(paths, &req, None)?;
+
+            if conductance || intent.is_some() || as_of.is_some() || no_pattern_separation {
+                let intent_override = match intent
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(raw) => match crate::graphrag::hippo::HippoQueryIntent::parse_intent(raw) {
+                        Some(parsed) => Some(parsed),
+                        None => bail!(
+                            "unsupported --intent '{raw}'; expected one of: temporal, causal, multihop, thematic, code, procedural, balanced"
+                        ),
+                    },
+                    None => None,
+                };
+                let creq = crate::graphrag::hippo::ConductanceQueryRequest {
+                    base: base_req,
+                    intent_override,
+                    as_of: as_of
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                    enable_typed_conductance: true,
+                    pattern_separation: crate::graphrag::hippo::PatternSeparationConfig {
+                        enabled: !no_pattern_separation,
+                        hub_inhibition_strength: hub_inhibition,
+                        ..Default::default()
+                    },
+                };
+                let cresp =
+                    crate::graphrag::hippo::query_hippo_conductance_scoped(paths, &creq, None)?;
+                if json {
+                    return print_json(&cresp);
+                }
+                let resp = &cresp.response;
+                let as_of_label = cresp.as_of.as_deref().unwrap_or("live");
+                println!(
+                    "HippoRAG Conductance Query [mode={}, intent={} ({:.2}), as_of={}] in {} ms (ppr_iters={}, entropy={:.3}, seeds={} phrases / {} passages)",
+                    resp.mode.as_str(),
+                    cresp.detected_intent.as_str(),
+                    cresp.intent_confidence,
+                    as_of_label,
+                    resp.elapsed_ms,
+                    resp.ppr_iterations,
+                    resp.ppr_entropy,
+                    resp.phrase_seed_count,
+                    resp.passage_seed_count,
+                );
+                if !cresp.intent_cues.is_empty() {
+                    println!("Intent cues: {}", cresp.intent_cues.join(", "));
+                }
+                let ps = &cresp.pattern_separation;
+                println!(
+                    "Pattern Separation [enabled={}]: inhibited_hubs={} (min_deg={}), orthogonalized_dups={}, superseded_attenuated={}, as_of_filtered={}",
+                    ps.enabled,
+                    ps.inhibited_hubs.len(),
+                    ps.hub_threshold_degree,
+                    ps.orthogonalized_duplicates,
+                    ps.superseded_edges_attenuated,
+                    ps.as_of_filtered_passages,
+                );
+                if !ps.inhibited_hubs.is_empty() {
+                    let hubs: Vec<String> = ps
+                        .inhibited_hubs
+                        .iter()
+                        .map(|h| {
+                            format!(
+                                "{} (deg={}, x{:.2})",
+                                h.surface, h.degree, h.conductance_factor
+                            )
+                        })
+                        .collect();
+                    println!("Inhibited hubs ({}): {}", hubs.len(), hubs.join(", "));
+                }
+                print_hippo_query_body(resp);
+                return Ok(());
+            }
+
+            let resp = crate::graphrag::hippo::query_hippo_scoped(paths, &base_req, None)?;
             if json {
                 return print_json(&resp);
             }
@@ -4055,58 +4152,57 @@ pub fn run_graph_command(paths: &StorePaths, cmd: GraphCommand) -> Result<()> {
                 resp.phrase_seed_count,
                 resp.passage_seed_count,
             );
-            println!(
-                "Recognition Memory: kept={} / candidates={} (pruned={}, hub_pruned={})",
-                resp.recognition.kept_triples.len(),
-                resp.recognition.candidate_count,
-                resp.recognition.pruned_count,
-                resp.recognition.hub_pruned_count,
-            );
-            if !resp.recognition.synonym_bridges_used.is_empty() {
-                let bridges: Vec<String> = resp
-                    .recognition
-                    .synonym_bridges_used
-                    .iter()
-                    .map(|b| {
-                        format!("{} <-> {} ({:.2})", b.from_phrase, b.to_phrase, b.similarity)
-                    })
-                    .collect();
-                println!("Synonym bridges ({}): {}", bridges.len(), bridges.join(", "));
-            }
-            if resp.hits.is_empty() {
-                println!("No matching passages found.");
-            } else {
-                println!("Top {} passage(s):", resp.hits.len());
-                for hit in &resp.hits {
-                    let superseded_tag = if hit.is_superseded {
-                        " [superseded]"
-                    } else {
-                        ""
-                    };
-                    println!(
-                        "  #{}. {} [{}] score={:.4} (ppr={:.4}, direct={:.4}, bridge={:.4}){}",
-                        hit.rank,
-                        hit.doc_title,
-                        hit.namespace,
-                        hit.score,
-                        hit.ppr_score,
-                        hit.direct_passage_score,
-                        hit.phrase_bridge_score,
-                        superseded_tag,
-                    );
-                    if !hit.preview.trim().is_empty() {
-                        println!(
-                            "      {}",
-                            one_line_snippet(&hit.preview, SNIPPET_MAX_CHARS)
-                        );
-                    }
-                }
-            }
-            if !resp.trace_en.trim().is_empty() {
-                println!("Trace: {}", resp.trace_en);
-            }
+            print_hippo_query_body(&resp);
             Ok(())
         }
+    }
+}
+
+fn print_hippo_query_body(resp: &crate::graphrag::hippo::HippoQueryResponse) {
+    println!(
+        "Recognition Memory: kept={} / candidates={} (pruned={}, hub_pruned={})",
+        resp.recognition.kept_triples.len(),
+        resp.recognition.candidate_count,
+        resp.recognition.pruned_count,
+        resp.recognition.hub_pruned_count,
+    );
+    if !resp.recognition.synonym_bridges_used.is_empty() {
+        let bridges: Vec<String> = resp
+            .recognition
+            .synonym_bridges_used
+            .iter()
+            .map(|b| format!("{} <-> {} ({:.2})", b.from_phrase, b.to_phrase, b.similarity))
+            .collect();
+        println!("Synonym bridges ({}): {}", bridges.len(), bridges.join(", "));
+    }
+    if resp.hits.is_empty() {
+        println!("No matching passages found.");
+    } else {
+        println!("Top {} passage(s):", resp.hits.len());
+        for hit in &resp.hits {
+            let superseded_tag = if hit.is_superseded {
+                " [superseded]"
+            } else {
+                ""
+            };
+            println!(
+                "  #{}. {} [{}] score={:.4} (ppr={:.4}, direct={:.4}, bridge={:.4}){}",
+                hit.rank,
+                hit.doc_title,
+                hit.namespace,
+                hit.score,
+                hit.ppr_score,
+                hit.direct_passage_score,
+                hit.phrase_bridge_score,
+                superseded_tag,
+            );
+            if !hit.preview.trim().is_empty() {
+                println!("      {}", one_line_snippet(&hit.preview, SNIPPET_MAX_CHARS));
+            }
+        }
+    }
+    if !resp.trace_en.trim().is_empty() {
+        println!("Trace: {}", resp.trace_en);
     }
 }
 

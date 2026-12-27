@@ -6,10 +6,14 @@
 
 pub mod adjacency;
 pub mod builder;
+pub mod conductance;
+pub mod conductance_types;
 pub mod explain;
+pub mod intent;
 pub mod passage_nodes;
 pub mod passage_seeder;
 pub mod patch;
+pub mod pattern_separation;
 pub mod persistence;
 pub mod phrase_index;
 pub mod ppr;
@@ -18,16 +22,21 @@ pub mod query_types;
 pub mod recognition;
 pub mod scoping;
 pub mod synonymy;
+pub mod temporal_filter;
 pub mod triple_scorer;
 pub mod triples;
 pub mod types;
 
 pub use adjacency::{build_hippo_adjacency, degree_of, directed_edge_count};
 pub use builder::{build_hippo_dual_graph, compute_dual_graph_stats};
-pub use explain::format_hippo_trace;
+pub use conductance::{query_hippo_conductance_scoped, query_hippo_with_conductance};
+pub use conductance_types::*;
+pub use explain::{format_conductance_trace, format_hippo_trace};
+pub use intent::classify_hippo_query_intent;
 pub use passage_nodes::passage_node_id;
 pub use passage_seeder::score_passages_for_query;
 pub use patch::patch_hippo_dual_graph_for_docs;
+pub use pattern_separation::{compute_hub_inhibition_map, orthogonalize_ranked_hits};
 pub use persistence::{
     hippo_dual_graph_path, load_hippo_dual_graph, load_or_build_hippo_dual_graph_with_persist,
     save_hippo_dual_graph,
@@ -39,6 +48,7 @@ pub use query_types::*;
 pub use recognition::filter_recognition_memory;
 pub use scoping::filter_hippo_dual_graph_by_scopes;
 pub use synonymy::build_synonymy_edges;
+pub use temporal_filter::{filter_dual_graph_as_of, parse_as_of_timestamp};
 pub use triple_scorer::score_triples_for_query;
 pub use types::*;
 

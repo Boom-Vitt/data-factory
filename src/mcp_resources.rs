@@ -56,6 +56,7 @@ const CODE_HOTSPOTS_LIMIT: usize = 15;
 const WORKFLOWS_MIN_OCCURRENCES: usize = 2;
 const WORKFLOWS_MAX_RESULTS: usize = 20;
 const KNOWLEDGE_GAPS_MAX_RESULTS: usize = 20;
+const HIPPO_STATS_TOP_HUBS_LIMIT: usize = 10;
 
 /// Returns the MCP `resources/list` response listing all static `panyaforge://` resources.
 pub fn resources_list() -> Value {
@@ -1119,15 +1120,34 @@ fn read_graph_hippo_stats(
 ) -> std::result::Result<Value, String> {
     let effective_scopes = crate::brain::tokens::narrow_scopes(None, allowed_scopes)
         .map_err(|e| format!("failed to validate hippo dual-graph scopes: {e}"))?;
-    let stats = match effective_scopes.as_deref() {
-        Some(scopes) => graphrag::hippo_dual_graph_stats_scoped(paths, Some(scopes))
-            .map_err(|e| format!("failed to compute scoped hippo dual-graph stats: {e}"))?,
-        None => graphrag::load_or_build_hippo_dual_graph_with_persist(paths, false)
-            .map_err(|e| format!("failed to load hippo dual-graph stats: {e}"))?
-            .stats,
+    let graph = graphrag::load_or_build_hippo_dual_graph_with_persist(paths, false)
+        .map_err(|e| format!("failed to load hippo dual-graph: {e}"))?;
+    let scoped_graph = match effective_scopes.as_deref() {
+        Some(scopes) => graphrag::hippo::filter_hippo_dual_graph_by_scopes(&graph, Some(scopes))
+            .map_err(|e| format!("failed to scope hippo dual-graph: {e}"))?,
+        None => graph,
     };
-    let payload = serde_json::to_value(&stats)
+    let (_inhibition_map, mut top_hubs, hub_threshold_degree) =
+        graphrag::hippo::compute_hub_inhibition_map(
+            &scoped_graph,
+            "",
+            &graphrag::hippo::PatternSeparationConfig::default(),
+        );
+    top_hubs.truncate(HIPPO_STATS_TOP_HUBS_LIMIT);
+
+    let mut payload = serde_json::to_value(&scoped_graph.stats)
         .map_err(|e| format!("failed to encode hippo dual-graph stats: {e}"))?;
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert(
+            "hub_threshold_degree".to_string(),
+            json!(hub_threshold_degree),
+        );
+        obj.insert(
+            "top_hubs".to_string(),
+            serde_json::to_value(&top_hubs)
+                .map_err(|e| format!("failed to encode hippo dual-graph top hubs: {e}"))?,
+        );
+    }
     json_resource(uri, payload)
 }
 
@@ -6369,6 +6389,11 @@ mod tests {
             let ns = stats["namespaces"].as_array().unwrap();
             assert!(ns.iter().any(|v| v == "work"));
             assert!(ns.iter().any(|v| v == "secret"));
+            assert!(stats["hub_threshold_degree"].is_u64());
+            let top_hubs = stats["top_hubs"]
+                .as_array()
+                .expect("top_hubs must be an array");
+            assert!(top_hubs.len() <= HIPPO_STATS_TOP_HUBS_LIMIT);
             assert!(!paths.graph.exists());
             assert!(!graphrag::hippo_dual_graph_path(&paths).exists());
         }
@@ -6396,6 +6421,11 @@ mod tests {
             let stats = parse_json_content(&res, uri);
             assert_eq!(stats["passage_count"], 1);
             assert_eq!(stats["namespaces"], json!(["work"]));
+            assert!(stats["hub_threshold_degree"].is_u64());
+            let top_hubs = stats["top_hubs"]
+                .as_array()
+                .expect("scoped top_hubs must be an array");
+            assert!(top_hubs.len() <= HIPPO_STATS_TOP_HUBS_LIMIT);
             assert!(!paths.graph.exists());
             assert!(!graphrag::hippo_dual_graph_path(&paths).exists());
         }
@@ -6434,5 +6464,122 @@ mod tests {
         let redacted_text = redacted_res["contents"][0]["text"].as_str().unwrap();
         assert!(!redacted_text.contains(fake_secret));
         assert!(redacted_text.contains("[REDACTED]"));
+
+        // 7. Phase 43: top_hubs detection is populated, capped at 10, strictly scoped, and zero-write
+        let hub_dir = tempdir().unwrap();
+        let hub_paths = StorePaths::from_root(hub_dir.path().to_path_buf());
+        std::fs::create_dir_all(&hub_paths.brain).unwrap();
+        let work_leaves = [
+            "AlphaLedger",
+            "BravoSocket",
+            "CharlieQueue",
+            "DeltaCache",
+            "EchoParser",
+            "FoxtrotIndex",
+            "GolfPlanner",
+            "HotelMetrics",
+            "IndiaRouter",
+            "JulietWorker",
+        ];
+        let secret_leaves = [
+            "KiloCipher",
+            "LimaKeyring",
+            "MikeEnclave",
+            "NovemberSeal",
+            "OscarToken",
+            "PapaHsm",
+            "QuebecAudit",
+            "RomeoShield",
+            "SierraVault",
+            "TangoGuard",
+        ];
+        let mut hub_docs = Vec::new();
+        let mut hub_chunks = Vec::new();
+        for (ns, hub_sym, leaves) in [
+            ("work", "WorkHubGateway", &work_leaves[..]),
+            ("secret", "SecretHubVault", &secret_leaves[..]),
+        ] {
+            for (i, leaf) in leaves.iter().enumerate() {
+                let doc_id = format!("doc-hub-{ns}-{i}");
+                let text = format!("[[{hub_sym}]] uses [[{leaf}]].");
+                hub_docs.push(BrainDocument {
+                    id: doc_id.clone(),
+                    title: format!("{ns} {leaf}"),
+                    content: text.clone(),
+                    kind: BrainDocKind::Markdown,
+                    namespace: ns.to_string(),
+                    source: "unit-test".to_string(),
+                    source_path: Some(format!("docs/{ns}_{i}.md")),
+                    tags: vec![ns.to_string()],
+                    wikilinks: Vec::new(),
+                    symbols: Vec::new(),
+                    created_at: "2026-12-27T01:00:00Z".to_string(),
+                    updated_at: "2026-12-27T01:00:00Z".to_string(),
+                    content_hash: format!("doc-hub-hash-{ns}-{i}"),
+                    metadata: BTreeMap::new(),
+                });
+                hub_chunks.push(BrainChunk {
+                    id: format!("chk-hub-{ns}-{i}"),
+                    doc_id,
+                    doc_title: format!("{ns} {leaf}"),
+                    kind: BrainDocKind::Markdown,
+                    namespace: ns.to_string(),
+                    source: "unit-test".to_string(),
+                    source_path: Some(format!("docs/{ns}_{i}.md")),
+                    section: "overview".to_string(),
+                    chunk_index: 0,
+                    total_chunks: 1,
+                    text: text.clone(),
+                    token_estimate: 6,
+                    char_start: 0,
+                    char_end: text.len(),
+                    tags: vec![ns.to_string()],
+                    created_at: "2026-12-27T01:00:00Z".to_string(),
+                    content_hash: format!("chk-hub-hash-{ns}-{i}"),
+                });
+            }
+        }
+        let hub_docs_jsonl: String = hub_docs
+            .iter()
+            .map(|d| format!("{}\n", serde_json::to_string(d).unwrap()))
+            .collect();
+        let hub_chunks_jsonl: String = hub_chunks
+            .iter()
+            .map(|c| format!("{}\n", serde_json::to_string(c).unwrap()))
+            .collect();
+        atomic_write(&documents_file(&hub_paths), hub_docs_jsonl.as_bytes()).unwrap();
+        atomic_write(&chunks_file(&hub_paths), hub_chunks_jsonl.as_bytes()).unwrap();
+
+        let unscoped_hub_res =
+            read_resource_scoped(&hub_paths, uri, &AuthContext::LocalOpen).unwrap();
+        let unscoped_hub_json = parse_json_content(&unscoped_hub_res, uri);
+        let unscoped_hubs = unscoped_hub_json["top_hubs"]
+            .as_array()
+            .expect("unscoped top_hubs must be an array");
+        assert!(unscoped_hubs.len() <= HIPPO_STATS_TOP_HUBS_LIMIT);
+        assert!(unscoped_hubs.iter().any(|h| h["phrase_id"]
+            .as_str()
+            .is_some_and(|id| id.contains("workhubgateway"))));
+        assert!(unscoped_hubs.iter().any(|h| h["phrase_id"]
+            .as_str()
+            .is_some_and(|id| id.contains("secrethubvault"))));
+
+        let scoped_hub_res = read_resource_scoped(&hub_paths, uri, &guest_work).unwrap();
+        let scoped_hub_text = scoped_hub_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!scoped_hub_text.contains("SecretHubVault"));
+        assert!(!scoped_hub_text.contains("secret"));
+        let scoped_hub_json = parse_json_content(&scoped_hub_res, uri);
+        let scoped_hubs = scoped_hub_json["top_hubs"]
+            .as_array()
+            .expect("scoped top_hubs must be an array");
+        assert!(scoped_hubs.len() <= HIPPO_STATS_TOP_HUBS_LIMIT);
+        assert!(scoped_hubs.iter().any(|h| h["phrase_id"]
+            .as_str()
+            .is_some_and(|id| id.contains("workhubgateway"))));
+        assert!(!scoped_hubs.iter().any(|h| h["phrase_id"]
+            .as_str()
+            .is_some_and(|id| id.contains("secrethubvault"))));
+        assert!(!hub_paths.graph.exists());
+        assert!(!graphrag::hippo_dual_graph_path(&hub_paths).exists());
     }
 }
