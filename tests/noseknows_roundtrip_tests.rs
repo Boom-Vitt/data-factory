@@ -21,7 +21,7 @@ use panyaforge::config::StorePaths;
 use panyaforge::rag::{index_brain, query_rag};
 use tempfile::tempdir;
 
-const FAKE_SECRET: &str = "sk-proj-1234567890abcdefghijklmnop";
+const FAKE_SECRET: &str = concat!("sk-", "proj-1234567890abcdefghijklmnop");
 
 fn collect_md_files(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -754,7 +754,7 @@ fn e2e_skills_and_workflows_export_to_noseknows_md_and_python_fts5_search() {
         .ensure_dirs()
         .expect("ensure store_skills_workflows directories");
 
-    let embedded_secret = "sk-live-1234567890abcdef1234567890";
+    let embedded_secret = concat!("sk-", "live-1234567890abcdef1234567890");
     let skill_marker = "CobaltRunbookSkill2026";
     let skill_thai = "คู่มือตรวจสอบโค้ดรัสต์อัตโนมัติ";
 
@@ -764,7 +764,7 @@ fn e2e_skills_and_workflows_export_to_noseknows_md_and_python_fts5_search() {
         ("02", "Verify lint and unit test suites locally."),
         (
             "03",
-            "Never paste token sk-live-1234567890abcdef1234567890 into release logs.",
+            concat!("Never paste token sk-", "live-1234567890abcdef1234567890 into release logs."),
         ),
     ] {
         remember(

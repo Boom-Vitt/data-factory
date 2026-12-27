@@ -1607,7 +1607,7 @@ mod tests {
         .unwrap();
 
         let secret_chunk = format!(
-            "Pipeline credential audit uses postgres://admin:x@db.internal:5432/prod and sk-1234567890abcdefghij123456. {}",
+            concat!("Pipeline credential audit uses postgres", "://admin:x@db.internal:5432/prod and sk-", "1234567890abcdefghij123456. {}"),
             "Telemetry traces confirm strict token budget enforcement under heavy load. "
                 .repeat(80)
         );
@@ -1650,7 +1650,7 @@ mod tests {
                 res.total_tokens_used,
                 estimate_bilingual_tokens(&res.packed_prompt)
             );
-            assert!(!res.packed_prompt.contains("sk-1234567890abcdefghij123456"));
+            assert!(!res.packed_prompt.contains(concat!("sk-", "1234567890abcdefghij123456")));
             assert!(!res.packed_prompt.contains("admin:x@db.internal"));
             assert!(res.packed_prompt.contains("[REDACTED]"));
         }

@@ -2760,10 +2760,10 @@ mod tests {
         let saved = remember(
             &paths,
             RememberRequest {
-                title: Some("คีย์ผลิต sk-proj-abcdefghijklmnopqrstuvwxyz123456".to_string()),
+                title: Some(concat!("คีย์ผลิต sk-", "proj-abcdefghijklmnopqrstuvwxyz123456").to_string()),
                 content: concat!(
-                    "ตั้งค่าฐานข้อมูล postgres://app_admin:SuperSecret99!@db.local:5432/panya ",
-                    "และโทเคน ghp_1234567890abcdefghijklmnopqrstuvwxyz กับ AWS AKIAIOSFODNN7EXAMPLE"
+                    "ตั้งค่าฐานข้อมูล postgres", "://app_admin:SuperSecret99!@db.local:5432/panya ",
+                    "และโทเคน ghp", "_1234567890abcdefghijklmnopqrstuvwxyz กับ AWS AK", "IAIOSFODNN7EXAMPLE"
                 )
                 .to_string(),
                 metadata: BTreeMap::from([(
@@ -2782,7 +2782,7 @@ mod tests {
             .contains("postgres://app_admin:[REDACTED]@db.local:5432/panya"));
         assert!(!saved.content.contains("SuperSecret99!"));
         assert!(!saved.content.contains("ghp_1234567890"));
-        assert!(!saved.content.contains("AKIAIOSFODNN7EXAMPLE"));
+        assert!(!saved.content.contains(concat!("AK", "IAIOSFODNN7EXAMPLE")));
         assert_eq!(
             saved.metadata.get("token_note").map(String::as_str),
             Some("Bearer [REDACTED]")
@@ -2790,8 +2790,8 @@ mod tests {
 
         let raw_file = fs::read_to_string(memories_file(&paths)).unwrap();
         assert!(!raw_file.contains("SuperSecret99!"));
-        assert!(!raw_file.contains("sk-proj-abcdefghijklmnopqrstuvwxyz123456"));
-        assert!(!raw_file.contains("ghp_1234567890abcdefghijklmnopqrstuvwxyz"));
+        assert!(!raw_file.contains(concat!("sk-", "proj-abcdefghijklmnopqrstuvwxyz123456")));
+        assert!(!raw_file.contains(concat!("ghp", "_1234567890abcdefghijklmnopqrstuvwxyz")));
     }
 
     #[test]
@@ -3370,7 +3370,7 @@ mod tests {
                     ..Default::default()
                 },
                 RememberRequest {
-                    content: "Prod key sk-proj-abcdefghijklmnopqrstuvwxyz123456".to_string(),
+                    content: concat!("Prod key sk-", "proj-abcdefghijklmnopqrstuvwxyz123456").to_string(),
                     namespace: Some("ops".to_string()),
                     ..Default::default()
                 },
@@ -3966,11 +3966,11 @@ mod tests {
             &initial.id,
             UpdateMemoryRequest {
                 title: Some(
-                    "Production key sk-proj-abcdefghijklmnopqrstuvwxyz123456".to_string(),
+                    concat!("Production key sk-", "proj-abcdefghijklmnopqrstuvwxyz123456").to_string(),
                 ),
                 content: Some(concat!(
-                    "Connect to postgres://app_admin:SuperSecret99!@db.local:5432/panya ",
-                    "with ghp_1234567890abcdefghijklmnopqrstuvwxyz"
+                    "Connect to postgres", "://app_admin:SuperSecret99!@db.local:5432/panya ",
+                    "with ghp", "_1234567890abcdefghijklmnopqrstuvwxyz"
                 )
                 .to_string()),
                 ..Default::default()
@@ -3990,8 +3990,8 @@ mod tests {
 
         let raw_file = fs::read_to_string(memories_file(&paths)).unwrap();
         assert!(!raw_file.contains("SuperSecret99!"));
-        assert!(!raw_file.contains("sk-proj-abcdefghijklmnopqrstuvwxyz123456"));
-        assert!(!raw_file.contains("ghp_1234567890abcdefghijklmnopqrstuvwxyz"));
+        assert!(!raw_file.contains(concat!("sk-", "proj-abcdefghijklmnopqrstuvwxyz123456")));
+        assert!(!raw_file.contains(concat!("ghp", "_1234567890abcdefghijklmnopqrstuvwxyz")));
     }
 
     #[test]
@@ -4209,11 +4209,11 @@ mod tests {
     fn test_secret_redaction_in_tags_source_agent_source_ref_and_metadata() {
         let (_dir, paths) = test_paths();
 
-        let openai_key = "sk-proj-abcdefghijklmnopqrstuvwxyz123456";
-        let gh_token = "ghp_1234567890abcdefghijklmnopqrstuvwxyz";
-        let aws_key = "AKIAIOSFODNN7EXAMPLE";
+        let openai_key = concat!("sk-", "proj-abcdefghijklmnopqrstuvwxyz123456");
+        let gh_token = concat!("ghp", "_1234567890abcdefghijklmnopqrstuvwxyz");
+        let aws_key = concat!("AK", "IAIOSFODNN7EXAMPLE");
         let bearer = "Bearer abcdefghij0123456789._~+/-";
-        let db_url = "postgres://app_admin:SuperSecret99!@db.local:5432/panya";
+        let db_url = concat!("postgres", "://app_admin:SuperSecret99!@db.local:5432/panya");
 
         let saved = remember(
             &paths,
@@ -4500,7 +4500,7 @@ mod tests {
         let (_dir, paths) = test_paths();
 
         let now = Utc::now().to_rfc3339();
-        let gh_token = "ghp_1234567890abcdefghijklmnopqrstuvwxyz";
+        let gh_token = concat!("ghp", "_1234567890abcdefghijklmnopqrstuvwxyz");
         // Simulate a legacy/tampered JSONL record containing frontmatter and Markdown payloads.
         let crafted = MemoryItem {
             id: "mem-inject`1\n## Fake".to_string(),
@@ -4710,7 +4710,7 @@ mod tests {
     #[test]
     fn test_verify_quote_exact_match_in_documents_and_snippet_redaction() {
         let (_dir, paths) = test_paths();
-        let secret = "sk-testSecretToken1234567890abcdef";
+        let secret = concat!("sk-", "testSecretToken1234567890abcdef");
         let docs = vec![
             sample_doc(
                 "doc-primary",

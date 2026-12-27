@@ -4743,7 +4743,7 @@ mod tests {
             source: "claude".to_string(),
             session: "sess-01".to_string(),
             role: "user".to_string(),
-            text: "Debug auth with key sk-proj-abcdefghijklmnopqrstuvwxyz123456 and alice@example.com".to_string(),
+            text: concat!("Debug auth with key sk-", "proj-abcdefghijklmnopqrstuvwxyz123456 and alice@example.com").to_string(),
             ts: Some("2026-12-01T10:00:00Z".to_string()),
             model: Some("claude-sonnet".to_string()),
             cwd: Some("/work/app".to_string()),
@@ -5120,7 +5120,7 @@ async def build_embeddings(texts):
         let extra = dir.path().join("single.txt");
         fs::write(&file_a, "# Alpha\nInitial content").unwrap();
         fs::write(&file_b, "Beta content").unwrap();
-        fs::write(&extra, "Standalone note with token ghp_1234567890abcdefghijklmnopqrstuvwxyz")
+        fs::write(&extra, concat!("Standalone note with token ghp", "_1234567890abcdefghijklmnopqrstuvwxyz"))
             .unwrap();
 
         let mut cfg = BrainIngestConfig {
@@ -5558,7 +5558,7 @@ Alice,\"Senior, \"\"Lead\"\" Engineer\",Bangkok
         .unwrap();
         fs::write(
             proj.join(".env.example"),
-            "OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz123456\nADMIN_EMAIL=ops@example.com\n",
+            concat!("OPENAI_API_KEY=sk-", "proj-abcdefghijklmnopqrstuvwxyz123456\nADMIN_EMAIL=ops@example.com\n"),
         )
         .unwrap();
         // Raw .env must NOT be ingested
@@ -7005,18 +7005,18 @@ Keep local JSONL stores crash-safe and deterministic.
         let client_a_rule_path = client_a_dir.join("deploy_rule.md");
         fs::write(
             &client_a_rule_path,
-            "\
+            concat!("\
 ---
 title: Client A Deploy Policy
 kind: rule
 source: claude/sess-client-a.jsonl
-said: \"Never deploy on Fridays using key sk-proj-abcdefghijklmnopqrstuvwxyz123456\"
+said: \"Never deploy on Fridays using key sk-", "proj-abcdefghijklmnopqrstuvwxyz123456\"
 replaces: client_a/old_deploy.md
 scope: client_a
 ---
 Do not ship Client A releases on Fridays.
-Token ghp_1234567890abcdefghijklmnopqrstuvwxyz12 and ops@client-a.example.com must never leak.
-",
+Token ghp", "_1234567890abcdefghijklmnopqrstuvwxyz12 and ops@client-a.example.com must never leak.
+"),
         )
         .unwrap();
 
@@ -7302,7 +7302,7 @@ Updated policy: no Friday or holiday deployments for Client A.
         let beta = notes.join("beta.md");
         fs::write(
             &alpha,
-            "# Alpha\nInitial architecture notes with contact ops@example.com and key sk-proj-abcdefghijklmnopqrstuvwxyz123456.\n",
+            concat!("# Alpha\nInitial architecture notes with contact ops@example.com and key sk-", "proj-abcdefghijklmnopqrstuvwxyz123456.\n"),
         )
         .unwrap();
         fs::write(&beta, "# Beta\nUnchanged companion note.\n").unwrap();

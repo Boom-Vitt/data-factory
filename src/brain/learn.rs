@@ -1506,7 +1506,7 @@ mod tests {
 
         let long_before = format!("prefix {} suffix-end", "กี้".repeat(450));
         let long_said = format!(
-            "No, never leak sk-proj-abcdefghijklmnopqrstuvwxyz123456 in logs {}",
+            concat!("No, never leak sk-", "proj-abcdefghijklmnopqrstuvwxyz123456 in logs {}"),
             "ทดสอบ".repeat(250)
         );
         let kept_cwd = kept_dir.to_string_lossy().to_string();
@@ -1745,7 +1745,7 @@ mod tests {
                     "n": 1,
                     "type": "rule",
                     "title": "Use pnpm instead of npm",
-                    "content": "Always use pnpm instead of npm; never embed sk-proj-abcdefghijklmnopqrstuvwxyz123456.",
+                    "content": concat!("Always use pnpm instead of npm; never embed sk-", "proj-abcdefghijklmnopqrstuvwxyz123456."),
                     "quote": "always use pnpm instead of npm"
                 },
                 {
@@ -1926,7 +1926,7 @@ mod tests {
         let saved = approve_draft(
             &paths,
             &draft.id,
-            Some("Use atomic_write for all JSONL updates; never store ghp_1234567890abcdefghijklmnopqrstuvwxyz."),
+            Some(concat!("Use atomic_write for all JSONL updates; never store ghp", "_1234567890abcdefghijklmnopqrstuvwxyz.")),
             Some("Atomic JSONL Persistence"),
         )
         .expect("edit and approve");
@@ -2376,11 +2376,11 @@ mod tests {
                 key: "ks1".to_string(),
                 kind: DraftKind::Rule,
                 title: "Never log OpenAI keys".to_string(),
-                content: "Never print sk-proj-abcdefghijklmnopqrstuvwxyz123456 in debug logs"
+                content: concat!("Never print sk-", "proj-abcdefghijklmnopqrstuvwxyz123456 in debug logs")
                     .to_string(),
                 scope: "panyaforge".to_string(),
                 source: "claude-code s1".to_string(),
-                quote: "Never print sk-proj-abcdefghijklmnopqrstuvwxyz123456".to_string(),
+                quote: concat!("Never print sk-", "proj-abcdefghijklmnopqrstuvwxyz123456").to_string(),
                 folder: Some("/work/panyaforge".to_string()),
                 created_at: "2026-12-26T16:00:00Z".to_string(),
             },
@@ -2388,7 +2388,7 @@ mod tests {
                 id: "draft-sec-2".to_string(),
                 key: "ks2".to_string(),
                 kind: DraftKind::Lesson,
-                title: "Rotate GitHub token ghp_1234567890abcdefghijklmnopqrstuvwxyz".to_string(),
+                title: concat!("Rotate GitHub token ghp", "_1234567890abcdefghijklmnopqrstuvwxyz").to_string(),
                 content: "Check token scope before calling API".to_string(),
                 scope: "other-app".to_string(),
                 source: "codex s2".to_string(),

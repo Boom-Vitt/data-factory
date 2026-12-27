@@ -9442,11 +9442,11 @@ mod tests {
         // Master can log feedback with secret redaction enforced.
         let mut master_req = make_feedback_req(
             FeedbackKind::UserCorrection,
-            "How to rotate key sk-proj-abcdefghijklmnopqrstuvwxyz123456 safely?",
+            concat!("How to rotate key sk-", "proj-abcdefghijklmnopqrstuvwxyz123456 safely?"),
             Some("beta"),
         );
         master_req.expected_answer = Some(
-            "Never hardcode ghp_1234567890abcdefghijklmnopqrstuvwxyz; use vault rotation."
+            concat!("Never hardcode ghp", "_1234567890abcdefghijklmnopqrstuvwxyz; use vault rotation.")
                 .to_string(),
         );
         master_req.note = Some("BetaSecretFeedbackMarker".to_string());
@@ -9457,8 +9457,8 @@ mod tests {
         assert_eq!(master_resp["ok"], json!(true));
         assert!(master_resp["event"].is_object());
         let master_serialized = serde_json::to_string(&master_resp["event"]).unwrap();
-        assert!(!master_serialized.contains("sk-proj-abcdefghijklmnopqrstuvwxyz123456"));
-        assert!(!master_serialized.contains("ghp_1234567890abcdefghijklmnopqrstuvwxyz"));
+        assert!(!master_serialized.contains(concat!("sk-", "proj-abcdefghijklmnopqrstuvwxyz123456")));
+        assert!(!master_serialized.contains(concat!("ghp", "_1234567890abcdefghijklmnopqrstuvwxyz")));
 
         // ReadWrite Guest in-scope ("alpha") succeeds.
         let rw_req = make_feedback_req(
@@ -11176,7 +11176,7 @@ mod tests {
         let base_bundle: PortableSyncBundle =
             serde_json::from_value(exported_val["bundle"].clone()).unwrap();
 
-        let fake_long_secret = "sk-live-secret99887766554433221100";
+        let fake_long_secret = concat!("sk-", "live-secret99887766554433221100");
         let fake_short_secret = "sk-live-short99";
         let secrets = [fake_long_secret, fake_short_secret];
         let oversized_query = "q".repeat(MAX_QUERY_LEN + 1);

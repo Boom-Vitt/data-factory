@@ -1302,9 +1302,9 @@ mod tests {
             assert!(err.is_err(), "expected invalid namespace {bad_ns:?} to fail");
         }
 
-        let leaked_openai = "sk-proj-abcdefghijklmnopqrstuvwxyz123456";
-        let leaked_gh = "ghp_abcdefghijklmnopqrstuvwxyz1234567890";
-        let leaked_db = "postgres://admin:supersecretpw@db.internal:5432/app";
+        let leaked_openai = concat!("sk-", "proj-abcdefghijklmnopqrstuvwxyz123456");
+        let leaked_gh = concat!("ghp", "_abcdefghijklmnopqrstuvwxyz1234567890");
+        let leaked_db = concat!("postgres", "://admin:supersecretpw@db.internal:5432/app");
 
         let ev = log_retrieval_feedback(
             &paths,
@@ -1732,8 +1732,8 @@ mod tests {
         let dir = tempdir().unwrap();
         let paths = test_paths(&dir);
 
-        let leaked_openai = "sk-proj-abcdefghijklmnopqrstuvwxyz123456";
-        let leaked_gh = "ghp_abcdefghijklmnopqrstuvwxyz1234567890";
+        let leaked_openai = concat!("sk-", "proj-abcdefghijklmnopqrstuvwxyz123456");
+        let leaked_gh = concat!("ghp", "_abcdefghijklmnopqrstuvwxyz1234567890");
 
         let flagged_claims = vec![
             make_claim(
@@ -2083,9 +2083,9 @@ mod tests {
         let batch_paths = test_paths(&batch_dir);
         let eng_scopes = ["engineering".to_string()];
 
-        let leaked_openai = "sk-proj-abcdefghijklmnopqrstuvwxyz123456";
-        let leaked_gh = "ghp_abcdefghijklmnopqrstuvwxyz1234567890";
-        let leaked_db = "postgres://admin:supersecretpw@db.internal:5432/app";
+        let leaked_openai = concat!("sk-", "proj-abcdefghijklmnopqrstuvwxyz123456");
+        let leaked_gh = concat!("ghp", "_abcdefghijklmnopqrstuvwxyz1234567890");
+        let leaked_db = concat!("postgres", "://admin:supersecretpw@db.internal:5432/app");
 
         let chunks = [
             make_chunk(

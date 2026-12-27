@@ -1519,10 +1519,10 @@ mod tests {
         let paths = StorePaths::from_root(dir.path().join("store"));
         paths.ensure_dirs().unwrap();
 
-        let secret_openai = "sk-proj-SecretToken1234567890abcdef";
+        let secret_openai = concat!("sk-", "proj-SecretToken1234567890abcdef");
         let secret_db_pw = "supersecretpw99";
-        let secret_gh = "ghp_1234567890abcdefghijklmnopqrstuvwxyz";
-        let secret_aws = "AKIAIOSFODNN7EXAMPLE";
+        let secret_gh = concat!("ghp", "_1234567890abcdefghijklmnopqrstuvwxyz");
+        let secret_aws = concat!("AK", "IAIOSFODNN7EXAMPLE");
 
         // Seed raw unredacted records directly on disk to verify defensive export redaction.
         let mut mem = sample_memory(

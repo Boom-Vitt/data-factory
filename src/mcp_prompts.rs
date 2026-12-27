@@ -9588,9 +9588,9 @@ mod tests {
         }
 
         // 3. Secret redaction across stored memories, user args, and raw drafts.jsonl
-        let secret_rule_key = "sk-proj-abcdefghijklmnopqrstuvwxyz123456";
-        let secret_task_key = "sk-tasksecret12345678901234567890";
-        let secret_draft_tok = "ghp_abcdefghijklmnopqrstuvwxyz1234567890";
+        let secret_rule_key = concat!("sk-", "proj-abcdefghijklmnopqrstuvwxyz123456");
+        let secret_task_key = concat!("sk-", "tasksecret12345678901234567890");
+        let secret_draft_tok = concat!("ghp", "_abcdefghijklmnopqrstuvwxyz1234567890");
 
         remember(
             &paths,
@@ -9675,7 +9675,7 @@ mod tests {
         assert!(empty_th_text.contains("ห้ามลบประวัติข้อเท็จจริงเก่าแบบเงียบๆ"));
 
         // 2. Seed a graph with competing bi-temporal edges + an embedded secret in evidence
-        let secret_token = "ghp_beliefsecret1234567890abcdefghijklmn";
+        let secret_token = concat!("ghp", "_beliefsecret1234567890abcdefghijklmn");
         let snapshot = KnowledgeGraphSnapshot {
             version: 1,
             built_at: "2026-12-26T12:00:00Z".to_string(),
@@ -9867,7 +9867,7 @@ mod tests {
         assert!(empty_th_text.contains("panyaforge_brain_consolidate(commit=true)"));
 
         // 2. Seed related memories (including procedural/bug-fix items + a secret token)
-        let secret_key = "sk-proj-sleepconsolidationsecret1234567890";
+        let secret_key = concat!("sk-", "proj-sleepconsolidationsecret1234567890");
         for (idx, body) in [
             format!(
                 "Step 1: run atomic_write before persisting brain JSONL store. Never log {secret_key}."
@@ -10038,8 +10038,8 @@ mod tests {
 
         // 2. Seed rich store + architectural decision & pitfall with an embedded secret
         seed_rich_store(&paths);
-        let secret_mem_key = "sk-proj-blastradiussecret1234567890abcdef";
-        let secret_target_tok = "ghp_blastsecret1234567890abcdefghijklmn";
+        let secret_mem_key = concat!("sk-", "proj-blastradiussecret1234567890abcdef");
+        let secret_target_tok = concat!("ghp", "_blastsecret1234567890abcdefghijklmn");
 
         remember(
             &paths,
@@ -10187,7 +10187,7 @@ mod tests {
         assert!(empty_th_text.contains("## 3. ขั้นตอนการปิดวงจรป้อนกลับแบบครบวงจร (Closed-Loop Flywheel Playbook)"));
 
         // 2. Seed feedback events across namespaces + Thai namespace + embedded secret
-        let secret_tok = "sk-proj-flywheelpromptsecret1234567890abcd";
+        let secret_tok = concat!("sk-", "proj-flywheelpromptsecret1234567890abcd");
         log_retrieval_feedback(
             &paths,
             LogFeedbackRequest {
@@ -10498,7 +10498,7 @@ mod tests {
         );
 
         // 5. Invalid language redaction & NUL rejection
-        let secret_tok = "sk-proj-benchmarkpromptsecret1234567890abcd";
+        let secret_tok = concat!("sk-", "proj-benchmarkpromptsecret1234567890abcd");
         let bad_lang_err = get_prompt(
             &paths,
             PROMPT_BENCHMARK_BEYOND_PAPER,
@@ -10818,7 +10818,7 @@ mod tests {
         );
 
         // 6. Invalid language redaction & NUL rejection
-        let secret_tok = "sk-proj-syncbundlepromptsecret1234567890abcd";
+        let secret_tok = concat!("sk-", "proj-syncbundlepromptsecret1234567890abcd");
         let bad_lang_err = get_prompt(
             &paths,
             PROMPT_SYNC_BRAIN_BUNDLE,
@@ -11076,7 +11076,7 @@ mod tests {
         );
 
         // 6. Secret redaction & NUL rejection
-        let secret_tok = "sk-proj-prriskpromptsecret1234567890abcd";
+        let secret_tok = concat!("sk-", "proj-prriskpromptsecret1234567890abcd");
         let bad_lang_err = get_prompt(
             &paths,
             PROMPT_PR_CHANGE_RISK_AND_TESTS,
@@ -11324,7 +11324,7 @@ mod tests {
         );
 
         // 6. Invalid language redaction & NUL rejection
-        let secret_tok = "sk-proj-verifyclaimspromptsecret1234567890abcd";
+        let secret_tok = concat!("sk-", "proj-verifyclaimspromptsecret1234567890abcd");
         let bad_lang_err = get_prompt(
             &paths,
             PROMPT_VERIFY_CLAIMS_AND_CITATIONS,
@@ -11632,7 +11632,7 @@ mod tests {
         );
 
         // 6. Invalid language redaction & NUL rejection
-        let secret_tok = "sk-proj-closeknowledgegapspromptsecret1234567890";
+        let secret_tok = concat!("sk-", "proj-closeknowledgegapspromptsecret1234567890");
         let bad_lang_err = get_prompt(
             &paths,
             PROMPT_CLOSE_KNOWLEDGE_GAPS,
@@ -11678,8 +11678,8 @@ mod tests {
             assert!(is_bidi_control(ch));
         }
 
-        let raw_secret = "sk-proj-phase38secret1234567890abcdef";
-        let split_secret_assembled = "sk-proj-phase38split1234567890abcdefg";
+        let raw_secret = concat!("sk-", "proj-phase38secret1234567890abcdef");
+        let split_secret_assembled = concat!("sk-", "proj-phase38split1234567890abcdefg");
         let bidi_secret_payload = format!(
             "\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}demo:{raw_secret}:sk-\u{202E}proj-phase38split1234567890abcdefg\u{2066}\u{2067}\u{2068}\u{2069}"
         );

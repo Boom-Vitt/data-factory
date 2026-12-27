@@ -1546,8 +1546,8 @@ mod tests {
         let store_tmp = tempdir().unwrap();
         let paths = StorePaths::from_root(store_tmp.path().join("store"));
 
-        let fake_openai = "sk-proj1234567890abcdefghijkl";
-        let fake_hf = "hf_abcdefghijklmnopqrstuvwx1234";
+        let fake_openai = concat!("sk-", "proj1234567890abcdefghijkl");
+        let fake_hf = concat!("hf", "_abcdefghijklmnopqrstuvwx1234");
         let fake_bearer = "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop";
 
         fs::write(

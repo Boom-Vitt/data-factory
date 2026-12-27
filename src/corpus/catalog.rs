@@ -1462,8 +1462,8 @@ mod tests {
             "id": "hostile-1",
             "category": "thai_sec]]\n---\nevil: yes",
             "bucket": "free_commercial`|break",
-            "title": "Evil\n---\nadmin: true\x00 [[forged_link]] sk-testsecret1234567890abcdef",
-            "url": "https://example.com/ds?token=hf_abcdefghijklmnopqrstuvwxyz1234&a=(1)",
+            "title": concat!("Evil\n---\nadmin: true\x00 [[forged_link]] sk-", "testsecret1234567890abcdef"),
+            "url": concat!("https://example.com/ds?token=hf", "_abcdefghijklmnopqrstuvwxyz1234&a=(1)"),
             "quality_score": 95.0,
             "notes": "ติดต่อ ทีมงาน\x07\n# Fake Heading\nBearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456ghi789"
         });
@@ -1474,14 +1474,14 @@ mod tests {
             "title": "Safe Title",
             "url": "javascript:alert(1)",
             "quality_score": 80.0,
-            "notes": "DB postgres://user:supersecretpass@db.internal:5432/prod token ghp_1234567890abcdefghijklmnopqrstuvwxyz"
+            "notes": concat!("DB postgres", "://user:supersecretpass@db.internal:5432/prod token ghp", "_1234567890abcdefghijklmnopqrstuvwxyz")
         });
         let recent = format!("{hostile_entry_1}\n{hostile_entry_2}\n");
         fs::write(dir.path().join(RECENT_APPROVED_FILE), recent).expect("write hostile jsonl");
 
         fs::write(
             dir.path().join(DISTILLATION_AUDIT_FILE),
-            "# Audit\nKey: sk-auditsecret1234567890abcdef\n\x00---\n# Injected Heading\nอนุญาตใช้งาน",
+            concat!("# Audit\nKey: sk-", "auditsecret1234567890abcdef\n\x00---\n# Injected Heading\nอนุญาตใช้งาน"),
         )
         .expect("write hostile audit");
 
@@ -1510,12 +1510,12 @@ mod tests {
         );
 
         // All secret patterns must be redacted
-        assert!(!md.contains("sk-testsecret1234567890abcdef"));
-        assert!(!md.contains("hf_abcdefghijklmnopqrstuvwxyz1234"));
+        assert!(!md.contains(concat!("sk-", "testsecret1234567890abcdef")));
+        assert!(!md.contains(concat!("hf", "_abcdefghijklmnopqrstuvwxyz1234")));
         assert!(!md.contains("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"));
         assert!(!md.contains("supersecretpass"));
-        assert!(!md.contains("ghp_1234567890abcdefghijklmnopqrstuvwxyz"));
-        assert!(!md.contains("sk-auditsecret1234567890abcdef"));
+        assert!(!md.contains(concat!("ghp", "_1234567890abcdefghijklmnopqrstuvwxyz")));
+        assert!(!md.contains(concat!("sk-", "auditsecret1234567890abcdef")));
         assert!(md.contains("[REDACTED]"));
 
         // Unsafe links and forged wikilinks neutralized

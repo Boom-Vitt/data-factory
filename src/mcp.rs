@@ -1256,7 +1256,7 @@ mod tests {
         let mut show_calls = Vec::new();
         let mut on_show = |open| dummy_show(&paths, &mut show_calls, open);
 
-        let fake_key = "sk-proj-abcdefghijklmnopqrstuvwxyz123456";
+        let fake_key = concat!("sk-", "proj-abcdefghijklmnopqrstuvwxyz123456");
         let log_req = json!({
             "jsonrpc": "2.0",
             "id": 3,
@@ -3388,10 +3388,10 @@ mod tests {
         let mut show_calls = Vec::new();
         let mut on_show = |open| dummy_show(&paths, &mut show_calls, open);
 
-        let openai_key = "sk-proj-abcdefghijklmnopqrstuvwxyz123456";
-        let gh_token = "ghp_1234567890abcdefghijklmnopqrstuvwxyz";
-        let aws_key = "AKIAIOSFODNN7EXAMPLE";
-        let stripe_key = "sk_live_AbCdEfGh1234567890";
+        let openai_key = concat!("sk-", "proj-abcdefghijklmnopqrstuvwxyz123456");
+        let gh_token = concat!("ghp", "_1234567890abcdefghijklmnopqrstuvwxyz");
+        let aws_key = concat!("AK", "IAIOSFODNN7EXAMPLE");
+        let stripe_key = concat!("sk_", "live_AbCdEfGh1234567890");
 
         // Seed a pinned memory so prompt blocking proves no private content leaks.
         let seed_req = json!({

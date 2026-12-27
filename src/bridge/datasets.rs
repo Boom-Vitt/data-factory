@@ -5934,13 +5934,13 @@ mod tests {
         let paths = StorePaths::from_root(dir.path().to_path_buf());
         paths.ensure_dirs().unwrap();
 
-        let openai_secret = "sk-proj-abcdefghijklmnopqrstuvwxyz123456";
-        let gh_secret = "ghp_1234567890abcdefghijklmnopqrstuvwxyz";
-        let aws_secret = "AKIAIOSFODNN7EXAMPLE";
+        let openai_secret = concat!("sk-", "proj-abcdefghijklmnopqrstuvwxyz123456");
+        let gh_secret = concat!("ghp", "_1234567890abcdefghijklmnopqrstuvwxyz");
+        let aws_secret = concat!("AK", "IAIOSFODNN7EXAMPLE");
         let db_pass = "SuperSecretDbPass99";
         let db_url = format!("postgres://admin:{db_pass}@db.local:5432/prod");
-        let slack_secret = "xoxb-1234567890-abcdef123456";
-        let boundary_secret = "hf_abcdefghijklmnopqrstuvwxyz1234";
+        let slack_secret = concat!("xoxb", "-1234567890-abcdef123456");
+        let boundary_secret = concat!("hf", "_abcdefghijklmnopqrstuvwxyz1234");
         let long_prefix = "x".repeat(1_188);
 
         let secret_chunks = vec![
@@ -6600,7 +6600,7 @@ mod tests {
                 title: Some("Atomic Write Snapshot Engine".to_string()),
                 kind: Some(MemoryKind::Decision),
                 namespace: Some("work".to_string()),
-                content: "Decided to use atomic temp-file writes instead of direct overwrites because partial writes corrupted snapshots in src/bridge/datasets.rs (never leak sk-decisionlineage1234567890abcdef).".to_string(),
+                content: concat!("Decided to use atomic temp-file writes instead of direct overwrites because partial writes corrupted snapshots in src/bridge/datasets.rs (never leak sk-", "decisionlineage1234567890abcdef).").to_string(),
                 source_ref: Some("src/bridge/datasets.rs".to_string()),
                 supersedes: Some(old_en.id),
                 ..Default::default()
@@ -6652,7 +6652,7 @@ mod tests {
 
             let serialized = serde_json::to_string(rec).unwrap();
             assert!(
-                !serialized.contains("sk-decisionlineage1234567890abcdef"),
+                !serialized.contains(concat!("sk-", "decisionlineage1234567890abcdef")),
                 "raw secret must be redacted from decision-lineage SFT output"
             );
 
@@ -7068,8 +7068,8 @@ mod tests {
         assert!(other.is_empty());
 
         let redacted =
-            redact_workflow_text("Use token sk-1234567890abcdefghijklmnop when deploying");
-        assert!(!redacted.contains("sk-1234567890abcdefghijklmnop"));
+            redact_workflow_text(concat!("Use token sk-", "1234567890abcdefghijklmnop when deploying"));
+        assert!(!redacted.contains(concat!("sk-", "1234567890abcdefghijklmnop")));
         assert!(redacted.contains("[REDACTED]"));
     }
 

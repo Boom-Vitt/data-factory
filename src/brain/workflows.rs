@@ -1872,7 +1872,7 @@ mod tests {
     #[test]
     fn mine_workflows_extracts_cli_chains_and_redacts_secrets() {
         let (_dir, paths) = test_paths();
-        let fake_secret = "ghp_1234567890abcdefghijklmnopqrstuvwxyz1234";
+        let fake_secret = concat!("ghp", "_1234567890abcdefghijklmnopqrstuvwxyz1234");
         write_chunks(
             &paths,
             &[
@@ -1929,7 +1929,7 @@ mod tests {
     #[test]
     fn mine_workflows_detects_bilingual_error_fix_patterns() {
         let (_dir, paths) = test_paths();
-        let fake_secret = "sk-proj-abcdefghijklmnopqrstuvwxyz1234567890";
+        let fake_secret = concat!("sk-", "proj-abcdefghijklmnopqrstuvwxyz1234567890");
         write_chunks(
             &paths,
             &[

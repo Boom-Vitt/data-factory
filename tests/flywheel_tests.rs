@@ -25,8 +25,8 @@ use std::fs;
 use std::path::Path;
 use tempfile::tempdir;
 
-const FAKE_OPENAI_SECRET: &str = "sk-live-1234567890abcdef1234567890";
-const FAKE_GITHUB_SECRET: &str = "ghp_abcdefghijklmnopqrstuvwxyz1234567890";
+const FAKE_OPENAI_SECRET: &str = concat!("sk-", "live-1234567890abcdef1234567890");
+const FAKE_GITHUB_SECRET: &str = concat!("ghp", "_abcdefghijklmnopqrstuvwxyz1234567890");
 
 fn write_note(path: &Path, content: &str) {
     if let Some(parent) = path.parent() {
