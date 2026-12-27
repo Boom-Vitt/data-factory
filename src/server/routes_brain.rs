@@ -225,6 +225,8 @@ where
         // Knowledge Graph & GraphRAG
         .route("/api/graph/build", post(post_graph_build))
         .route("/api/graph/patch", post(post_graph_patch))
+        .route("/api/graph/hippo/build", post(post_graph_hippo_build))
+        .route("/api/graph/hippo/stats", get(get_graph_hippo_stats))
         .route("/api/graph/snapshot", get(get_graph_snapshot))
         .route("/api/graph/query", post(post_graph_query))
         .route("/api/graph/search", get(get_graph_search))
@@ -2446,6 +2448,45 @@ async fn post_graph_build(
     })
     .await?;
     Ok(Json(report))
+}
+
+async fn post_graph_hippo_build(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let graph = run_blocking(move || {
+        crate::graphrag::hippo::build_and_save_hippo_dual_graph(&paths).map_err(internal_error)
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "stats": graph.stats,
+    })))
+}
+
+async fn get_graph_hippo_stats(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let stats = run_blocking(move || {
+        if allowed_scopes.is_some() || crate::graphrag::hippo::hippo_dual_graph_path(&paths).exists()
+        {
+            crate::graphrag::hippo::hippo_dual_graph_stats_scoped(&paths, allowed_scopes.as_deref())
+                .map_err(internal_error)
+        } else {
+            crate::graphrag::hippo::load_or_build_hippo_dual_graph_with_persist(&paths, false)
+                .map(|graph| graph.stats)
+                .map_err(internal_error)
+        }
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "stats": stats,
+    })))
 }
 
 async fn post_graph_patch(
@@ -12046,5 +12087,107 @@ mod tests {
             .unwrap();
         assert!(guest_summary["summary"]["raptor_stats"].is_null());
         assert!(guest_summary["summary"]["latest_benchmark"].is_null());
+    }
+
+    #[tokio::test]
+    async fn test_phase41_hippo_dual_graph_routes_auth_scoping_and_zero_disk_write() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths.clone());
+
+        let master = Some(Extension(AuthContext::Master));
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let alpha_rw = guest_auth(&["alpha"], TokenPermission::ReadWrite);
+        let empty_guest = guest_auth(&[], TokenPermission::ReadOnly);
+
+        let _ = post_remember(
+            State(state.clone()),
+            master.clone(),
+            Json(RememberRequest {
+                title: Some("Alpha Routing Plan".to_string()),
+                content: "AlphaRouter connects to PrimaryCache for local retrieval.".to_string(),
+                namespace: Some("alpha".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let _ = post_remember(
+            State(state.clone()),
+            master.clone(),
+            Json(RememberRequest {
+                title: Some("Beta Archive Plan".to_string()),
+                content: "BetaLedger tracks ArchivePipeline in isolated storage.".to_string(),
+                namespace: Some("beta".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+
+        let hippo_path = crate::graphrag::hippo::hippo_dual_graph_path(&paths);
+        let kg_path = crate::graphrag::graph::graph_file_path(&paths);
+        assert!(!hippo_path.exists());
+        assert!(!kg_path.exists());
+
+        // ReadOnly & ReadWrite guests: 403 on build, 200 scoped with zero disk writes on stats.
+        for guest in [alpha_ro.clone(), alpha_rw.clone()] {
+            assert_eq!(
+                post_graph_hippo_build(State(state.clone()), guest.clone())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+            let Json(scoped) = get_graph_hippo_stats(State(state.clone()), guest)
+                .await
+                .unwrap();
+            assert_eq!(scoped["ok"], true);
+            assert_eq!(scoped["stats"]["passage_count"], 1);
+            assert_eq!(scoped["stats"]["namespaces"], json!(["alpha"]));
+            assert!(!hippo_path.exists());
+            assert!(!kg_path.exists());
+        }
+
+        // Empty-scope guest fails closed with 403 and zero disk writes.
+        assert_eq!(
+            get_graph_hippo_stats(State(state.clone()), empty_guest)
+                .await
+                .unwrap_err()
+                .status,
+            StatusCode::FORBIDDEN
+        );
+        assert!(!hippo_path.exists());
+
+        // Master read before build computes stats in memory with zero disk writes.
+        let Json(pre_build_stats) = get_graph_hippo_stats(State(state.clone()), master.clone())
+            .await
+            .unwrap();
+        assert_eq!(pre_build_stats["ok"], true);
+        assert_eq!(pre_build_stats["stats"]["passage_count"], 2);
+        assert!(!hippo_path.exists());
+
+        // Master build succeeds (200) and persists hippo_dual_graph.json.
+        let Json(built) = post_graph_hippo_build(State(state.clone()), master.clone())
+            .await
+            .unwrap();
+        assert_eq!(built["ok"], true);
+        assert_eq!(built["stats"]["passage_count"], 2);
+        assert!(hippo_path.exists());
+
+        // Master stats after build sees both namespaces; guest stats stays scoped to alpha.
+        let Json(post_build_stats) = get_graph_hippo_stats(State(state.clone()), master)
+            .await
+            .unwrap();
+        assert_eq!(post_build_stats["ok"], true);
+        assert_eq!(post_build_stats["stats"]["passage_count"], 2);
+
+        let Json(guest_after_build) = get_graph_hippo_stats(State(state), alpha_ro)
+            .await
+            .unwrap();
+        assert_eq!(guest_after_build["ok"], true);
+        assert_eq!(guest_after_build["stats"]["passage_count"], 1);
+        assert_eq!(guest_after_build["stats"]["namespaces"], json!(["alpha"]));
     }
 }

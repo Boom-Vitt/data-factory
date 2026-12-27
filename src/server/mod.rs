@@ -201,6 +201,7 @@ const GUEST_ADMIN_PATH_PREFIXES: &[&str] = &[
     "/api/brain/export-noseknows",
     "/api/graph/patch",
     "/api/graph/build",
+    "/api/graph/hippo/build",
     "/api/rag/index",
     "/api/rag/raptor/build",
     "/api/code/impact/build",
@@ -515,6 +516,7 @@ async fn capabilities_handler() -> Json<serde_json::Value> {
             "repo_hotspots_and_test_recommender": true,
             "claim_level_citation_verifier": true,
             "workflow_miner_and_gap_detector": true,
+            "hippo_dual_graph": true,
         },
     }))
 }
@@ -899,6 +901,7 @@ mod tests {
         );
         assert_eq!(body["governance"]["claim_level_citation_verifier"], true);
         assert_eq!(body["governance"]["workflow_miner_and_gap_detector"], true);
+        assert_eq!(body["governance"]["hippo_dual_graph"], true);
 
         server.abort();
     }
@@ -2292,6 +2295,7 @@ mod tests {
             (Method::POST, "/api/brain/export-noseknows"),
             (Method::POST, "/api/rag/index"),
             (Method::POST, "/api/graph/build"),
+            (Method::POST, "/api/graph/hippo/build"),
             (Method::POST, "/api/code/impact/build"),
             (Method::POST, "/api/bridge/export"),
             (Method::POST, "/api/bridge/export-dataset"),
@@ -2321,6 +2325,7 @@ mod tests {
         for (method, path) in [
             (Method::GET, "/api/hf/catalog"),
             (Method::GET, "/api/hf/embeddings-catalog"),
+            (Method::GET, "/api/graph/hippo/stats"),
             (Method::POST, "/api/code/impact/blast-radius"),
             (Method::POST, "/api/code/impact/hotspots"),
             (Method::POST, "/api/code/impact/recommend-tests"),

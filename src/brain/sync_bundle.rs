@@ -560,6 +560,11 @@ pub fn import_sync_bundle(
     if !dry_run {
         if memories_dirty {
             save_memories_jsonl(paths, &existing_memories)?;
+            let hippo_path = crate::graphrag::hippo::hippo_dual_graph_path(paths);
+            if hippo_path.exists() {
+                // Invalidate cached HippoRAG dual graph so next read rebuilds from synced memories.
+                let _ = std::fs::remove_file(&hippo_path);
+            }
         }
         if blackboard_dirty {
             enforce_blackboard_cap(&mut existing_blackboard, now);
@@ -2290,5 +2295,58 @@ mod tests {
         assert!(res_ba[0].pinned);
         assert_eq!(res_ab[0].supersedes.as_deref(), Some("mem-ancestor-40"));
         assert_eq!(res_ba[0].supersedes.as_deref(), Some("mem-ancestor-40"));
+    }
+
+    #[test]
+    fn test_phase41_import_sync_bundle_invalidates_hippo_dual_graph_on_commit_only() {
+        let src_dir = tempdir().expect("src tempdir");
+        let src = test_paths(&src_dir);
+        remember(
+            &src,
+            RememberRequest {
+                content: "Synced architecture decision for HippoRAG".to_string(),
+                namespace: Some("alpha".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .expect("remember");
+
+        let bundle =
+            export_sync_bundle(&src, SyncBundleOptions::default(), None).expect("export");
+
+        let dst_dir = tempdir().expect("dst tempdir");
+        let dst = test_paths(&dst_dir);
+        let hippo_path = crate::graphrag::hippo::hippo_dual_graph_path(&dst);
+        if let Some(parent) = hippo_path.parent() {
+            std::fs::create_dir_all(parent).expect("create hippo graph dir");
+        }
+        std::fs::write(&hippo_path, "{\"stale\":true}").expect("seed hippo cache");
+
+        // dry_run must perform zero disk writes and preserve the cached dual graph.
+        let dry_report = import_sync_bundle(&dst, &bundle, true, None).expect("dry run import");
+        assert!(dry_report.dry_run);
+        assert_eq!(dry_report.memories_added, 1);
+        assert!(hippo_path.exists());
+        assert_eq!(
+            std::fs::read_to_string(&hippo_path).expect("read hippo cache"),
+            "{\"stale\":true}"
+        );
+
+        // Committing mutated/added memories invalidates the cached dual graph.
+        let commit_report = import_sync_bundle(&dst, &bundle, false, None).expect("commit import");
+        assert!(!commit_report.dry_run);
+        assert_eq!(commit_report.memories_added, 1);
+        assert!(!hippo_path.exists());
+
+        // Re-importing with no memory mutations leaves an existing dual graph untouched.
+        std::fs::write(&hippo_path, "{\"fresh\":true}").expect("re-seed hippo cache");
+        let noop_report = import_sync_bundle(&dst, &bundle, false, None).expect("noop import");
+        assert_eq!(noop_report.memories_added, 0);
+        assert_eq!(noop_report.memories_updated_lww, 0);
+        assert!(hippo_path.exists());
+        assert_eq!(
+            std::fs::read_to_string(&hippo_path).expect("read fresh hippo cache"),
+            "{\"fresh\":true}"
+        );
     }
 }

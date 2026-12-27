@@ -9,6 +9,7 @@ pub mod code_impact;
 pub mod community;
 pub mod extractor;
 pub mod graph;
+pub mod hippo;
 pub mod lineage;
 pub mod patch;
 pub mod search;
@@ -20,6 +21,14 @@ pub use code_impact::{
     recommend_tests_for_changed_files, save_code_impact, trace_symbol_call_chain,
     BlastRadiusReport, CallChainReport, CodeEdge, CodeImpactIndex, CodeLanguage, CodeSymbol,
     DependencyCycle, FileHotspot, RecommendedTest, RepoHotspotsReport, TestSelectionReport,
+};
+pub use hippo::{
+    build_and_save_hippo_dual_graph, build_hippo_dual_graph, filter_hippo_dual_graph_by_scopes,
+    hippo_dual_graph_path, hippo_dual_graph_stats_scoped, load_hippo_dual_graph,
+    load_or_build_hippo_dual_graph_scoped, load_or_build_hippo_dual_graph_with_persist,
+    patch_hippo_dual_graph_for_docs, save_hippo_dual_graph, HippoAdjEntry, HippoAdjacency,
+    HippoContainmentEdge, HippoDualGraph, HippoDualGraphStats, HippoEdgeKind, HippoNodeKind,
+    HippoPassageNode, HippoPatchReport, HippoPhraseNode, HippoSynonymEdge, HippoTriple,
 };
 pub use lineage::{
     build_decision_timeline_scoped, explain_why_scoped, DecisionRecord, LineageLink,

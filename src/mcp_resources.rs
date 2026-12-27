@@ -104,6 +104,12 @@ pub fn resources_list() -> Value {
                 "mimeType": MIME_JSON
             },
             {
+                "uri": "panyaforge://brain/graph/hippo-stats",
+                "name": "Hippo Dual-Graph Statistics",
+                "description": "Scoped statistics of PanyaForge's Bipartite Phrase+Passage+Triple+Synonymy Dual-Graph (zero disk writes for ReadOnly guests).",
+                "mimeType": MIME_JSON
+            },
+            {
                 "uri": "panyaforge://brain/memories",
                 "name": "Active Explicit Memories",
                 "description": "All active explicit memories across namespaces",
@@ -366,6 +372,7 @@ fn read_resource_inner(
             require_admin(auth)?;
             return read_graph_bridges(paths, uri);
         }
+        "brain/graph/hippo-stats" => return read_graph_hippo_stats(paths, uri, allowed_scopes),
         "brain/memories" => return read_all_memories(paths, uri, allowed_scopes),
         "brain/memories/markdown" => return read_memories_markdown(paths, uri, allowed_scopes),
         "brain/memory-stats" => {
@@ -1105,6 +1112,25 @@ fn read_graph_bridges(paths: &StorePaths, uri: &str) -> std::result::Result<Valu
     json_resource(uri, payload)
 }
 
+fn read_graph_hippo_stats(
+    paths: &StorePaths,
+    uri: &str,
+    allowed_scopes: Option<&[String]>,
+) -> std::result::Result<Value, String> {
+    let effective_scopes = crate::brain::tokens::narrow_scopes(None, allowed_scopes)
+        .map_err(|e| format!("failed to validate hippo dual-graph scopes: {e}"))?;
+    let stats = match effective_scopes.as_deref() {
+        Some(scopes) => graphrag::hippo_dual_graph_stats_scoped(paths, Some(scopes))
+            .map_err(|e| format!("failed to compute scoped hippo dual-graph stats: {e}"))?,
+        None => graphrag::load_or_build_hippo_dual_graph_with_persist(paths, false)
+            .map_err(|e| format!("failed to load hippo dual-graph stats: {e}"))?
+            .stats,
+    };
+    let payload = serde_json::to_value(&stats)
+        .map_err(|e| format!("failed to encode hippo dual-graph stats: {e}"))?;
+    json_resource(uri, payload)
+}
+
 fn read_all_memories(
     paths: &StorePaths,
     uri: &str,
@@ -1652,7 +1678,7 @@ mod tests {
         )
         .unwrap();
 
-        let docs = vec![
+        let docs = [
             BrainDocument {
                 id: "doc-en-1".to_string(),
                 title: "PanyaForge Architecture".to_string(),
@@ -1694,7 +1720,7 @@ mod tests {
         }
         atomic_write(&documents_file(paths), docs_jsonl.as_bytes()).unwrap();
 
-        let chunks = vec![
+        let chunks = [
             BrainChunk {
                 id: "chk-rag-1".to_string(),
                 doc_id: "doc-en-1".to_string(),
@@ -1898,7 +1924,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 27);
+        assert_eq!(resources.len(), 28);
 
         let expected_static = [
             ("panyaforge://brain/overview", MIME_JSON),
@@ -1908,6 +1934,7 @@ mod tests {
             ("panyaforge://brain/graph/mermaid", MIME_TEXT),
             ("panyaforge://brain/graph/health", MIME_JSON),
             ("panyaforge://brain/graph/bridges", MIME_JSON),
+            ("panyaforge://brain/graph/hippo-stats", MIME_JSON),
             ("panyaforge://brain/memories", MIME_JSON),
             ("panyaforge://brain/memories/markdown", MIME_MARKDOWN),
             ("panyaforge://brain/memory-stats", MIME_JSON),
@@ -2357,6 +2384,23 @@ mod tests {
         assert_eq!(gaps_json["uri"], "panyaforge://brain/gaps");
         assert_eq!(gaps_json["max_gaps"], KNOWLEDGE_GAPS_MAX_RESULTS);
         assert!(gaps_json["report"].is_object());
+
+        // 28. brain/graph/hippo-stats (read-only, zero disk writes)
+        let hippo_stats_res =
+            read_resource(&paths, "panyaforge://brain/graph/hippo-stats").unwrap();
+        let hippo_stats_json =
+            parse_json_content(&hippo_stats_res, "panyaforge://brain/graph/hippo-stats");
+        assert_eq!(
+            hippo_stats_json["version"],
+            graphrag::hippo::HIPPO_DUAL_GRAPH_VERSION
+        );
+        assert_eq!(hippo_stats_json["passage_count"], 3);
+        assert!(hippo_stats_json["namespaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "work"));
+        assert!(!graphrag::hippo_dual_graph_path(&paths).exists());
     }
 
     #[test]
@@ -3470,7 +3514,7 @@ mod tests {
         .unwrap();
 
         // Seed documents across "work" and "secret"
-        let docs = vec![
+        let docs = [
             BrainDocument {
                 id: "doc-work-1".to_string(),
                 title: "Work Architecture".to_string(),
@@ -3512,7 +3556,7 @@ mod tests {
         atomic_write(&documents_file(&paths), docs_jsonl.as_bytes()).unwrap();
 
         // Seed chunks so work and secret chunks have overlapping vocabulary (tests similar_chunks scoping)
-        let chunks = vec![
+        let chunks = [
             BrainChunk {
                 id: "chk-work-1".to_string(),
                 doc_id: "doc-work-1".to_string(),
@@ -4243,7 +4287,7 @@ mod tests {
         }
 
         // Seed chunks and bi-temporal conflicting claims/edges across "work" and "secret"
-        let chunks = vec![
+        let chunks = [
             BrainChunk {
                 id: "chk-w-old".to_string(),
                 doc_id: "doc-w-1".to_string(),
@@ -5205,7 +5249,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 27);
+        assert_eq!(resources.len(), 28);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -5276,7 +5320,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 27);
+        assert_eq!(resources.len(), 28);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -5393,7 +5437,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 27);
+        assert_eq!(resources.len(), 28);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -5572,7 +5616,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 27);
+        assert_eq!(resources.len(), 28);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -5808,12 +5852,12 @@ mod tests {
         let workflows_uri = "panyaforge://brain/workflows";
         let gaps_uri = "panyaforge://brain/gaps";
 
-        // 1. Static resource catalog metadata (27 static resources)
+        // 1. Static resource catalog metadata (28 static resources)
         let list = resources_list();
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 27);
+        assert_eq!(resources.len(), 28);
 
         let wf_entry = resources
             .iter()
@@ -6089,12 +6133,12 @@ mod tests {
         );
         assert!(over_err.len() < 256, "oversized error too long: {over_err}");
 
-        // 2. ALL 27 static resources must fail closed cleanly on empty-scope & blank-scope guests
+        // 2. ALL 28 static resources must fail closed cleanly on empty-scope & blank-scope guests
         let list = resources_list();
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 27, "expected exactly 27 static resources");
+        assert_eq!(resources.len(), 28, "expected exactly 28 static resources");
 
         for entry in resources {
             let uri = entry["uri"]
@@ -6200,5 +6244,195 @@ mod tests {
         assert!(err.contains("[REDACTED]"), "error must redact split secret: {err}");
         assert!(!err.contains(raw_assembled), "error leaked secret: {err}");
         assert!(!err.chars().any(is_stealth_redact_char), "error leaked stealth char");
+    }
+
+    #[test]
+    fn test_phase41_hippo_stats_resource_scoped_isolation_and_zero_disk_writes() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        std::fs::create_dir_all(&paths.brain).unwrap();
+
+        let uri = "panyaforge://brain/graph/hippo-stats";
+
+        // 1. Static resource catalog metadata (28 static resources)
+        let list = resources_list();
+        let resources = list["resources"]
+            .as_array()
+            .expect("resources must be an array");
+        assert_eq!(resources.len(), 28);
+        let entry = resources
+            .iter()
+            .find(|r| r["uri"] == uri)
+            .expect("missing hippo-stats static resource");
+        assert_eq!(entry["name"], "Hippo Dual-Graph Statistics");
+        assert_eq!(
+            entry["description"],
+            "Scoped statistics of PanyaForge's Bipartite Phrase+Passage+Triple+Synonymy Dual-Graph (zero disk writes for ReadOnly guests)."
+        );
+        assert_eq!(entry["mimeType"], MIME_JSON);
+
+        // 2. Seed documents & chunks across "work" and "secret" without creating paths.graph
+        let docs = [
+            BrainDocument {
+                id: "doc-hippo-work".to_string(),
+                title: "Work Dual Graph".to_string(),
+                content: "WorkGateway routes queries through SharedRouter in Rust.".to_string(),
+                kind: BrainDocKind::Markdown,
+                namespace: "work".to_string(),
+                source: "unit-test".to_string(),
+                source_path: Some("docs/work.md".to_string()),
+                tags: vec!["work".to_string()],
+                wikilinks: Vec::new(),
+                symbols: Vec::new(),
+                created_at: "2026-12-27T01:00:00Z".to_string(),
+                updated_at: "2026-12-27T01:00:00Z".to_string(),
+                content_hash: "doc-hippo-work-hash".to_string(),
+                metadata: BTreeMap::new(),
+            },
+            BrainDocument {
+                id: "doc-hippo-secret".to_string(),
+                title: "Secret Vault".to_string(),
+                content: "SecretVaultHsm guards SECRET_HIPPO_999 keys in isolated vault.".to_string(),
+                kind: BrainDocKind::Markdown,
+                namespace: "secret".to_string(),
+                source: "unit-test".to_string(),
+                source_path: Some("docs/secret.md".to_string()),
+                tags: vec!["secret".to_string()],
+                wikilinks: Vec::new(),
+                symbols: Vec::new(),
+                created_at: "2026-12-27T01:05:00Z".to_string(),
+                updated_at: "2026-12-27T01:05:00Z".to_string(),
+                content_hash: "doc-hippo-secret-hash".to_string(),
+                metadata: BTreeMap::new(),
+            },
+        ];
+        let chunks = [
+            BrainChunk {
+                id: "chk-hippo-work".to_string(),
+                doc_id: "doc-hippo-work".to_string(),
+                doc_title: "Work Dual Graph".to_string(),
+                kind: BrainDocKind::Markdown,
+                namespace: "work".to_string(),
+                source: "unit-test".to_string(),
+                source_path: Some("docs/work.md".to_string()),
+                section: "overview".to_string(),
+                chunk_index: 0,
+                total_chunks: 1,
+                text: "WorkGateway routes queries through SharedRouter in Rust.".to_string(),
+                token_estimate: 10,
+                char_start: 0,
+                char_end: 56,
+                tags: vec!["work".to_string()],
+                created_at: "2026-12-27T01:00:00Z".to_string(),
+                content_hash: "chk-hippo-work-hash".to_string(),
+            },
+            BrainChunk {
+                id: "chk-hippo-secret".to_string(),
+                doc_id: "doc-hippo-secret".to_string(),
+                doc_title: "Secret Vault".to_string(),
+                kind: BrainDocKind::Markdown,
+                namespace: "secret".to_string(),
+                source: "unit-test".to_string(),
+                source_path: Some("docs/secret.md".to_string()),
+                section: "overview".to_string(),
+                chunk_index: 0,
+                total_chunks: 1,
+                text: "SecretVaultHsm guards SECRET_HIPPO_999 keys in isolated vault.".to_string(),
+                token_estimate: 10,
+                char_start: 0,
+                char_end: 62,
+                tags: vec!["secret".to_string()],
+                created_at: "2026-12-27T01:05:00Z".to_string(),
+                content_hash: "chk-hippo-secret-hash".to_string(),
+            },
+        ];
+        let docs_jsonl: String = docs
+            .iter()
+            .map(|d| format!("{}\n", serde_json::to_string(d).unwrap()))
+            .collect();
+        let chunks_jsonl: String = chunks
+            .iter()
+            .map(|c| format!("{}\n", serde_json::to_string(c).unwrap()))
+            .collect();
+        atomic_write(&documents_file(&paths), docs_jsonl.as_bytes()).unwrap();
+        atomic_write(&chunks_file(&paths), chunks_jsonl.as_bytes()).unwrap();
+
+        assert!(!paths.graph.exists());
+        assert!(!graphrag::hippo_dual_graph_path(&paths).exists());
+
+        // 3. Unscoped LocalOpen and Master reads see both namespaces with ZERO disk writes
+        for auth in [&AuthContext::LocalOpen, &AuthContext::Master] {
+            let res = read_resource_scoped(&paths, uri, auth).unwrap();
+            let stats = parse_json_content(&res, uri);
+            assert_eq!(stats["version"], graphrag::hippo::HIPPO_DUAL_GRAPH_VERSION);
+            assert_eq!(stats["passage_count"], 2);
+            let ns = stats["namespaces"].as_array().unwrap();
+            assert!(ns.iter().any(|v| v == "work"));
+            assert!(ns.iter().any(|v| v == "secret"));
+            assert!(!paths.graph.exists());
+            assert!(!graphrag::hippo_dual_graph_path(&paths).exists());
+        }
+
+        // 4. Scoped ReadOnly guest ("work" and case-insensitive "WORK") is strictly isolated
+        //    from "secret" and performs ZERO disk writes
+        let guest_work = AuthContext::Guest {
+            token_id: "tok-p41-work".to_string(),
+            label: "work-only".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_upper = AuthContext::Guest {
+            token_id: "tok-p41-work-upper".to_string(),
+            label: "work-upper".to_string(),
+            scopes: vec!["WORK".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        for guest in [&guest_work, &guest_upper] {
+            let res = read_resource_scoped(&paths, uri, guest).unwrap();
+            let text = res["contents"][0]["text"].as_str().unwrap();
+            assert!(!text.contains("secret"));
+            assert!(!text.contains("SecretVaultHsm"));
+            assert!(!text.contains("SECRET_HIPPO_999"));
+            let stats = parse_json_content(&res, uri);
+            assert_eq!(stats["passage_count"], 1);
+            assert_eq!(stats["namespaces"], json!(["work"]));
+            assert!(!paths.graph.exists());
+            assert!(!graphrag::hippo_dual_graph_path(&paths).exists());
+        }
+
+        // 5. Empty-scope and blank-scope guests fail closed with ZERO disk writes
+        let guest_empty = AuthContext::Guest {
+            token_id: "tok-p41-empty".to_string(),
+            label: "empty".to_string(),
+            scopes: Vec::new(),
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_blank = AuthContext::Guest {
+            token_id: "tok-p41-blank".to_string(),
+            label: "blank".to_string(),
+            scopes: vec!["   ".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        for guest in [&guest_empty, &guest_blank] {
+            let err = read_resource_scoped(&paths, uri, guest).unwrap_err();
+            assert!(err.contains("forbidden"), "unexpected err: {err}");
+            assert!(!paths.graph.exists());
+            assert!(!graphrag::hippo_dual_graph_path(&paths).exists());
+        }
+
+        // 6. Verify serialized stats JSON is redacted through redact_json_value
+        let redact_dir = tempdir().unwrap();
+        let redact_paths = StorePaths::from_root(redact_dir.path().to_path_buf());
+        let fake_secret = concat!("sk-", "projPhase41HippoStatsKey1234567890abcd");
+        let mut persisted = graphrag::HippoDualGraph::default();
+        persisted.stats.max_hub_phrase = Some(format!("hub-{fake_secret}"));
+        persisted.stats.namespaces = vec!["work".to_string()];
+        graphrag::save_hippo_dual_graph(&redact_paths, &persisted).unwrap();
+
+        let redacted_res =
+            read_resource_scoped(&redact_paths, uri, &AuthContext::LocalOpen).unwrap();
+        let redacted_text = redacted_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!redacted_text.contains(fake_secret));
+        assert!(redacted_text.contains("[REDACTED]"));
     }
 }

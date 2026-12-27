@@ -235,8 +235,8 @@ pub fn purge_excluded_from_brain(paths: &StorePaths, folder: &Path) -> Result<Ex
 /// - matching records in `evals/retrieval_feedback.jsonl` and `brain/blackboard.json`
 ///   that reference evicted chunk IDs or paths inside `folder` (without altering the
 ///   existing [`DeepExcludePurgeReport`] count fields)
-/// - persisted `graph/graph.json`, `rag/raptor_tree.json`, and `graph/code_impact.json`
-///   when present on disk
+/// - persisted `graph/graph.json`, `graph/hippo_dual_graph.json`, `rag/raptor_tree.json`,
+///   and `graph/code_impact.json` when present on disk
 ///
 /// Preserves user-authored explicit memories in `memories.jsonl` (and their
 /// `memdoc:` mirrors), returning any memories whose `source_ref` points inside
@@ -269,6 +269,7 @@ pub fn purge_excluded_everywhere(
         &removed_doc_ids,
         &removed_chunk_ids,
     )?;
+    prune_excluded_hippo_dual_graph(paths, &brain_report.folder, &removed_doc_ids)?;
     refresh_raptor_tree_after_purge(paths)?;
     prune_excluded_code_impact(paths, &brain_report.folder)?;
 
@@ -728,6 +729,56 @@ fn prune_excluded_graph(
         crate::graphrag::graph::compute_pagerank(&mut snapshot, 20, 0.85);
         crate::graphrag::community::build_hierarchical_communities(&mut snapshot, 20);
         crate::graphrag::graph::save_graph(paths, &snapshot)?;
+    }
+
+    Ok(())
+}
+
+fn prune_excluded_hippo_dual_graph(
+    paths: &StorePaths,
+    normalized_folder: &str,
+    removed_doc_ids: &[String],
+) -> Result<()> {
+    let hippo_path = crate::graphrag::hippo::hippo_dual_graph_path(paths);
+    if !hippo_path.exists() {
+        return Ok(());
+    }
+    if fs::metadata(&hippo_path).is_ok_and(|meta| meta.len() == 0) {
+        return Ok(());
+    }
+
+    let mut deleted_doc_ids: BTreeSet<String> = removed_doc_ids
+        .iter()
+        .map(|id| id.trim())
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect();
+
+    if let Some(graph) = crate::graphrag::hippo::load_hippo_dual_graph(paths)? {
+        let mut excluded = list_excluded_folders(paths).unwrap_or_default();
+        if !excluded.iter().any(|p| p == normalized_folder) {
+            excluded.push(normalized_folder.to_string());
+        }
+        for passage in &graph.passages {
+            if passage.doc_id.starts_with("memdoc:") {
+                continue;
+            }
+            if passage
+                .source_path
+                .as_deref()
+                .is_some_and(|raw| candidate_path_matches_excluded(raw, &excluded))
+            {
+                let trimmed = passage.doc_id.trim();
+                if !trimmed.is_empty() {
+                    deleted_doc_ids.insert(trimmed.to_string());
+                }
+            }
+        }
+    }
+
+    if !deleted_doc_ids.is_empty() {
+        let deleted_vec: Vec<String> = deleted_doc_ids.into_iter().collect();
+        crate::graphrag::hippo::patch_hippo_dual_graph_for_docs(paths, &[], &deleted_vec)?;
     }
 
     Ok(())
@@ -3155,6 +3206,7 @@ mod tests {
             load_code_impact, save_code_impact, CodeEdge, CodeImpactIndex, CodeLanguage, CodeSymbol,
         };
         use crate::graphrag::graph::{build_graph_snapshot, load_graph, save_graph};
+        use crate::graphrag::hippo::{build_and_save_hippo_dual_graph, load_hippo_dual_graph};
         use crate::rag::raptor::{build_and_save_raptor_tree, load_raptor_tree, raptor_tree_path};
 
         let store_dir = tempdir().unwrap();
@@ -3222,6 +3274,7 @@ mod tests {
             &[secret_chunk.clone(), sibling_chunk.clone()],
         );
         save_graph(&paths, &graph_snapshot).unwrap();
+        build_and_save_hippo_dual_graph(&paths).unwrap();
         build_and_save_raptor_tree(&paths).unwrap();
 
         let impact = CodeImpactIndex {
@@ -3292,6 +3345,25 @@ mod tests {
             .iter()
             .any(|e| e.source_doc_ids.iter().any(|id| id == "doc-sibling")));
 
+        // 1b. graph/hippo_dual_graph.json patched: secret doc/passages/phrases evicted, sibling preserved.
+        let patched_hippo = load_hippo_dual_graph(&paths).unwrap().unwrap();
+        assert!(patched_hippo
+            .passages
+            .iter()
+            .all(|p| p.doc_id != "doc-secret"));
+        assert!(patched_hippo
+            .passages
+            .iter()
+            .any(|p| p.doc_id == "doc-sibling"));
+        assert!(patched_hippo
+            .triples
+            .iter()
+            .all(|t| t.doc_id != "doc-secret"));
+        assert!(patched_hippo
+            .phrases
+            .iter()
+            .all(|ph| !ph.passage_ids.iter().any(|pid| pid == "passage:chunk-secret")));
+
         // 2. rag/raptor_tree.json rebuilt cleanly without doc-secret.
         let rebuilt_raptor = load_raptor_tree(&paths).unwrap().unwrap();
         assert!(rebuilt_raptor
@@ -3320,9 +3392,101 @@ mod tests {
             vec![("brain_public".to_string(), "secret2/public.rs".to_string())]
         );
 
-        // 4. Purging the last remaining folder removes rag/raptor_tree.json cleanly.
+        // 4. Purging the last remaining folder removes rag/raptor_tree.json cleanly
+        //    and leaves zero passages/phrases/triples in graph/hippo_dual_graph.json.
         let final_report = purge_excluded_everywhere(&paths, &sibling_dir).unwrap();
         assert_eq!(final_report.docs_removed, 1);
         assert!(!raptor_tree_path(&paths).exists());
+        if let Some(final_hippo) = load_hippo_dual_graph(&paths).unwrap() {
+            assert!(final_hippo.passages.is_empty());
+            assert!(final_hippo.phrases.is_empty());
+            assert!(final_hippo.triples.is_empty());
+        }
+    }
+
+    #[test]
+    fn test_purge_excluded_everywhere_evicts_stale_hippo_passages_when_docs_already_removed() {
+        use crate::graphrag::hippo::{build_and_save_hippo_dual_graph, load_hippo_dual_graph};
+
+        let store_dir = tempdir().unwrap();
+        let workspace_dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(store_dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let secret_dir = workspace_dir.path().join("repo").join("secret");
+        let sibling_dir = workspace_dir.path().join("repo").join("secret2");
+        fs::create_dir_all(&secret_dir).unwrap();
+        fs::create_dir_all(&sibling_dir).unwrap();
+
+        let secret_file = secret_dir.join("vault.rs");
+        let sibling_file = sibling_dir.join("public.rs");
+        fs::write(&secret_file, "pub fn vault_secret() {}\n").unwrap();
+        fs::write(&sibling_file, "pub fn public_api() {}\n").unwrap();
+
+        let secret_file_str = secret_file.to_string_lossy().to_string();
+        let sibling_file_str = sibling_file.to_string_lossy().to_string();
+
+        let mut secret_doc = make_doc(
+            "doc-secret-stale",
+            BrainDocKind::CodeFile,
+            Some(&secret_file_str),
+            None,
+        );
+        secret_doc.title = "VaultSecretService".to_string();
+        secret_doc.content =
+            "VaultSecretService uses SecretCipherEngine for confidential vault operations."
+                .to_string();
+
+        let mut sibling_doc = make_doc(
+            "doc-sibling-keep",
+            BrainDocKind::CodeFile,
+            Some(&sibling_file_str),
+            None,
+        );
+        sibling_doc.title = "PublicCatalogService".to_string();
+        sibling_doc.content =
+            "PublicCatalogService uses PublicSearchIndex for catalog queries.".to_string();
+
+        let mut secret_chunk = make_chunk(
+            "chunk-secret-stale",
+            "doc-secret-stale",
+            BrainDocKind::CodeFile,
+            Some(&secret_file_str),
+        );
+        secret_chunk.text = secret_doc.content.clone();
+
+        let mut sibling_chunk = make_chunk(
+            "chunk-sibling-keep",
+            "doc-sibling-keep",
+            BrainDocKind::CodeFile,
+            Some(&sibling_file_str),
+        );
+        sibling_chunk.text = sibling_doc.content.clone();
+
+        save_jsonl_atomic(&documents_file(&paths), &[secret_doc, sibling_doc.clone()]).unwrap();
+        save_jsonl_atomic(&chunks_file(&paths), &[secret_chunk, sibling_chunk.clone()]).unwrap();
+        build_and_save_hippo_dual_graph(&paths).unwrap();
+
+        // Simulate documents.jsonl / chunks.jsonl already lacking doc-secret-stale while
+        // hippo_dual_graph.json still carries stale passages referencing the excluded path.
+        save_jsonl_atomic(&documents_file(&paths), &[sibling_doc]).unwrap();
+        save_jsonl_atomic(&chunks_file(&paths), &[sibling_chunk]).unwrap();
+
+        let report = purge_excluded_everywhere(&paths, &secret_dir).unwrap();
+        assert_eq!(report.docs_removed, 0);
+
+        let patched_hippo = load_hippo_dual_graph(&paths).unwrap().unwrap();
+        assert!(patched_hippo
+            .passages
+            .iter()
+            .all(|p| p.doc_id != "doc-secret-stale"));
+        assert!(patched_hippo
+            .passages
+            .iter()
+            .any(|p| p.doc_id == "doc-sibling-keep"));
+        assert!(patched_hippo
+            .triples
+            .iter()
+            .all(|t| t.doc_id != "doc-secret-stale"));
     }
 }
