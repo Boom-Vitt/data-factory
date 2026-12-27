@@ -111,6 +111,12 @@ pub fn resources_list() -> Value {
                 "mimeType": MIME_JSON
             },
             {
+                "uri": "panyaforge://brain/graph/predicted-links",
+                "name": "Predicted Latent Links (CA3 Pattern Completion)",
+                "description": "Top predicted unwritten associations (Adamic-Adar + Resource Allocation) and community supernodes in the scoped dual-graph (zero disk writes for ReadOnly guests).",
+                "mimeType": MIME_JSON
+            },
+            {
                 "uri": "panyaforge://brain/memories",
                 "name": "Active Explicit Memories",
                 "description": "All active explicit memories across namespaces",
@@ -374,6 +380,9 @@ fn read_resource_inner(
             return read_graph_bridges(paths, uri);
         }
         "brain/graph/hippo-stats" => return read_graph_hippo_stats(paths, uri, allowed_scopes),
+        "brain/graph/predicted-links" => {
+            return read_graph_predicted_links(paths, uri, allowed_scopes);
+        }
         "brain/memories" => return read_all_memories(paths, uri, allowed_scopes),
         "brain/memories/markdown" => return read_memories_markdown(paths, uri, allowed_scopes),
         "brain/memory-stats" => {
@@ -1148,6 +1157,24 @@ fn read_graph_hippo_stats(
                 .map_err(|e| format!("failed to encode hippo dual-graph top hubs: {e}"))?,
         );
     }
+    json_resource(uri, payload)
+}
+
+fn read_graph_predicted_links(
+    paths: &StorePaths,
+    uri: &str,
+    allowed_scopes: Option<&[String]>,
+) -> std::result::Result<Value, String> {
+    let effective_scopes = crate::brain::tokens::narrow_scopes(None, allowed_scopes)
+        .map_err(|e| format!("failed to validate predicted-links scopes: {e}"))?;
+    let response = crate::graphrag::hippo::predict_links_scoped(
+        paths,
+        &crate::graphrag::hippo::LinkPredictionQueryRequest::default(),
+        effective_scopes.as_deref(),
+    )
+    .map_err(|e| format!("failed to predict latent links: {e}"))?;
+    let payload = serde_json::to_value(&response)
+        .map_err(|e| format!("failed to encode predicted links: {e}"))?;
     json_resource(uri, payload)
 }
 
@@ -1944,7 +1971,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 28);
+        assert_eq!(resources.len(), 29);
 
         let expected_static = [
             ("panyaforge://brain/overview", MIME_JSON),
@@ -1955,6 +1982,7 @@ mod tests {
             ("panyaforge://brain/graph/health", MIME_JSON),
             ("panyaforge://brain/graph/bridges", MIME_JSON),
             ("panyaforge://brain/graph/hippo-stats", MIME_JSON),
+            ("panyaforge://brain/graph/predicted-links", MIME_JSON),
             ("panyaforge://brain/memories", MIME_JSON),
             ("panyaforge://brain/memories/markdown", MIME_MARKDOWN),
             ("panyaforge://brain/memory-stats", MIME_JSON),
@@ -2420,6 +2448,20 @@ mod tests {
             .unwrap()
             .iter()
             .any(|v| v == "work"));
+        assert!(!graphrag::hippo_dual_graph_path(&paths).exists());
+
+        // 29. brain/graph/predicted-links (read-only, zero disk writes)
+        let predicted_links_res =
+            read_resource(&paths, "panyaforge://brain/graph/predicted-links").unwrap();
+        let predicted_links_json = parse_json_content(
+            &predicted_links_res,
+            "panyaforge://brain/graph/predicted-links",
+        );
+        assert!(predicted_links_json["predicted_links"].is_array());
+        assert!(predicted_links_json["total_candidates_evaluated"].is_u64());
+        assert!(predicted_links_json["supernode_count"].is_u64());
+        assert!(predicted_links_json["trace_en"].is_string());
+        assert!(predicted_links_json["trace_th"].is_string());
         assert!(!graphrag::hippo_dual_graph_path(&paths).exists());
     }
 
@@ -5269,7 +5311,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 28);
+        assert_eq!(resources.len(), 29);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -5340,7 +5382,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 28);
+        assert_eq!(resources.len(), 29);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -5457,7 +5499,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 28);
+        assert_eq!(resources.len(), 29);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -5636,7 +5678,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 28);
+        assert_eq!(resources.len(), 29);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -5872,12 +5914,12 @@ mod tests {
         let workflows_uri = "panyaforge://brain/workflows";
         let gaps_uri = "panyaforge://brain/gaps";
 
-        // 1. Static resource catalog metadata (28 static resources)
+        // 1. Static resource catalog metadata (29 static resources)
         let list = resources_list();
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 28);
+        assert_eq!(resources.len(), 29);
 
         let wf_entry = resources
             .iter()
@@ -6153,12 +6195,12 @@ mod tests {
         );
         assert!(over_err.len() < 256, "oversized error too long: {over_err}");
 
-        // 2. ALL 28 static resources must fail closed cleanly on empty-scope & blank-scope guests
+        // 2. ALL 29 static resources must fail closed cleanly on empty-scope & blank-scope guests
         let list = resources_list();
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 28, "expected exactly 28 static resources");
+        assert_eq!(resources.len(), 29, "expected exactly 29 static resources");
 
         for entry in resources {
             let uri = entry["uri"]
@@ -6274,12 +6316,12 @@ mod tests {
 
         let uri = "panyaforge://brain/graph/hippo-stats";
 
-        // 1. Static resource catalog metadata (28 static resources)
+        // 1. Static resource catalog metadata (29 static resources)
         let list = resources_list();
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 28);
+        assert_eq!(resources.len(), 29);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -6581,5 +6623,176 @@ mod tests {
             .is_some_and(|id| id.contains("secrethubvault"))));
         assert!(!hub_paths.graph.exists());
         assert!(!graphrag::hippo_dual_graph_path(&hub_paths).exists());
+    }
+
+    #[test]
+    fn test_phase44_predicted_links_resource_scoped_isolation_and_zero_disk_writes() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        std::fs::create_dir_all(&paths.brain).unwrap();
+
+        let uri = "panyaforge://brain/graph/predicted-links";
+
+        // 1. Static resource catalog metadata (29 static resources)
+        let list = resources_list();
+        let resources = list["resources"]
+            .as_array()
+            .expect("resources must be an array");
+        assert_eq!(resources.len(), 29);
+        let entry = resources
+            .iter()
+            .find(|r| r["uri"] == uri)
+            .expect("missing predicted-links static resource");
+        assert_eq!(
+            entry["name"],
+            "Predicted Latent Links (CA3 Pattern Completion)"
+        );
+        assert_eq!(
+            entry["description"],
+            "Top predicted unwritten associations (Adamic-Adar + Resource Allocation) and community supernodes in the scoped dual-graph (zero disk writes for ReadOnly guests)."
+        );
+        assert_eq!(entry["mimeType"], MIME_JSON);
+
+        // 2. Seed documents & chunks across "work" and "secret" without creating paths.graph
+        let seed_rows = [
+            (
+                "doc-p44-work-1",
+                "chk-p44-work-1",
+                "work",
+                "WorkAlpha connects to WorkWitnessOne and WorkWitnessTwo in Rust.",
+            ),
+            (
+                "doc-p44-work-2",
+                "chk-p44-work-2",
+                "work",
+                "WorkBeta connects to WorkWitnessOne and WorkWitnessTwo in Rust.",
+            ),
+            (
+                "doc-p44-secret-1",
+                "chk-p44-secret-1",
+                "secret",
+                "SecretCipherAlpha links to SecretVaultWitness and SECRET_PHASE44_999.",
+            ),
+            (
+                "doc-p44-secret-2",
+                "chk-p44-secret-2",
+                "secret",
+                "SecretCipherBeta links to SecretVaultWitness and SECRET_PHASE44_999.",
+            ),
+        ];
+        let mut docs_jsonl = String::new();
+        let mut chunks_jsonl = String::new();
+        for (doc_id, chunk_id, ns, text) in seed_rows {
+            let doc = BrainDocument {
+                id: doc_id.to_string(),
+                title: format!("{ns} {doc_id}"),
+                content: text.to_string(),
+                kind: BrainDocKind::Markdown,
+                namespace: ns.to_string(),
+                source: "unit-test".to_string(),
+                source_path: Some(format!("docs/{doc_id}.md")),
+                tags: vec![ns.to_string()],
+                wikilinks: Vec::new(),
+                symbols: Vec::new(),
+                created_at: "2026-12-27T04:00:00Z".to_string(),
+                updated_at: "2026-12-27T04:00:00Z".to_string(),
+                content_hash: format!("{doc_id}-hash"),
+                metadata: BTreeMap::new(),
+            };
+            let chunk = BrainChunk {
+                id: chunk_id.to_string(),
+                doc_id: doc_id.to_string(),
+                doc_title: format!("{ns} {doc_id}"),
+                kind: BrainDocKind::Markdown,
+                namespace: ns.to_string(),
+                source: "unit-test".to_string(),
+                source_path: Some(format!("docs/{doc_id}.md")),
+                section: "overview".to_string(),
+                chunk_index: 0,
+                total_chunks: 1,
+                text: text.to_string(),
+                token_estimate: 10,
+                char_start: 0,
+                char_end: text.len(),
+                tags: vec![ns.to_string()],
+                created_at: "2026-12-27T04:00:00Z".to_string(),
+                content_hash: format!("{chunk_id}-hash"),
+            };
+            docs_jsonl.push_str(&format!("{}\n", serde_json::to_string(&doc).unwrap()));
+            chunks_jsonl.push_str(&format!("{}\n", serde_json::to_string(&chunk).unwrap()));
+        }
+        atomic_write(&documents_file(&paths), docs_jsonl.as_bytes()).unwrap();
+        atomic_write(&chunks_file(&paths), chunks_jsonl.as_bytes()).unwrap();
+
+        assert!(!paths.graph.exists());
+        assert!(!graphrag::hippo_dual_graph_path(&paths).exists());
+
+        // 3. Unscoped LocalOpen and Master reads succeed with ZERO disk writes
+        for auth in [&AuthContext::LocalOpen, &AuthContext::Master] {
+            let res = read_resource_scoped(&paths, uri, auth).unwrap();
+            let payload = parse_json_content(&res, uri);
+            assert!(payload["predicted_links"].is_array());
+            assert!(payload["total_candidates_evaluated"].is_u64());
+            assert!(payload["supernode_count"].is_u64());
+            assert!(payload["trace_en"].is_string());
+            assert!(payload["trace_th"].is_string());
+            assert!(!paths.graph.exists());
+            assert!(!graphrag::hippo_dual_graph_path(&paths).exists());
+        }
+
+        // 4. Scoped ReadOnly guest ("work" and case-insensitive "WORK") is strictly isolated
+        //    from "secret" and performs ZERO disk writes
+        let guest_work = AuthContext::Guest {
+            token_id: "tok-p44-work".to_string(),
+            label: "work-only".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_upper = AuthContext::Guest {
+            token_id: "tok-p44-work-upper".to_string(),
+            label: "work-upper".to_string(),
+            scopes: vec!["WORK".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        for guest in [&guest_work, &guest_upper] {
+            let res = read_resource_scoped(&paths, uri, guest).unwrap();
+            let text = res["contents"][0]["text"].as_str().unwrap();
+            assert!(!text.contains("secret"));
+            assert!(!text.contains("SecretCipher"));
+            assert!(!text.contains("SecretVaultWitness"));
+            assert!(!text.contains("SECRET_PHASE44_999"));
+            let payload = parse_json_content(&res, uri);
+            let links = payload["predicted_links"]
+                .as_array()
+                .expect("predicted_links must be an array");
+            for link in links {
+                let namespaces = link["namespaces"]
+                    .as_array()
+                    .expect("link namespaces must be an array");
+                assert!(namespaces.iter().all(|ns| ns == "work"));
+            }
+            assert!(!paths.graph.exists());
+            assert!(!graphrag::hippo_dual_graph_path(&paths).exists());
+        }
+
+        // 5. Empty-scope and blank-scope guests fail closed with ZERO disk writes
+        let guest_empty = AuthContext::Guest {
+            token_id: "tok-p44-empty".to_string(),
+            label: "empty".to_string(),
+            scopes: Vec::new(),
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_blank = AuthContext::Guest {
+            token_id: "tok-p44-blank".to_string(),
+            label: "blank".to_string(),
+            scopes: vec!["   ".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        for guest in [&guest_empty, &guest_blank] {
+            let err = read_resource_scoped(&paths, uri, guest).unwrap_err();
+            assert!(err.contains("forbidden"), "unexpected err: {err}");
+            assert!(!paths.graph.exists());
+            assert!(!graphrag::hippo_dual_graph_path(&paths).exists());
+        }
     }
 }

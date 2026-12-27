@@ -7,6 +7,7 @@
 use anyhow::{bail, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::completion_types::MultiResolutionOverlay;
 use super::types::{
     HippoContainmentEdge, HippoDualGraph, HippoDualGraphStats, HippoPassageNode, HippoPhraseNode,
     HippoSynonymEdge, HippoTriple,
@@ -173,6 +174,47 @@ pub fn filter_hippo_dual_graph_by_scopes(
     scoped.stats = super::builder::compute_dual_graph_stats(&scoped, 0);
 
     Ok(scoped)
+}
+
+/// Defense-in-depth invariant verifier ensuring a [`MultiResolutionOverlay`]
+/// strictly respects `allowed_scopes` fail-closed.
+///
+/// Returns `false` if `allowed_scopes` fails [`crate::brain::tokens::narrow_scopes`],
+/// if any [`super::completion_types::CommunitySupernode`] has a namespace outside the
+/// allowed set, or if any [`super::completion_types::LatentBridgeEdge`] has empty
+/// `namespaces` or any namespace outside the allowed set.
+pub fn verify_overlay_scope_isolation(
+    overlay: &MultiResolutionOverlay,
+    allowed_scopes: &[String],
+) -> bool {
+    let Ok(Some(validated)) = crate::brain::tokens::narrow_scopes(None, Some(allowed_scopes))
+    else {
+        return false;
+    };
+    let allowed_namespaces: BTreeSet<String> = validated
+        .iter()
+        .map(|s| normalize_namespace(s))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if allowed_namespaces.is_empty() {
+        return false;
+    }
+
+    let supernodes_ok = overlay.supernodes.iter().all(|node| {
+        let norm_ns = normalize_namespace(&node.namespace);
+        !norm_ns.is_empty() && allowed_namespaces.contains(&norm_ns)
+    });
+    if !supernodes_ok {
+        return false;
+    }
+
+    overlay.latent_bridges.iter().all(|bridge| {
+        !bridge.namespaces.is_empty()
+            && bridge.namespaces.iter().all(|ns| {
+                let norm_ns = normalize_namespace(ns);
+                !norm_ns.is_empty() && allowed_namespaces.contains(&norm_ns)
+            })
+    })
 }
 
 #[cfg(test)]
@@ -527,5 +569,68 @@ mod tests {
                 "expected fail-closed error for scopes {scopes:?}"
             );
         }
+    }
+
+    #[test]
+    fn verify_overlay_scope_isolation_enforces_strict_namespace_bounds() {
+        use crate::graphrag::hippo::completion_types::{CommunitySupernode, LatentBridgeEdge};
+
+        let make_supernode = |id: &str, ns: &str| CommunitySupernode {
+            id: id.to_string(),
+            namespace: ns.to_string(),
+            label: "Cluster".to_string(),
+            summary: "Summary".to_string(),
+            member_passage_ids: vec!["passage:w1".to_string()],
+            top_phrase_ids: vec!["phrase:rust".to_string()],
+            cohesion_score: 0.8,
+        };
+        let make_bridge = |id: &str, namespaces: &[&str]| LatentBridgeEdge {
+            id: id.to_string(),
+            phrase_a: "phrase:a".to_string(),
+            surface_a: "A".to_string(),
+            phrase_b: "phrase:b".to_string(),
+            surface_b: "B".to_string(),
+            score: 0.5,
+            adamic_adar: 0.4,
+            resource_allocation: 0.2,
+            reason: "adamic_adar".to_string(),
+            shared_witnesses: vec!["phrase:w".to_string()],
+            namespaces: namespaces.iter().map(|s| (*s).to_string()).collect(),
+        };
+
+        let scopes = vec!["work".to_string()];
+        let allowed = MultiResolutionOverlay {
+            supernodes: vec![make_supernode("supernode:work:01", "  Work  ")],
+            latent_bridges: vec![make_bridge("latent:01", &["work"])],
+            ..MultiResolutionOverlay::default()
+        };
+        assert!(verify_overlay_scope_isolation(&allowed, &scopes));
+
+        let cross_ns_supernode = MultiResolutionOverlay {
+            supernodes: vec![
+                make_supernode("supernode:work:01", "work"),
+                make_supernode("supernode:secret:02", "secret"),
+            ],
+            latent_bridges: vec![make_bridge("latent:01", &["work"])],
+            ..MultiResolutionOverlay::default()
+        };
+        assert!(!verify_overlay_scope_isolation(&cross_ns_supernode, &scopes));
+
+        let cross_ns_bridge = MultiResolutionOverlay {
+            supernodes: vec![make_supernode("supernode:work:01", "work")],
+            latent_bridges: vec![make_bridge("latent:02", &["work", "secret"])],
+            ..MultiResolutionOverlay::default()
+        };
+        assert!(!verify_overlay_scope_isolation(&cross_ns_bridge, &scopes));
+
+        let empty_ns_bridge = MultiResolutionOverlay {
+            supernodes: vec![make_supernode("supernode:work:01", "work")],
+            latent_bridges: vec![make_bridge("latent:03", &[])],
+            ..MultiResolutionOverlay::default()
+        };
+        assert!(!verify_overlay_scope_isolation(&empty_ns_bridge, &scopes));
+
+        let empty_scopes: Vec<String> = Vec::new();
+        assert!(!verify_overlay_scope_isolation(&allowed, &empty_scopes));
     }
 }

@@ -7,6 +7,7 @@
 //! intent, bi-temporal `as_of` filtering, and hub-inhibition telemetry, passing
 //! both traces through [`crate::redact::redact_secrets`] so no secrets leak.
 
+use super::completion_types::MultiResolutionOverlay;
 use super::conductance_types::ConductanceQueryResponse;
 use super::query_types::{HippoQueryResponse, HippoRetrievalMode};
 use crate::redact::redact_secrets;
@@ -15,6 +16,8 @@ const MAX_TRACE_TRIPLES: usize = 3;
 const MAX_TRACE_SYNONYM_BRIDGES: usize = 4;
 const MAX_TRACE_PASSAGES: usize = 3;
 const MAX_TRACE_INHIBITED_HUBS: usize = 3;
+const MAX_TRACE_SUPERNODES: usize = 2;
+const MAX_TRACE_LATENT_BRIDGES: usize = 3;
 
 fn mode_display_name(mode: HippoRetrievalMode) -> &'static str {
     match mode {
@@ -240,9 +243,125 @@ pub fn format_conductance_trace(resp: &ConductanceQueryResponse) -> (String, Str
     (safe_en, safe_th)
 }
 
+/// Builds concise, secret-redacted bilingual reasoning traces `(trace_en, trace_th)`
+/// summarizing Phase 44 multi-resolution community supernodes and predicted CA3 latent bridges.
+pub fn format_multiresolution_trace(overlay: &MultiResolutionOverlay) -> (String, String) {
+    let supernode_count = overlay.supernodes.len();
+    let top_supernodes: Vec<String> = overlay
+        .supernodes
+        .iter()
+        .take(MAX_TRACE_SUPERNODES)
+        .map(|s| {
+            let label = inline_text(&s.label);
+            if label.is_empty() {
+                inline_text(&s.id)
+            } else {
+                label
+            }
+        })
+        .collect();
+
+    let bridge_count = overlay.latent_bridges.len();
+    let top_bridges: Vec<String> = overlay
+        .latent_bridges
+        .iter()
+        .take(MAX_TRACE_LATENT_BRIDGES)
+        .map(|b| {
+            let surface_a = inline_text(&b.surface_a);
+            let surface_a = if surface_a.is_empty() {
+                inline_text(&b.phrase_a)
+            } else {
+                surface_a
+            };
+            let surface_b = inline_text(&b.surface_b);
+            let surface_b = if surface_b.is_empty() {
+                inline_text(&b.phrase_b)
+            } else {
+                surface_b
+            };
+            let witnesses: Vec<String> = b
+                .shared_witnesses
+                .iter()
+                .map(|w| inline_text(w))
+                .filter(|w| !w.is_empty())
+                .collect();
+            let witness_str = if witnesses.is_empty() {
+                inline_text(&b.reason)
+            } else {
+                witnesses.join(", ")
+            };
+            if witness_str.is_empty() {
+                format!("{surface_a} <~> {surface_b} ({:.2})", b.score)
+            } else {
+                format!(
+                    "{surface_a} <~> {surface_b} ({:.2} via {witness_str})",
+                    b.score
+                )
+            }
+        })
+        .collect();
+
+    let mut en_lines = Vec::with_capacity(2);
+    if top_supernodes.is_empty() {
+        en_lines.push(format!(
+            "Community supernodes: {supernode_count} attached ({} edges)",
+            overlay.supernode_edges_added,
+        ));
+    } else {
+        en_lines.push(format!(
+            "Community supernodes: {supernode_count} attached ({} edges) | Top: {}",
+            overlay.supernode_edges_added,
+            top_supernodes.join("; "),
+        ));
+    }
+    if top_bridges.is_empty() {
+        en_lines.push(format!(
+            "CA3 latent bridges: {bridge_count} predicted ({} edges)",
+            overlay.latent_bridge_edges_added,
+        ));
+    } else {
+        en_lines.push(format!(
+            "CA3 latent bridges: {bridge_count} predicted ({} edges) | Top: {}",
+            overlay.latent_bridge_edges_added,
+            top_bridges.join("; "),
+        ));
+    }
+
+    let mut th_lines = Vec::with_capacity(2);
+    if top_supernodes.is_empty() {
+        th_lines.push(format!(
+            "โหนดชุมชนระดับสูง: แนบ {supernode_count} โหนด ({} เส้นเชื่อม)",
+            overlay.supernode_edges_added,
+        ));
+    } else {
+        th_lines.push(format!(
+            "โหนดชุมชนระดับสูง: แนบ {supernode_count} โหนด ({} เส้นเชื่อม) | เด่น: {}",
+            overlay.supernode_edges_added,
+            top_supernodes.join("; "),
+        ));
+    }
+    if top_bridges.is_empty() {
+        th_lines.push(format!(
+            "สะพานแฝง CA3: ทำนาย {bridge_count} เส้น ({} เส้นเชื่อม)",
+            overlay.latent_bridge_edges_added,
+        ));
+    } else {
+        th_lines.push(format!(
+            "สะพานแฝง CA3: ทำนาย {bridge_count} เส้น ({} เส้นเชื่อม) | เด่น: {}",
+            overlay.latent_bridge_edges_added,
+            top_bridges.join("; "),
+        ));
+    }
+
+    let (safe_en, _) = redact_secrets(&en_lines.join("\n"));
+    let (safe_th, _) = redact_secrets(&th_lines.join("\n"));
+    (safe_en, safe_th)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::completion_types::{CommunitySupernode, LatentBridgeEdge};
     use super::super::conductance_types::{
         ConductanceProfile, HippoQueryIntent, InhibitedHubPhrase, PatternSeparationReport,
     };
@@ -501,5 +620,90 @@ mod tests {
         let (en_no, th_no) = format_conductance_trace(&no_as_of);
         assert!(!en_no.contains("Bi-temporal as_of:"));
         assert!(!th_no.contains("จุดเวลากรอง (as_of):"));
+    }
+
+    #[test]
+    fn test_format_multiresolution_trace_bilingual_empty_and_redaction() {
+        let (empty_en, empty_th) = format_multiresolution_trace(&MultiResolutionOverlay::default());
+        assert!(empty_en.contains("Community supernodes: 0 attached (0 edges)"));
+        assert!(empty_en.contains("CA3 latent bridges: 0 predicted (0 edges)"));
+        assert!(!empty_en.contains("| Top:"));
+        assert!(empty_th.contains("โหนดชุมชนระดับสูง: แนบ 0 โหนด (0 เส้นเชื่อม)"));
+        assert!(empty_th.contains("สะพานแฝง CA3: ทำนาย 0 เส้น (0 เส้นเชื่อม)"));
+        assert!(!empty_th.contains("| เด่น:"));
+
+        let secret = concat!("sk-", "proj-multires1234567890abcdefghijklmnop");
+        let sample_supernode = |idx: usize, label: String| CommunitySupernode {
+            id: format!("supernode:default:c{idx}"),
+            namespace: "default".to_string(),
+            label,
+            summary: String::new(),
+            member_passage_ids: Vec::new(),
+            top_phrase_ids: Vec::new(),
+            cohesion_score: 0.8,
+        };
+        let sample_latent = |idx: usize, a: &str, b: &str, score: f64, witnesses: Vec<String>| {
+            LatentBridgeEdge {
+                id: format!("latent:{idx:016x}"),
+                phrase_a: format!("phrase:a{idx}"),
+                surface_a: a.to_string(),
+                phrase_b: format!("phrase:b{idx}"),
+                surface_b: b.to_string(),
+                score,
+                adamic_adar: score,
+                resource_allocation: score * 0.5,
+                reason: "adamic_adar".to_string(),
+                shared_witnesses: witnesses,
+                namespaces: vec!["default".to_string()],
+            }
+        };
+
+        let overlay = MultiResolutionOverlay {
+            supernodes: vec![
+                sample_supernode(1, "SQLite WAL Cluster".to_string()),
+                sample_supernode(2, format!("Auth Cluster {secret}")),
+                sample_supernode(3, "Overflow Third Supernode".to_string()),
+            ],
+            latent_bridges: vec![
+                sample_latent(
+                    1,
+                    "SQLite",
+                    "HippoPPR",
+                    0.87,
+                    vec!["DualGraph".to_string(), "PassageIndex".to_string()],
+                ),
+                sample_latent(2, "ฐานข้อมูล", "latency", 0.74, vec!["cache".to_string()]),
+                sample_latent(3, "Token", &format!("Vault {secret}"), 0.63, vec!["kdf".to_string()]),
+                sample_latent(4, "OverflowA", "OverflowB", 0.41, vec!["extra".to_string()]),
+            ],
+            supernode_edges_added: 12,
+            latent_bridge_edges_added: 8,
+            elapsed_ms: 5,
+        };
+
+        let (en, th) = format_multiresolution_trace(&overlay);
+
+        assert!(en.contains(
+            "Community supernodes: 3 attached (12 edges) | Top: SQLite WAL Cluster; Auth Cluster [REDACTED]"
+        ));
+        assert!(en.contains(
+            "CA3 latent bridges: 4 predicted (8 edges) | Top: SQLite <~> HippoPPR (0.87 via DualGraph, PassageIndex); ฐานข้อมูล <~> latency (0.74 via cache); Token <~> Vault [REDACTED] (0.63 via kdf)"
+        ));
+        assert!(!en.contains("Overflow Third Supernode"));
+        assert!(!en.contains("OverflowA"));
+
+        assert!(th.contains(
+            "โหนดชุมชนระดับสูง: แนบ 3 โหนด (12 เส้นเชื่อม) | เด่น: SQLite WAL Cluster; Auth Cluster [REDACTED]"
+        ));
+        assert!(th.contains(
+            "สะพานแฝง CA3: ทำนาย 4 เส้น (8 เส้นเชื่อม) | เด่น: SQLite <~> HippoPPR (0.87 via DualGraph, PassageIndex); ฐานข้อมูล <~> latency (0.74 via cache); Token <~> Vault [REDACTED] (0.63 via kdf)"
+        ));
+        assert!(!th.contains("Overflow Third Supernode"));
+        assert!(!th.contains("OverflowA"));
+
+        for trace in [&en, &th] {
+            assert!(!trace.contains(secret));
+            assert!(trace.contains("[REDACTED]"));
+        }
     }
 }

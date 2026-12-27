@@ -237,6 +237,9 @@ where
             HippoNodeKind::Phrase => {
                 phrase_scores.insert(node_ids[i].to_string(), score);
             }
+            // Transit-only node: participates in the `0..num_nodes` power-iteration matrix
+            // (preserving L1 mass conservation across all 3 node kinds) without polluting
+            // `passage_scores` or `phrase_scores`.
             HippoNodeKind::CommunitySupernode => {}
         }
     }
@@ -602,5 +605,129 @@ mod tests {
             run_dual_seeded_ppr(&graph, &invalid_seeds, &non_finite_seeds, &config),
             HippoPprResult::default()
         );
+    }
+
+    #[test]
+    fn test_ppr_propagates_through_community_supernode_to_sibling_passage() {
+        let graph = make_graph(
+            &[
+                ("passage:a", HippoNodeKind::Passage),
+                ("passage:b", HippoNodeKind::Passage),
+                ("passage:isolated", HippoNodeKind::Passage),
+                ("supernode:comm_1", HippoNodeKind::CommunitySupernode),
+            ],
+            &[
+                ("passage:a", "supernode:comm_1", HippoEdgeKind::SupernodeMember, 1.0, "member", false),
+                ("supernode:comm_1", "passage:a", HippoEdgeKind::SupernodeMember, 1.0, "member", false),
+                ("supernode:comm_1", "passage:b", HippoEdgeKind::SupernodeMember, 1.0, "member", false),
+                ("passage:b", "supernode:comm_1", HippoEdgeKind::SupernodeMember, 1.0, "member", false),
+            ],
+        );
+
+        let phrase_seeds = BTreeMap::new();
+        let passage_seeds = BTreeMap::from([("passage:a".to_string(), 1.0)]);
+        let config = HippoPprConfig {
+            alpha: 0.5,
+            max_iterations: 60,
+            tolerance: 1e-9,
+            passage_node_weight: 0.25,
+            superseded_edge_factor: 1.0,
+        };
+
+        let res = run_dual_seeded_ppr(&graph, &phrase_seeds, &passage_seeds, &config);
+
+        // Analytical stationary solution for a <-> supernode <-> b with alpha = 0.5, seed on a:
+        // r_supernode = 1/3, r_a = 7/12, r_b = 1/12 (L1 total = 1.0 across all 3 node kinds).
+        let score_a = *res.passage_scores.get("passage:a").expect("passage:a scored");
+        let score_b = *res.passage_scores.get("passage:b").expect("sibling passage:b reached");
+        assert!((score_a - 7.0 / 12.0).abs() < 1e-6);
+        assert!((score_b - 1.0 / 12.0).abs() < 1e-6);
+        assert!(score_a > score_b && score_b > 0.0);
+        assert!(!res.passage_scores.contains_key("passage:isolated"));
+        assert!(!res.passage_scores.contains_key("supernode:comm_1"));
+        assert!(!res.phrase_scores.contains_key("supernode:comm_1"));
+        assert!(res.phrase_scores.is_empty());
+        assert!((score_a + score_b - 2.0 / 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_ppr_propagates_across_latent_bridge_edge() {
+        let graph = make_graph(
+            &[
+                ("phrase:seed", HippoNodeKind::Phrase),
+                ("phrase:bridged", HippoNodeKind::Phrase),
+                ("passage:direct", HippoNodeKind::Passage),
+                ("passage:hop2", HippoNodeKind::Passage),
+            ],
+            &[
+                ("phrase:seed", "passage:direct", HippoEdgeKind::Containment, 1.0, "", false),
+                ("phrase:seed", "phrase:bridged", HippoEdgeKind::LatentBridge, 1.0, "latent_bridge", false),
+                ("phrase:bridged", "passage:hop2", HippoEdgeKind::Containment, 1.0, "", false),
+            ],
+        );
+
+        let phrase_seeds = BTreeMap::from([("phrase:seed".to_string(), 1.0)]);
+        let passage_seeds = BTreeMap::new();
+        let config = HippoPprConfig {
+            alpha: 0.5,
+            max_iterations: 60,
+            tolerance: 1e-9,
+            passage_node_weight: 0.0,
+            superseded_edge_factor: 1.0,
+        };
+
+        let baseline = run_dual_seeded_ppr(&graph, &phrase_seeds, &passage_seeds, &config);
+        let hop2_base = *baseline
+            .passage_scores
+            .get("passage:hop2")
+            .expect("second-hop passage reached via LatentBridge");
+        let direct_base = baseline.passage_scores["passage:direct"];
+        assert!((hop2_base - 1.0 / 13.0).abs() < 1e-6);
+        assert!((direct_base - 2.0 / 13.0).abs() < 1e-6);
+
+        let boosted = run_dual_seeded_ppr_with_edge_weight(
+            &graph,
+            &phrase_seeds,
+            &passage_seeds,
+            &config,
+            |_u, entry| {
+                if entry.edge_kind == HippoEdgeKind::LatentBridge {
+                    4.0
+                } else {
+                    1.0
+                }
+            },
+        );
+        let hop2_boosted = boosted.passage_scores["passage:hop2"];
+        let direct_boosted = boosted.passage_scores["passage:direct"];
+        assert!((hop2_boosted - 2.0 / 17.0).abs() < 1e-6);
+        assert!((direct_boosted - 1.0 / 17.0).abs() < 1e-6);
+        assert!(hop2_boosted > hop2_base);
+        let boosted_ratio = hop2_boosted / direct_boosted;
+        let base_ratio = hop2_base / direct_base;
+        assert!((boosted_ratio / base_ratio - 4.0).abs() < 1e-6);
+
+        let masked = run_dual_seeded_ppr_with_edge_weight(
+            &graph,
+            &phrase_seeds,
+            &passage_seeds,
+            &config,
+            |_u, entry| {
+                if entry.edge_kind == HippoEdgeKind::LatentBridge {
+                    0.0
+                } else {
+                    1.0
+                }
+            },
+        );
+        assert!(!masked.passage_scores.contains_key("passage:hop2"));
+        assert!(!masked.phrase_scores.contains_key("phrase:bridged"));
+        assert!(*masked.passage_scores.get("passage:direct").unwrap_or(&0.0) > 0.0);
+
+        for res in [&baseline, &boosted, &masked] {
+            let total_mass: f64 =
+                res.phrase_scores.values().sum::<f64>() + res.passage_scores.values().sum::<f64>();
+            assert!((total_mass - 1.0).abs() < 1e-9);
+        }
     }
 }
