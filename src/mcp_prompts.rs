@@ -332,8 +332,18 @@ pub fn prompts_list() -> Value {
                         "required": false
                     },
                     {
+                        "name": "topic",
+                        "description": "Optional topic focus for bi-temporal conductance retrieval around contradictions",
+                        "required": false
+                    },
+                    {
+                        "name": "query",
+                        "description": "Optional explicit query override for bi-temporal conductance retrieval (used when topic is omitted)",
+                        "required": false
+                    },
+                    {
                         "name": "lang",
-                        "description": "Prompt language: 'en' or 'th' (default: 'en', auto-detects Thai from scope when omitted)",
+                        "description": "Prompt language: 'en' or 'th' (default: 'en', auto-detects Thai from scope, topic, or query when omitted)",
                         "required": false
                     }
                 ]
@@ -520,11 +530,19 @@ fn is_bidi_control(ch: char) -> bool {
     )
 }
 
+fn is_stealth_control(ch: char) -> bool {
+    is_bidi_control(ch)
+        || matches!(
+            ch,
+            '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}' | '\u{00AD}'
+        )
+}
+
 fn strip_bidi_controls(text: &str) -> String {
-    if !text.chars().any(is_bidi_control) {
+    if !text.chars().any(is_stealth_control) {
         return text.to_string();
     }
-    text.chars().filter(|&ch| !is_bidi_control(ch)).collect()
+    text.chars().filter(|&ch| !is_stealth_control(ch)).collect()
 }
 
 fn sanitize_prompt_error(err: &str) -> String {
@@ -8643,7 +8661,7 @@ mod tests {
         assert!(required_args("resolve-belief-contradictions").is_empty());
         assert_eq!(
             all_arg_names("resolve-belief-contradictions"),
-            vec!["scope", "lang"]
+            vec!["scope", "topic", "query", "lang"]
         );
         assert!(required_args("sleep-consolidation-review").is_empty());
         assert_eq!(

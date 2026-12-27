@@ -31,37 +31,7 @@ const MAX_WIKILINKS_PER_FIELD: usize = 16;
 /// Clamp and sanitize `Wave2PprConfig` fields to their documented bounds,
 /// falling back to defaults when floating-point fields are non-finite.
 fn sanitize_wave2_config(cfg: &Wave2PprConfig) -> Wave2PprConfig {
-    let defaults = Wave2PprConfig::default();
-    let min_facet_coverage = if cfg.min_facet_coverage.is_finite() {
-        cfg.min_facet_coverage.clamp(0.10, 1.0)
-    } else {
-        defaults.min_facet_coverage
-    };
-    let max_ppr_entropy = if cfg.max_ppr_entropy.is_finite() {
-        cfg.max_ppr_entropy.clamp(0.20, 1.0)
-    } else {
-        defaults.max_ppr_entropy
-    };
-    let inhibition_factor = if cfg.inhibition_factor.is_finite() {
-        cfg.inhibition_factor.clamp(0.05, 0.75)
-    } else {
-        defaults.inhibition_factor
-    };
-    let wave2_fusion_weight = if cfg.wave2_fusion_weight.is_finite() {
-        cfg.wave2_fusion_weight.clamp(0.10, 1.50)
-    } else {
-        defaults.wave2_fusion_weight
-    };
-
-    Wave2PprConfig {
-        enabled: cfg.enabled,
-        min_facet_coverage,
-        max_ppr_entropy,
-        min_hits: cfg.min_hits.clamp(1, 10),
-        inhibition_factor,
-        wave2_fusion_weight,
-        max_bridge_terms: cfg.max_bridge_terms.clamp(1, 16),
-    }
+    cfg.sanitized()
 }
 
 #[inline]
@@ -212,7 +182,9 @@ fn is_valid_facet_term(term: &str) -> bool {
 /// multi-word phrases already indexed in `graph.phrases` without duplicating their
 /// constituent single tokens.
 pub fn extract_query_facets(query: &str, graph: Option<&HippoDualGraph>) -> Vec<String> {
-    let trimmed = query.trim();
+    let (redacted_query, _) = redact_secrets(query);
+    let cleaned_query = redacted_query.replace("[REDACTED]", " ");
+    let trimmed = cleaned_query.trim();
     if trimmed.is_empty() {
         return Vec::new();
     }
@@ -559,6 +531,29 @@ pub fn extract_missing_bridge_terms(
         Some(g) => g.phrases.iter().map(|p| (p.id.as_str(), p)).collect(),
         None => HashMap::new(),
     };
+    let hit_namespaces: HashSet<&str> = hits
+        .iter()
+        .map(|h| h.namespace.as_str())
+        .filter(|ns| !ns.is_empty())
+        .collect();
+    let phrase_allowed_for_hit = |node: Option<&HippoPhraseNode>, hit_ns: &str| -> bool {
+        let Some(p) = node else {
+            return true;
+        };
+        if p.namespaces.is_empty() {
+            return true;
+        }
+        if !hit_ns.is_empty() && p.namespaces.iter().any(|ns| ns == hit_ns) {
+            return true;
+        }
+        if !hit_namespaces.is_empty() {
+            return p
+                .namespaces
+                .iter()
+                .any(|ns| hit_namespaces.contains(ns.as_str()));
+        }
+        true
+    };
 
     let mut accums: HashMap<String, BridgeAccum> = HashMap::new();
 
@@ -596,7 +591,7 @@ pub fn extract_missing_bridge_terms(
 
                 if let Some(neighbors) = g.adjacency.neighbors.get(&pid) {
                     for adj in neighbors {
-                        if adj.target_kind != HippoNodeKind::Phrase {
+                        if adj.is_superseded || adj.target_kind != HippoNodeKind::Phrase {
                             continue;
                         }
                         if !matches!(
@@ -608,8 +603,11 @@ pub fn extract_missing_bridge_terms(
                         ) {
                             continue;
                         }
-                        let raw_label = phrase_by_id
-                            .get(adj.target_id.as_str())
+                        let neighbor_node = phrase_by_id.get(adj.target_id.as_str()).copied();
+                        if !phrase_allowed_for_hit(neighbor_node, &hit.namespace) {
+                            continue;
+                        }
+                        let raw_label = neighbor_node
                             .map(|p| p.surface.as_str())
                             .unwrap_or_else(|| strip_phrase_prefix(&adj.target_id));
                         hit_candidates.push(redact_secrets(raw_label).0);
@@ -617,26 +615,49 @@ pub fn extract_missing_bridge_terms(
                 } else if g.adjacency.neighbors.is_empty() {
                     // Fallback when a graph snapshot has triples/synonyms without prebuilt adjacency.
                     for triple in &g.triples {
+                        if triple.temporal_status.eq_ignore_ascii_case("superseded") {
+                            continue;
+                        }
+                        if !hit_namespaces.is_empty()
+                            && !triple.namespace.is_empty()
+                            && !hit_namespaces.contains(triple.namespace.as_str())
+                        {
+                            continue;
+                        }
                         if triple.subject_id == pid {
+                            if !phrase_allowed_for_hit(
+                                phrase_by_id.get(triple.object_id.as_str()).copied(),
+                                &hit.namespace,
+                            ) {
+                                continue;
+                            }
                             hit_candidates.push(redact_secrets(&triple.object).0);
                         } else if triple.object_id == pid {
+                            if !phrase_allowed_for_hit(
+                                phrase_by_id.get(triple.subject_id.as_str()).copied(),
+                                &hit.namespace,
+                            ) {
+                                continue;
+                            }
                             hit_candidates.push(redact_secrets(&triple.subject).0);
                         }
                     }
                     for edge in &g.synonym_edges {
-                        if edge.phrase_a == pid {
-                            let label = phrase_by_id
-                                .get(edge.phrase_b.as_str())
-                                .map(|p| p.surface.as_str())
-                                .unwrap_or_else(|| strip_phrase_prefix(&edge.phrase_b));
-                            hit_candidates.push(redact_secrets(label).0);
+                        let neighbor_id = if edge.phrase_a == pid {
+                            edge.phrase_b.as_str()
                         } else if edge.phrase_b == pid {
-                            let label = phrase_by_id
-                                .get(edge.phrase_a.as_str())
-                                .map(|p| p.surface.as_str())
-                                .unwrap_or_else(|| strip_phrase_prefix(&edge.phrase_a));
-                            hit_candidates.push(redact_secrets(label).0);
+                            edge.phrase_a.as_str()
+                        } else {
+                            continue;
+                        };
+                        let neighbor_node = phrase_by_id.get(neighbor_id).copied();
+                        if !phrase_allowed_for_hit(neighbor_node, &hit.namespace) {
+                            continue;
                         }
+                        let label = neighbor_node
+                            .map(|p| p.surface.as_str())
+                            .unwrap_or_else(|| strip_phrase_prefix(neighbor_id));
+                        hit_candidates.push(redact_secrets(label).0);
                     }
                 }
             }
@@ -973,7 +994,7 @@ pub fn assess_evidence_sufficiency(
     };
 
     let ppr_entropy = if wave_resp.ppr_entropy.is_finite() {
-        round6(wave_resp.ppr_entropy.max(0.0))
+        round6(wave_resp.ppr_entropy.clamp(0.0, 1.0))
     } else {
         0.0
     };
@@ -988,6 +1009,12 @@ pub fn assess_evidence_sufficiency(
         if missing_bridge_terms.is_empty() || wave_resp.hits.is_empty() {
             return false;
         }
+        let hit_namespaces: HashSet<&str> = wave_resp
+            .hits
+            .iter()
+            .map(|h| h.namespace.as_str())
+            .filter(|ns| !ns.is_empty())
+            .collect();
         let top3_passages: HashSet<&str> = wave_resp
             .hits
             .iter()
@@ -997,7 +1024,11 @@ pub fn assess_evidence_sufficiency(
         let active_passages: HashSet<&str> = g
             .passages
             .iter()
-            .filter(|p| !p.is_superseded)
+            .filter(|p| {
+                !p.is_superseded
+                    && (hit_namespaces.is_empty()
+                        || hit_namespaces.contains(p.namespace.as_str()))
+            })
             .map(|p| p.id.as_str())
             .collect();
         let phrase_by_id: HashMap<&str, &HippoPhraseNode> =
@@ -1012,6 +1043,15 @@ pub fn assess_evidence_sufficiency(
                 continue;
             };
             if pnode.doc_freq == 0 || pnode.doc_freq > 8 {
+                continue;
+            }
+            if !hit_namespaces.is_empty()
+                && !pnode.namespaces.is_empty()
+                && !pnode
+                    .namespaces
+                    .iter()
+                    .any(|ns| hit_namespaces.contains(ns.as_str()))
+            {
                 continue;
             }
             let reaches_unseen_passage = pnode.passage_ids.iter().any(|pass_id| {

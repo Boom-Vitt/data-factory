@@ -477,6 +477,14 @@ fn adversarial_unix_symlink_rejection_for_dual_graph_and_synaptic_weights() {
     let dir_b = tempdir().expect("create isolated temp dir for dir symlink");
     let real_external_dir = dir_b.path().join("external_graph_dir");
     fs::create_dir_all(&real_external_dir).expect("create external graph dir");
+    let external_dual = real_external_dir.join("hippo_dual_graph.json");
+    let sentinel_dual = HippoDualGraph {
+        built_at: "SENTINEL_DIR_DUAL".to_string(),
+        ..HippoDualGraph::default()
+    };
+    let sentinel_dual_bytes =
+        serde_json::to_vec(&sentinel_dual).expect("serialize sentinel dual graph");
+    fs::write(&external_dual, &sentinel_dual_bytes).expect("write external dual graph sentinel");
     let external_syn = real_external_dir.join("synaptic_weights.json");
     fs::write(&external_syn, b"SENTINEL_DIR_SYN").expect("write external synaptic sentinel");
 
@@ -485,6 +493,10 @@ fn adversarial_unix_symlink_rejection_for_dual_graph_and_synaptic_weights() {
     let paths_b = StorePaths::from_root(store_b_root);
     symlink(&real_external_dir, &paths_b.graph).expect("symlink paths.graph dir");
 
+    assert!(
+        load_hippo_dual_graph(&paths_b).is_err(),
+        "load_hippo_dual_graph must reject symlinked paths.graph dir"
+    );
     assert!(
         save_hippo_dual_graph(&paths_b, &HippoDualGraph::default()).is_err(),
         "save_hippo_dual_graph must reject symlinked paths.graph dir"
@@ -504,6 +516,11 @@ fn adversarial_unix_symlink_rejection_for_dual_graph_and_synaptic_weights() {
     assert!(
         reset_synaptic_store(&paths_b, Some("default")).is_err(),
         "reset_synaptic_store(Some) must reject symlinked paths.graph dir"
+    );
+    assert_eq!(
+        fs::read(&external_dual).expect("external dual graph sentinel still readable"),
+        sentinel_dual_bytes,
+        "dual graph sentinel inside symlinked graph dir must remain untouched"
     );
     assert_eq!(
         fs::read(&external_syn).expect("external synaptic sentinel still readable"),

@@ -20,7 +20,15 @@ const SYNONYM_WEIGHT_MULTIPLIER: f64 = 0.85;
 /// Multiplier applied to clamped triple confidence for fallback anchor links.
 const TRIPLE_ANCHOR_WEIGHT_MULTIPLIER: f64 = 0.5;
 
-type EdgeTable = BTreeMap<String, BTreeMap<(String, HippoEdgeKind), HippoAdjEntry>>;
+struct MergedAdjEntry {
+    entry: HippoAdjEntry,
+    /// Single-edge weight of the contributing edge that currently owns `entry.relation`.
+    best_rel_weight: f64,
+    /// Supersession state of the contributing edge that currently owns `entry.relation`.
+    best_rel_superseded: bool,
+}
+
+type EdgeTable = BTreeMap<String, BTreeMap<(String, HippoEdgeKind), MergedAdjEntry>>;
 
 /// Builds the deterministic bidirectional weighted adjacency index for the dual-graph
 /// and updates every `phrase.degree` in place.
@@ -155,9 +163,9 @@ pub fn build_hippo_adjacency(
         if !entries_map.is_empty() {
             let entries: Vec<HippoAdjEntry> = entries_map
                 .into_values()
-                .map(|mut e| {
-                    e.weight = round6(e.weight);
-                    e
+                .map(|mut merged| {
+                    merged.entry.weight = round6(merged.entry.weight);
+                    merged.entry
                 })
                 .collect();
             neighbors.insert(src, entries);
@@ -271,32 +279,43 @@ fn upsert_directed(
 
     if let Some(existing) = slot.get_mut(&key) {
         let prefer_incoming_rel = !relation.is_empty()
-            && (existing.relation.is_empty()
-                || (existing.is_superseded && !is_superseded)
-                || (existing.is_superseded == is_superseded && weight > existing.weight));
+            && (existing.entry.relation.is_empty()
+                || (existing.best_rel_superseded && !is_superseded)
+                || (existing.best_rel_superseded == is_superseded
+                    && match weight.total_cmp(&existing.best_rel_weight) {
+                        std::cmp::Ordering::Greater => true,
+                        std::cmp::Ordering::Equal => relation < existing.entry.relation.as_str(),
+                        std::cmp::Ordering::Less => false,
+                    }));
 
-        let combined = existing.weight + weight;
-        existing.weight = if combined.is_finite() {
+        let combined = existing.entry.weight + weight;
+        existing.entry.weight = if combined.is_finite() {
             combined.min(MAX_MERGED_EDGE_WEIGHT)
         } else {
             MAX_MERGED_EDGE_WEIGHT
         };
 
         if prefer_incoming_rel {
-            existing.relation = relation.to_string();
+            existing.entry.relation = relation.to_string();
+            existing.best_rel_weight = weight;
+            existing.best_rel_superseded = is_superseded;
         }
         // Only remain superseded when every contributing edge is superseded.
-        existing.is_superseded &= is_superseded;
+        existing.entry.is_superseded &= is_superseded;
     } else {
         slot.insert(
             key,
-            HippoAdjEntry {
-                target_id: dst.to_string(),
-                target_kind: dst_kind,
-                edge_kind,
-                weight,
-                relation: relation.to_string(),
-                is_superseded,
+            MergedAdjEntry {
+                entry: HippoAdjEntry {
+                    target_id: dst.to_string(),
+                    target_kind: dst_kind,
+                    edge_kind,
+                    weight,
+                    relation: relation.to_string(),
+                    is_superseded,
+                },
+                best_rel_weight: if relation.is_empty() { 0.0 } else { weight },
+                best_rel_superseded: is_superseded,
             },
         );
     }
@@ -590,5 +609,53 @@ mod tests {
             .find(|e| e.target_id == "phrase:y" && e.edge_kind == HippoEdgeKind::Synonymy)
             .unwrap();
         assert!((syn.weight - 0.085).abs() < 1e-12);
+    }
+
+    #[test]
+    fn parallel_edge_relation_is_insertion_order_independent() {
+        let mut phrases_a = vec![mk_phrase("phrase:a"), mk_phrase("phrase:b")];
+        let mut phrases_b = vec![mk_phrase("phrase:a"), mk_phrase("phrase:b")];
+        let passages = vec![mk_passage("passage:1", false)];
+
+        // Two 0.4 edges sum to 1.0 > single 0.6 edge (0.75), yet the single 0.6 edge
+        // must win `relation` regardless of insertion order.
+        let triples_fwd = vec![
+            mk_triple("t1", "phrase:a", "ALPHA", "phrase:b", "passage:1", 0.4, "factual", "active"),
+            mk_triple("t2", "phrase:a", "BETA", "phrase:b", "passage:1", 0.4, "factual", "active"),
+            mk_triple("t3", "phrase:a", "GAMMA", "phrase:b", "passage:1", 0.6, "factual", "active"),
+        ];
+        let triples_rev = vec![
+            triples_fwd[2].clone(),
+            triples_fwd[1].clone(),
+            triples_fwd[0].clone(),
+        ];
+
+        let adj_fwd = build_hippo_adjacency(&mut phrases_a, &passages, &triples_fwd, &[], &[]);
+        let adj_rev = build_hippo_adjacency(&mut phrases_b, &passages, &triples_rev, &[], &[]);
+        for adj in [&adj_fwd, &adj_rev] {
+            let rel = &adj.neighbors["phrase:a"]
+                .iter()
+                .find(|e| e.target_id == "phrase:b" && e.edge_kind == HippoEdgeKind::Factual)
+                .unwrap()
+                .relation;
+            assert_eq!(rel, "GAMMA");
+        }
+
+        // Equal single-edge weights break ties lexicographically regardless of insertion order.
+        let tie_fwd = vec![
+            mk_triple("t1", "phrase:a", "USES", "phrase:b", "passage:1", 0.5, "factual", "active"),
+            mk_triple("t2", "phrase:a", "CALLS", "phrase:b", "passage:1", 0.5, "factual", "active"),
+        ];
+        let tie_rev = vec![tie_fwd[1].clone(), tie_fwd[0].clone()];
+        let adj_tie_fwd = build_hippo_adjacency(&mut phrases_a, &passages, &tie_fwd, &[], &[]);
+        let adj_tie_rev = build_hippo_adjacency(&mut phrases_b, &passages, &tie_rev, &[], &[]);
+        for adj in [&adj_tie_fwd, &adj_tie_rev] {
+            let rel = &adj.neighbors["phrase:a"]
+                .iter()
+                .find(|e| e.target_id == "phrase:b" && e.edge_kind == HippoEdgeKind::Factual)
+                .unwrap()
+                .relation;
+            assert_eq!(rel, "CALLS");
+        }
     }
 }

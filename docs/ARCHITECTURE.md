@@ -17,7 +17,7 @@ flowchart LR
     end
 
     subgraph Gateway["2. Universal MCP Hub, HTTP API & OpenAI Proxy"]
-        MCPStdio["MCP Stdio JSON-RPC 2.0\n(src/mcp.rs · 33 Tools\n12+5 Resources · 8 Prompts)"]
+        MCPStdio["MCP Stdio JSON-RPC 2.0\n(src/mcp.rs · 62 Tools (12 Core + 50 Brain)\n31+5 Resources · 19 Prompts)"]
         MCPHttp["MCP Streamable HTTP\n(src/mcp_http.rs · /mcp · /mcp/info\n256-Session LRU · 24h TTL)"]
         AxumAPI["Axum 0.7 Local Server\n(src/server/* · Origin CSRF Guard\nSecurity Headers · 16 MiB Cap)"]
         RAGProxy["OpenAI RAG Proxy\n(src/bridge/proxy.rs\nLoopback/SSRF-Guarded Upstream)"]
@@ -74,7 +74,7 @@ PanyaForge keeps the entire Second Brain, Hybrid RAG, Knowledge Graph/GraphRAG, 
 
 ปัญญาฟอร์จวางแกนกลางทั้งหมดไว้ใน **Rust ล้วน** ทำให้ไม่ต้องติดตั้งฐานข้อมูลเวกเตอร์ ฐานข้อมูลกราฟ หรือไลบรารี Python/C เสริมสำหรับการใช้งานประจำวัน:
 
-- **Single-Binary CLI, Web Studio, MCP Hub & OpenAI Proxy**: `clap` CLI (`src/main.rs`, `src/cli_brain.rs`), `axum` 0.7 local server (`src/server/`), all **8** frontend studio assets compiled in via `include_str!` (`src/ui.rs`), stdio + Streamable HTTP MCP server (`src/mcp*.rs`), and OpenAI-compatible `/v1/*` RAG proxy (`src/bridge/proxy.rs`).
+- **Single-Binary CLI, Web Studio, MCP Hub & OpenAI Proxy**: `clap` CLI (`src/main.rs`, `src/cli_brain.rs`), `axum` 0.7 local server (`src/server/`), all **10** frontend studio assets compiled in via `include_str!` (`src/ui.rs`), stdio + Streamable HTTP MCP server (`src/mcp*.rs`), and OpenAI-compatible `/v1/*` RAG proxy (`src/bridge/proxy.rs`).
 - **Round 2 Universal Second Brain (`src/brain/`, `src/rag/`, `src/graphrag/`)**: Explicit cross-AI memory vault with namespace/TTL/pin/conflict checks; universal multi-source ingestion (AI sessions, Obsidian/Markdown, code, OCR/ASR, JSON/CSV/HTML); Thai/English/code tokenizer with Sara Am & grapheme safety; BM25F + signed feature-hashing / optional OpenAI-compat vectors with Weighted RRF + MMR; deterministic PageRank/PPR Knowledge Graph & hierarchical LPA communities supporting Local, Global, and Hybrid (DRIFT) GraphRAG.
 - **Brain-to-Data-Factory Closed Loop (`src/bridge/`)**: Converts Second Brain memories, chunks, and Knowledge Graph subgraphs directly into training-ready JSONL datasets (`sft_chatml`, `reasoning_cot`, `embedding`, `dpo`, `tool_calling` / MCP SFT), evaluates retrieval/grounding quality with RAGAS-inspired metrics, and serves live RAG/GraphRAG-augmented completions through `/v1/chat/completions`.
 - **Scoped External Runtime Bridges (`bridges/`)**: Only GPU/Apple-Silicon ML training and inference runtimes live outside Rust, isolated behind two **stdlib-only Python 3.9+** bridges:
@@ -144,10 +144,10 @@ PanyaForge keeps the entire Second Brain, Hybrid RAG, Knowledge Graph/GraphRAG, 
 
 | Path | Responsibility (EN / TH) |
 |---|---|
-| `src/mcp.rs` | Pure-Rust stdio newline-delimited JSON-RPC 2.0 MCP server dispatching **33** `panyaforge_*` tools (9 core Data Factory + 24 Second Brain/RAG/GraphRAG/Bridge) plus 3 legacy `factory_*` aliases (`factory_log`, `factory_search`, `factory_show`), resources, and prompts. |
-| `src/mcp_brain.rs` | Tool schemas and handlers for all **24** Second Brain, Hybrid RAG, Knowledge Graph/GraphRAG, Bridge, and unified search MCP tools (`panyaforge_brain_*`, `panyaforge_rag_*`, `panyaforge_graph_*`, `panyaforge_bridge_*`, `panyaforge_unified_search`). |
-| `src/mcp_resources.rs` | MCP Resources (`resources/list`, `resources/templates/list`, `resources/read`) exposing **12** static `panyaforge://brain/*` URIs (overview, profile, recent, graph summary/mermaid/health/bridges, memories, markdown, stats, conflicts, readiness) and **5** URI templates (`memories/{namespace}`, `entity/{key}`, `document/{id}`, `community/{id}`, `similar/{chunk_id}`). |
-| `src/mcp_prompts.rs` | MCP Prompts (`prompts/list`, `prompts/get`) providing **8** live pre-hydrated slash-prompts (`second-brain-briefing`, `graphrag-deep-dive`, `rag-grounded-answer`, `finetune-from-brain`, `project-handoff`, `daily-second-brain-digest`, `debug-with-brain`, `obsidian-knowledge-synthesis`). |
+| `src/mcp.rs` | Pure-Rust stdio newline-delimited JSON-RPC 2.0 MCP server dispatching **62** MCP tools (**12** core Data Factory: 9 canonical `panyaforge_*` + 3 legacy `factory_*` aliases `factory_log`, `factory_search`, `factory_show`, plus **50** Second Brain/RAG/GraphRAG/Beyond-Paper/Hippo v5/Bridge tools), **31** static resources (+ **5** URI templates), and **19** prompts. |
+| `src/mcp_brain.rs` | Tool schemas and handlers for all **50** Second Brain, Hybrid RAG, Knowledge Graph/GraphRAG, Beyond-Paper, Neuro-Hippocampal v5 (`panyaforge_hippo_graph`, `panyaforge_prospective_prefetch`), Bridge, and unified search MCP tools (`panyaforge_brain_*`, `panyaforge_rag_*`, `panyaforge_graph_*`, `panyaforge_hippo_graph`, `panyaforge_prospective_prefetch`, `panyaforge_bridge_*`, `panyaforge_unified_search`). |
+| `src/mcp_resources.rs` | MCP Resources (`resources/list`, `resources/templates/list`, `resources/read`) exposing **31** static `panyaforge://` URIs (12 foundational + 15 Beyond-Paper/governance + 4 v5 Neuro-Hippocampal/Prospective resources) and **5** URI templates (`memories/{namespace}`, `entity/{key}`, `document/{id}`, `community/{id}`, `similar/{chunk_id}`). |
+| `src/mcp_prompts.rs` | MCP Prompts (`prompts/list`, `prompts/get`) providing **19** live pre-hydrated bilingual (EN/TH) slash-prompts (8 foundational + 11 Beyond-Paper/governance prompts, with `graphrag-deep-dive` and `benchmark-beyond-paper` enriched in v5). |
 | `src/mcp_http.rs` | Streamable HTTP MCP transport (`2025-03-26` & `2024-11-05` compatible) mounted at `/mcp` (`POST` single/batch JSON-RPC up to 32, `GET` SSE stream, `DELETE` session teardown, `OPTIONS` localhost CORS) and `/mcp/info` discovery/metrics, with strict Origin checks and bounded session state (`MAX_SESSIONS = 256`, `24h` idle TTL). |
 | `src/install.rs` | Universal MCP client catalog & atomic config installers/uninstallers supporting **12 MCP clients**: Claude Desktop, Claude Code, OpenAI Codex CLI, Cursor, Windsurf, Google Antigravity, Cline, Roo Code, Zed, VS Code Copilot, Gemini CLI, and OpenCode (with `.bak` backups and binary/URL validation). |
 
@@ -169,7 +169,7 @@ PanyaForge keeps the entire Second Brain, Hybrid RAG, Knowledge Graph/GraphRAG, 
 | `src/server/mod.rs` | Axum 0.7 router assembly (`/`, `/api/health`, `/api/capabilities`, `/api/*`, `/v1/*`, `/mcp*`), localhost-only bind (`127.0.0.1`), 16 MiB body cap, Origin CSRF guard, and security headers middleware. |
 | `src/server/routes_brain.rs` | Second Brain (`/api/brain/*`), Hybrid RAG (`/api/rag/*`), Knowledge Graph (`/api/graph/*`), Bridge (`/api/bridge/*`), MCP client catalog (`/api/mcp/clients`), and OpenAI-compatible RAG proxy (`/v1/models`, `/v1/chat/completions`, `/v1/embeddings`). |
 | `src/server/routes_{data,train,hf,deploy}.rs` | Data ingestion/preprocess/postprocess, fine-tune export & job SSE, HuggingFace search/download SSE/local models, and deploy plan & live serve routes. |
-| `src/ui.rs` | Single-binary HTML renderer embedding all **8** `web/` assets via `include_str!`, generating the 3D isometric Factory Floor (including the south-east **Second Brain Core & MCP Vault Bay**, `.brain-vault` with violet memory packet belts), live studio hydration, and XSS/inline-script escapers. |
+| `src/ui.rs` | Single-binary HTML renderer embedding all **10** `web/` assets via `include_str!`, generating the 3D isometric Factory Floor (including the south-east **Second Brain Core & MCP Vault Bay**, `.brain-vault` with violet memory packet belts), live studio hydration, and XSS/inline-script escapers. |
 | `web/index.html`, `web/styles.css` | 8-tab single-page studio shell (Tab 1 Factory Floor · **Tab 2 Second Brain & GraphRAG Studio** · Tab 3 HF Hub · Tab 4 Pre-Processing · Tab 5 Fine-Tuning · Tab 6 Post-Process & Eval · Tab 7 Deploy & Serve · Tab 8 Explorer) with daylight/forged-iron themes. |
 | `web/i18n.js` | Zero-dependency TH/EN localization engine covering all 8 tabs plus shared `window.PF` helpers including `PF.esc()`. |
 | `web/factory3d.js` | 3D isometric factory camera/interaction controller (clicking the **3D Second Brain Vault Bay** jumps directly to Tab 2 `#tab-brain`), tab router, live badge updater (`#badge-brain-nodes`), and theme/language switcher. |
@@ -183,7 +183,7 @@ PanyaForge keeps the entire Second Brain, Hybrid RAG, Knowledge Graph/GraphRAG, 
 | `tests/brain_rag_tests.rs` | Second Brain memory vault, ingestion, Thai/UTF-8 chunking, BM25F + vector indexing, Hybrid RRF/MMR retrieval, and context packing. |
 | `tests/graphrag_tests.rs` | Entity/relation/claim extraction, PageRank/PPR, LPA communities, shortest path, bridges, Local/Global/DRIFT GraphRAG, and Mermaid/GraphML export. |
 | `tests/bridge_proxy_tests.rs` | Brain-to-Factory dataset synthesis (all formats + MCP SFT), RAGAS-style evaluation & mode comparison, and OpenAI `/v1/*` proxy + SSRF rejection. |
-| `tests/mcp_second_brain_tests.rs` | Universal MCP Hub over stdio and Streamable HTTP (`/mcp`, `/mcp/info`), 33 tools, 12+5 resources, 8 prompts, session LRU/TTL, and 12-client config installers. |
+| `tests/mcp_second_brain_tests.rs` | Universal MCP Hub over stdio and Streamable HTTP (`/mcp`, `/mcp/info`), 62 tools (12 core + 50 brain), 31 static resources + 5 templates, 19 prompts, session LRU/TTL, and 12-client config installers. |
 | `tests/cli_e2e_tests.rs`, `tests/pipeline_tests.rs`, `tests/deploy_server_tests.rs`, `tests/hf_tests.rs`, `tests/stress_and_adversarial_tests.rs`, `tests/ui_contract_tests.rs` | Compiled binary CLI workflows, full Data Factory pipeline, 9-engine deploy & Axum HTTP contract, mock HF Hub Range/SHA-256 downloads, adversarial/security stress tests, and UI DOM/XSS contract verification. |
 
 ---

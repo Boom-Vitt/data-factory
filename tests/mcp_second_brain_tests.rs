@@ -1700,8 +1700,8 @@ fn e2e_mcp_stdio_full_spec_60_tools_27_resources_19_prompts() {
         });
     assert_eq!(
         benchmark_architectures.len(),
-        6,
-        "panyaforge_run_benchmark(run) expected exactly 6 architectures: {benchmark_run}"
+        8,
+        "panyaforge_run_benchmark(run) expected exactly 8 architectures: {benchmark_run}"
     );
 
     // 5i. Exercise Phase 32 tools: portable sync bundle export & adaptive budget packing.

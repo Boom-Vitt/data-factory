@@ -11,7 +11,7 @@
 //! `evidence_chunks` so zero prompt capacity is wasted.
 
 use crate::brain::blackboard::list_blackboard_scoped;
-use crate::brain::memory::list_active_memories;
+use crate::brain::memory::list_active_memories_scoped;
 use crate::brain::tokens::narrow_scopes;
 use crate::brain::types::MemoryItem;
 use crate::config::StorePaths;
@@ -377,10 +377,11 @@ pub fn prospective_prefetch_summary_line(
         ..Default::default()
     };
     let resp = crate::rag::prospective::predict_next_context_scoped(paths, &req, allowed_scopes)?;
-    if resp.anticipatory_brief_en.trim().is_empty() {
+    let cleaned = crate::redact::redact_secrets(&sanitize_inline(&resp.anticipatory_brief_en)).0;
+    if cleaned.is_empty() {
         Ok(None)
     } else {
-        Ok(Some(resp.anticipatory_brief_en))
+        Ok(Some(cleaned))
     }
 }
 
@@ -531,7 +532,7 @@ pub fn pack_adaptive_budget_scoped(
     ];
 
     Ok(BudgetPackedResult {
-        query: clean_query.to_string(),
+        query: crate::redact::redact_secrets(&sanitize_inline(clean_query)).0,
         profile: profile.to_string(),
         token_budget,
         total_tokens_used,
@@ -586,17 +587,10 @@ fn collect_standing_rules(
     paths: &StorePaths,
     effective_scopes: Option<&[String]>,
 ) -> Result<Vec<PackItem>> {
-    let active = list_active_memories(paths, None)?;
+    let active = list_active_memories_scoped(paths, effective_scopes)?;
     let mut rules: Vec<MemoryItem> = active
         .into_iter()
-        .filter(|item| {
-            let in_scope = effective_scopes.is_none_or(|scopes| {
-                scopes
-                    .iter()
-                    .any(|scope| item.namespace.eq_ignore_ascii_case(scope))
-            });
-            in_scope && (item.pinned || has_standing_rule_tag(&item.tags))
-        })
+        .filter(|item| item.pinned || has_standing_rule_tag(&item.tags))
         .collect();
 
     rules.sort_by(|a, b| {

@@ -672,7 +672,7 @@ fn collect_char_ngram_edges(
         }
     });
 
-    let mut scratch_dot: Vec<u32> = vec![0; n];
+    let mut scratch_dot: Vec<u64> = vec![0; n];
     let mut touched: Vec<usize> = Vec::new();
 
     for i in 0..n {
@@ -688,7 +688,8 @@ fn collect_char_ngram_edges(
                 if scratch_dot[j] == 0 {
                     touched.push(j);
                 }
-                scratch_dot[j] = scratch_dot[j].saturating_add(tf_i * tf_j);
+                scratch_dot[j] = scratch_dot[j]
+                    .saturating_add(u64::from(tf_i).saturating_mul(u64::from(tf_j)));
             }
         }
 
@@ -746,12 +747,12 @@ fn build_char_trigrams(text: &str) -> Vec<([char; 3], u32)> {
     counts
 }
 
-fn exact_trigram_dot(a: &[([char; 3], u32)], b: &[([char; 3], u32)]) -> u32 {
-    let (mut ia, mut ib, mut dot) = (0usize, 0usize, 0u32);
+fn exact_trigram_dot(a: &[([char; 3], u32)], b: &[([char; 3], u32)]) -> u64 {
+    let (mut ia, mut ib, mut dot) = (0usize, 0usize, 0u64);
     while ia < a.len() && ib < b.len() {
         match a[ia].0.cmp(&b[ib].0) {
             Ordering::Equal => {
-                dot = dot.saturating_add(a[ia].1 * b[ib].1);
+                dot = dot.saturating_add(u64::from(a[ia].1).saturating_mul(u64::from(b[ib].1)));
                 ia += 1;
                 ib += 1;
             }
@@ -842,7 +843,7 @@ fn collect_token_overlap_edges(
 
 fn extract_normalized_tokens(text: &str) -> Vec<String> {
     let mut tokens: Vec<String> = text
-        .split(|c: char| !c.is_alphanumeric())
+        .split(|c: char| !(c.is_alphanumeric() || ('\u{0E31}'..='\u{0E4E}').contains(&c)))
         .filter(|tok| tok.chars().count() >= 2 && !is_english_stopword(tok))
         .map(|tok| tok.to_string())
         .collect();
@@ -1170,5 +1171,18 @@ mod tests {
         );
         assert!(edges.len() <= MAX_HIPPO_SYNONYM_EDGES);
         assert!(!edges.is_empty());
+    }
+
+    #[test]
+    fn test_thai_tone_mark_token_preservation() {
+        let tokens = extract_normalized_tokens("หน่วยความจำ ฐานข้อมูล สิทธิ์");
+        assert_eq!(
+            tokens,
+            vec![
+                "ฐานข้อมูล".to_string(),
+                "สิทธิ์".to_string(),
+                "หน่วยความจำ".to_string(),
+            ]
+        );
     }
 }

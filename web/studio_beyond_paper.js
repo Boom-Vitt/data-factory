@@ -478,6 +478,7 @@
       'mined_skills_count',
     ]);
     const raptorNodes = pickNumber(s, [
+      'raptor_stats.summary_nodes',
       'raptor_stats.total_nodes',
       'raptor_stats.nodes',
       'raptor.nodes',
@@ -563,6 +564,7 @@
     }
     if (hippoV5) {
       const trackedEdges = pickNumber(hippoV5, [
+        'synaptic_tracked_edges',
         'tracked_synaptic_edges',
         'total_tracked_edges',
         'synaptic_edges',

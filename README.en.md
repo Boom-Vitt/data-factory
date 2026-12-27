@@ -135,9 +135,9 @@ To measure retrieval quality across demanding multi-hop, temporal, associative, 
 
 | Rank | Architecture | Composite Score | PanyaForge v5 Gain | Verified Release-Mode Metrics |
 | :-: | --- | :-: | :-: | --- |
-| **1** | **PanyaForge v5 Full-Stack** | **`0.896`** | — | **#1 Winner** · Faithfulness **`0.973`** · P50 **`117.60 ms`** |
-| 2 | **HippoRAG v2 (ICML'25)** | `0.792` | `+0.104` | P50 `16.31 ms` · Non-parametric Dual-Graph + Recognition Memory |
-| 3 | **Predicted HippoRAG v3** | `0.791` | `+0.104` | P50 `19.66 ms` · Dual-Graph + Synonymy + Bi-Temporal baseline |
+| **1** | **PanyaForge v5 Full-Stack** | **`0.894`** | — | **#1 Winner** · Faithfulness **`0.973`** · P50 **`83.25 ms`** |
+| 2 | **HippoRAG v2 (ICML'25)** | `0.790` | `+0.103` | P50 `10.39 ms` · Non-parametric Dual-Graph + Recognition Memory |
+| 3 | **Predicted HippoRAG v3** | `0.790` | `+0.103` | P50 `12.96 ms` · Dual-Graph + Synonymy + Bi-Temporal baseline |
 | 4 | **HippoRAG v1 (PPR)** | `0.705` | `+0.191` | Entity Personalized PageRank associative multi-hop |
 | 5 | **Naive Hybrid RRF** | `0.669` | `+0.227` | Unweighted BM25 + dense vector reciprocal rank fusion |
 | 6 | **BM25** | `0.663` | `+0.233` | Lexical term-matching baseline |

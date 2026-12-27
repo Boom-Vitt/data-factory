@@ -957,9 +957,9 @@ pub enum GraphCommand {
         /// Disable Dentate-Gyrus hub inhibition & hit orthogonalization
         #[arg(long)]
         no_pattern_separation: bool,
-        /// Dentate-Gyrus hub inhibition strength [0.0..=0.9]
-        #[arg(long, default_value_t = 0.65)]
-        hub_inhibition: f64,
+        /// Dentate-Gyrus hub inhibition strength [0.0..=1.0] (implies --conductance)
+        #[arg(long)]
+        hub_inhibition: Option<f64>,
         /// Enable Phase 46 iterative Evidence-Sufficiency Wave-2 Inhibitory Re-Seeded PPR
         #[arg(long)]
         wave2: bool,
@@ -978,7 +978,7 @@ pub enum GraphCommand {
         /// Optional namespace filter
         #[arg(long)]
         namespace: Option<String>,
-        /// Minimum normalized prediction score [0.05..=0.99]
+        /// Minimum normalized prediction score [0.0..=10.0]
         #[arg(long)]
         min_score: Option<f64>,
         /// Output JSON
@@ -4270,9 +4270,44 @@ pub fn run_graph_command(paths: &StorePaths, cmd: GraphCommand) -> Result<()> {
             wave2,
             json,
         } => {
+            let parsed_mode = match mode.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+                "enhanced" | "panyaforge_enhanced" | "panya_forge_enhanced" => {
+                    crate::graphrag::hippo::HippoRetrievalMode::PanyaForgeEnhanced
+                }
+                "v2" | "hippo_v2" | "hipporag_v2" | "hippo_v2_faithful" | "faithful" => {
+                    crate::graphrag::hippo::HippoRetrievalMode::HippoV2Faithful
+                }
+                _ => bail!(
+                    "unsupported --mode '{}'; expected one of: enhanced, v2",
+                    mode.trim()
+                ),
+            };
+            if !passage_weight.is_finite() || !(0.0..=1.0).contains(&passage_weight) {
+                bail!(
+                    "invalid --passage-weight '{passage_weight}'; expected a finite number in 0.0..=1.0"
+                );
+            }
+            if let Some(hi) = hub_inhibition {
+                if !hi.is_finite() || !(0.0..=1.0).contains(&hi) {
+                    bail!(
+                        "invalid --hub-inhibition '{hi}'; expected a finite number in 0.0..=1.0"
+                    );
+                }
+            }
+
+            let trimmed_intent = intent
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let trimmed_as_of = as_of
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+
             let base_req = crate::graphrag::hippo::HippoQueryRequest {
                 query,
-                mode: crate::graphrag::hippo::HippoRetrievalMode::parse_mode(&mode),
+                mode: parsed_mode,
                 top_k,
                 namespace: namespace
                     .map(|ns| ns.trim().to_string())
@@ -4281,13 +4316,15 @@ pub fn run_graph_command(paths: &StorePaths, cmd: GraphCommand) -> Result<()> {
                 ..Default::default()
             };
 
-            if wave2 || conductance || intent.is_some() || as_of.is_some() || no_pattern_separation
-            {
-                let intent_override = match intent
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
+            let use_conductance = wave2
+                || conductance
+                || trimmed_intent.is_some()
+                || trimmed_as_of.is_some()
+                || no_pattern_separation
+                || hub_inhibition.is_some();
+
+            if use_conductance {
+                let intent_override = match trimmed_intent {
                     Some(raw) => match crate::graphrag::hippo::HippoQueryIntent::parse_intent(raw) {
                         Some(parsed) => Some(parsed),
                         None => bail!(
@@ -4296,16 +4333,17 @@ pub fn run_graph_command(paths: &StorePaths, cmd: GraphCommand) -> Result<()> {
                     },
                     None => None,
                 };
+                let default_hub_inhibition =
+                    crate::graphrag::hippo::PatternSeparationConfig::default()
+                        .hub_inhibition_strength;
                 let creq = crate::graphrag::hippo::ConductanceQueryRequest {
                     base: base_req,
                     intent_override,
-                    as_of: as_of
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty()),
+                    as_of: trimmed_as_of,
                     enable_typed_conductance: true,
                     pattern_separation: crate::graphrag::hippo::PatternSeparationConfig {
                         enabled: !no_pattern_separation,
-                        hub_inhibition_strength: hub_inhibition,
+                        hub_inhibition_strength: hub_inhibition.unwrap_or(default_hub_inhibition),
                         ..Default::default()
                     },
                 };
@@ -4393,6 +4431,13 @@ pub fn run_graph_command(paths: &StorePaths, cmd: GraphCommand) -> Result<()> {
             min_score,
             json,
         } => {
+            if let Some(ms) = min_score {
+                if !ms.is_finite() || !(0.0..=10.0).contains(&ms) {
+                    bail!(
+                        "invalid --min-score '{ms}'; expected a finite number in 0.0..=10.0"
+                    );
+                }
+            }
             let req = crate::graphrag::hippo::LinkPredictionQueryRequest {
                 target: target
                     .map(|t| t.trim().to_string())
@@ -12984,13 +13029,159 @@ mod tests {
         .unwrap();
         match parsed_hippo_default.cmd {
             TestRoot::Graph {
-                cmd: GraphCommand::HippoQuery { query, wave2, json, .. },
+                cmd:
+                    GraphCommand::HippoQuery {
+                        query,
+                        hub_inhibition,
+                        wave2,
+                        json,
+                        ..
+                    },
             } => {
                 assert_eq!(query, "simple lookup");
+                assert!(hub_inhibition.is_none());
                 assert!(!wave2);
                 assert!(!json);
             }
             other => panic!("unexpected parsed hippo-query default: {other:?}"),
+        }
+
+        let parsed_hub_inh = TestCli::try_parse_from([
+            "panyaforge",
+            "graph",
+            "hippo-query",
+            "hub test",
+            "--hub-inhibition",
+            "0.5",
+        ])
+        .unwrap();
+        match parsed_hub_inh.cmd {
+            TestRoot::Graph {
+                cmd: GraphCommand::HippoQuery { hub_inhibition, .. },
+            } => {
+                assert_eq!(hub_inhibition, Some(0.5));
+            }
+            other => panic!("unexpected parsed hippo-query --hub-inhibition: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cli_hippo_query_and_predict_links_validate_inputs() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+
+        // Unrecognized --mode must bail instead of silent fallback.
+        let bad_mode = run_graph_command(
+            &paths,
+            GraphCommand::HippoQuery {
+                query: "test".to_string(),
+                mode: "bogus".to_string(),
+                top_k: 8,
+                namespace: None,
+                passage_weight: 0.22,
+                intent: None,
+                as_of: None,
+                conductance: false,
+                no_pattern_separation: false,
+                hub_inhibition: None,
+                wave2: false,
+                json: true,
+            },
+        );
+        assert!(bad_mode.is_err(), "expected error on unsupported --mode");
+
+        // Invalid --passage-weight (non-finite or out of 0.0..=1.0).
+        for pw in [f64::NAN, f64::INFINITY, -0.01, 1.01] {
+            let res = run_graph_command(
+                &paths,
+                GraphCommand::HippoQuery {
+                    query: "test".to_string(),
+                    mode: "enhanced".to_string(),
+                    top_k: 8,
+                    namespace: None,
+                    passage_weight: pw,
+                    intent: None,
+                    as_of: None,
+                    conductance: false,
+                    no_pattern_separation: false,
+                    hub_inhibition: None,
+                    wave2: false,
+                    json: true,
+                },
+            );
+            assert!(res.is_err(), "expected error on --passage-weight {pw}");
+        }
+
+        // Invalid --hub-inhibition (non-finite or out of 0.0..=1.0).
+        for hi in [f64::NAN, f64::NEG_INFINITY, -0.1, 1.1] {
+            let res = run_graph_command(
+                &paths,
+                GraphCommand::HippoQuery {
+                    query: "test".to_string(),
+                    mode: "enhanced".to_string(),
+                    top_k: 8,
+                    namespace: None,
+                    passage_weight: 0.22,
+                    intent: None,
+                    as_of: None,
+                    conductance: false,
+                    no_pattern_separation: false,
+                    hub_inhibition: Some(hi),
+                    wave2: false,
+                    json: true,
+                },
+            );
+            assert!(res.is_err(), "expected error on --hub-inhibition {hi}");
+        }
+
+        // Whitespace-only --intent and --as-of trim to None; valid --hub-inhibition activates conductance.
+        run_graph_command(
+            &paths,
+            GraphCommand::HippoQuery {
+                query: "test".to_string(),
+                mode: "v2".to_string(),
+                top_k: 5,
+                namespace: None,
+                passage_weight: 0.5,
+                intent: Some("   ".to_string()),
+                as_of: Some("  ".to_string()),
+                conductance: false,
+                no_pattern_separation: false,
+                hub_inhibition: Some(0.5),
+                wave2: false,
+                json: true,
+            },
+        )
+        .expect("valid hippo-query with --hub-inhibition and whitespace-only intent/as_of should succeed");
+
+        // Invalid predict-links --min-score (non-finite or out of 0.0..=10.0).
+        for ms in [f64::NAN, f64::INFINITY, -0.01, 10.01] {
+            let res = run_graph_command(
+                &paths,
+                GraphCommand::PredictLinks {
+                    target: None,
+                    top_k: 10,
+                    namespace: None,
+                    min_score: Some(ms),
+                    json: true,
+                },
+            );
+            assert!(res.is_err(), "expected error on --min-score {ms}");
+        }
+
+        // Valid predict-links --min-score at bounds succeeds.
+        for ms in [0.0, 0.5, 10.0] {
+            run_graph_command(
+                &paths,
+                GraphCommand::PredictLinks {
+                    target: None,
+                    top_k: 10,
+                    namespace: None,
+                    min_score: Some(ms),
+                    json: true,
+                },
+            )
+            .expect("valid predict-links --min-score should succeed");
         }
     }
 }

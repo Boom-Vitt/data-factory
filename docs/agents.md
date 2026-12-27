@@ -95,9 +95,9 @@ claude plugin install noseknows@noseknows
 
 Codex, Gemini CLI และแอป Claude desktop ใช้ server ตัวเดียวกัน: ต่อด้วย [`factory.py install`](#ต่อ-agent-ของคุณ)
 
-## PanyaForge Universal 60-Tool MCP Hub
+## PanyaForge Universal 62-Tool MCP Hub
 
-PanyaForge ขยายการเชื่อมต่อจาก local MCP พื้นฐานเป็น **Universal 60-Tool MCP Hub** ให้ AI client ทั้ง 12 ตัว (Claude Desktop, Claude Code, Codex, Cursor, Windsurf, Antigravity, Cline, Roo Code, Zed, VS Code Copilot, Gemini CLI, OpenCode) เชื่อมต่อผ่าน **stdio** (`panyaforge mcp`) หรือ **Streamable HTTP** (`/mcp`) เพื่อใช้ความสามารถต่อไปนี้ร่วมกันบนเครื่อง:
+PanyaForge ขยายการเชื่อมต่อจาก local MCP พื้นฐานเป็น **Universal 62-Tool MCP Hub** ให้ AI client ทั้ง 12 ตัว (Claude Desktop, Claude Code, Codex, Cursor, Windsurf, Antigravity, Cline, Roo Code, Zed, VS Code Copilot, Gemini CLI, OpenCode) เชื่อมต่อผ่าน **stdio** (`panyaforge mcp`) หรือ **Streamable HTTP** (`/mcp`) เพื่อใช้ความสามารถต่อไปนี้ร่วมกันบนเครื่อง:
 
 - **Multi-Agent Blackboard** — กระดานกลางแชร์สถานะงาน ข้อค้นพบ และ handoff ระหว่าง agent ข้าม client
 - **Code Blast-Radius & Causal Lineage** — ประเมินขอบเขตผลกระทบจากการแก้โค้ดและติดตามสายเหตุ-ผลของการตัดสินใจย้อนกลับได้

@@ -17,6 +17,22 @@ pub const MAX_PROSPECTIVE_TOP_K: usize = 30;
 pub const DEFAULT_PROSPECTIVE_TOP_K: usize = 8;
 /// Maximum character count accepted for optional `namespace` in Prospective Prefetch requests.
 const MAX_PROSPECTIVE_NAMESPACE_CHARS: usize = 128;
+/// Maximum byte length accepted for optional `as_of` timestamp in Prospective Prefetch requests.
+const MAX_PROSPECTIVE_AS_OF_BYTES: usize = 64;
+
+fn is_forbidden_unicode(c: char) -> bool {
+    matches!(
+        c,
+        '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{061C}'
+            | '\u{200B}'..='\u{200D}'
+            | '\u{FEFF}'
+            | '\u{2060}'
+    )
+}
 
 fn clamp_finite(value: f64, min: f64, max: f64, default: f64) -> f64 {
     if value.is_finite() {
@@ -251,16 +267,24 @@ impl ProspectiveContextRequest {
                 self.query.len()
             );
         }
-        let query = self.query.trim();
+        let cleaned_query: String = self
+            .query
+            .chars()
+            .filter(|c| !is_forbidden_unicode(*c))
+            .collect();
+        let query = cleaned_query.trim();
         if query.is_empty() {
             anyhow::bail!("prospective query must not be empty");
         }
 
         let active_file = match self.active_file.as_deref() {
             Some(raw) => {
-                if raw.chars().any(|c| c == '\0' || c.is_control()) {
+                if raw
+                    .chars()
+                    .any(|c| c == '\0' || c.is_control() || is_forbidden_unicode(c))
+                {
                     anyhow::bail!(
-                        "prospective active_file must not contain NUL or control characters"
+                        "prospective active_file must not contain NUL, control, BiDi, or zero-width characters"
                     );
                 }
                 if raw.len() > MAX_ACTIVE_FILE_BYTES {
@@ -273,6 +297,15 @@ impl ProspectiveContextRequest {
                 if trimmed.is_empty() {
                     None
                 } else {
+                    if trimmed.contains("..")
+                        || std::path::Path::new(trimmed)
+                            .components()
+                            .any(|c| matches!(c, std::path::Component::ParentDir))
+                    {
+                        anyhow::bail!(
+                            "prospective active_file must not contain path traversal segments"
+                        );
+                    }
                     Some(trimmed.to_string())
                 }
             }
@@ -281,9 +314,12 @@ impl ProspectiveContextRequest {
 
         let namespace = match self.namespace.as_deref() {
             Some(raw) => {
-                if raw.chars().any(|c| c == '\0' || c.is_control()) {
+                if raw
+                    .chars()
+                    .any(|c| c == '\0' || c.is_control() || is_forbidden_unicode(c))
+                {
                     anyhow::bail!(
-                        "prospective namespace must not contain NUL or control characters"
+                        "prospective namespace must not contain NUL, control, BiDi, or zero-width characters"
                     );
                 }
                 let char_count = raw.chars().count();
@@ -309,8 +345,19 @@ impl ProspectiveContextRequest {
 
         let as_of = match self.as_of.as_deref() {
             Some(raw) => {
-                if raw.chars().any(|c| c == '\0' || c.is_control()) {
-                    anyhow::bail!("prospective as_of must not contain NUL or control characters");
+                if raw
+                    .chars()
+                    .any(|c| c == '\0' || c.is_control() || is_forbidden_unicode(c))
+                {
+                    anyhow::bail!(
+                        "prospective as_of must not contain NUL, control, BiDi, or zero-width characters"
+                    );
+                }
+                if raw.len() > MAX_PROSPECTIVE_AS_OF_BYTES {
+                    anyhow::bail!(
+                        "prospective as_of exceeds maximum length of {MAX_PROSPECTIVE_AS_OF_BYTES} bytes (got {})",
+                        raw.len()
+                    );
                 }
                 let trimmed = raw.trim();
                 if trimmed.is_empty() {
@@ -599,6 +646,9 @@ mod tests {
             "bad\0query".into(),
             "bad\rquery".into(),
             "bad\x1bquery".into(),
+            "\u{202E}\u{202C}".into(),
+            "\u{200B}\u{200D}".into(),
+            "\u{FEFF}\u{2060}".into(),
             "q".repeat(MAX_PROSPECTIVE_QUERY_BYTES + 1),
         ] {
             let req = ProspectiveContextRequest {
@@ -608,11 +658,24 @@ mod tests {
             assert!(req.sanitized().is_err());
         }
 
+        let stripped = ProspectiveContextRequest {
+            query: "safe\u{202E}\u{200B}\u{FEFF}query".into(),
+            ..Default::default()
+        }
+        .sanitized()
+        .expect("embedded BiDi/ZWSP chars stripped cleanly from query");
+        assert_eq!(stripped.query, "safequery");
+
         for bad_active_file in [
             "src/a\0.rs".into(),
             "src/a\n.rs".into(),
             "src/a\t.rs".into(),
             "src/a\x1b.rs".into(),
+            "src/\u{2066}a.rs".into(),
+            "src/\u{2060}a.rs".into(),
+            "../etc/passwd".into(),
+            "src/../../secret.rs".into(),
+            "src\\..\\secret.rs".into(),
             "f".repeat(MAX_ACTIVE_FILE_BYTES + 1),
         ] {
             let req = ProspectiveContextRequest {
@@ -628,6 +691,8 @@ mod tests {
             "ns\n".into(),
             "ns\t".into(),
             "ns\x1b".into(),
+            "ns\u{200F}".into(),
+            "ns\u{200D}".into(),
             "n".repeat(MAX_PROSPECTIVE_NAMESPACE_CHARS + 1),
             "ก".repeat(MAX_PROSPECTIVE_NAMESPACE_CHARS + 1),
             "team/sub".into(),
@@ -648,6 +713,9 @@ mod tests {
             "\t".into(),
             "2026-04-01\0".into(),
             "2026-04-01\x1b".into(),
+            "2026-04-01\u{061C}".into(),
+            "2026-04-01\u{200C}".into(),
+            format!("{}2026-04-01", " ".repeat(MAX_PROSPECTIVE_AS_OF_BYTES)),
             "not-a-date".into(),
             "2026-02-30".into(),
             "2026-13".into(),

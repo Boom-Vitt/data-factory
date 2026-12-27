@@ -440,9 +440,9 @@ The Phase 47 benchmark harness ([benchmark_v5_corpus.rs](../src/bridge/benchmark
 
 | Rank | Architecture | Overall | PanyaForge v5 Gain (`+Δ`) | P50 Latency (ms) |
 |---:|---|---:|---:|---:|
-| **#1** | **PanyaForge v5 Full-Stack** | **`0.896`** | `baseline` | `117.60 ms` *(P95: `151.70 ms`)* |
-| #2 | HippoRAG v2 (ICML'25) | `0.792` | **`+0.104`** | `16.31 ms` |
-| #3 | HippoRAG v3 (Predicted)* | `0.791` | **`+0.104`** | `19.66 ms` |
+| **#1** | **PanyaForge v5 Full-Stack** | **`0.894`** | `baseline` | `83.25 ms` *(P95: `100.74 ms`)* |
+| #2 | HippoRAG v2 (ICML'25) | `0.790` | **`+0.103`** | `10.39 ms` |
+| #3 | HippoRAG v3 (Predicted)* | `0.790` | **`+0.103`** | `12.96 ms` |
 | #4 | HippoRAG v1 PPR | `0.705` | **`+0.191`** | `2.29 ms` |
 | #5 | Naive Hybrid RRF | `0.669` | **`+0.227`** | `1.22 ms` |
 | #6 | BM25 Plain | `0.663` | **`+0.233`** | `0.97 ms` |
@@ -455,7 +455,7 @@ The Phase 47 benchmark harness ([benchmark_v5_corpus.rs](../src/bridge/benchmark
 
 | Metric / Category | Measured Release-Mode Score | Engineering Driver |
 |---|---:|---|
-| **Overall Composite** | **`0.896`** | `#1` across all 8 architectures (`+0.104` ahead of both HippoRAG v2 & Predicted v3) |
+| **Overall Composite** | **`0.894`** | `#1` across all 8 architectures (`+0.103` ahead of both HippoRAG v2 & Predicted v3) |
 | **Recall@5** | **`0.911`** | Dual-seeded CSR PPR + Wave-2 inhibitory re-seeding + MaxSim reranking |
 | **MRR** | **`0.929`** | Recognition memory + 7-intent relation-typed conductance |
 | **NDCG@5** | **`0.877`** | Dentate-Gyrus pattern separation (hub inhibition + greedy orthogonalization) |
@@ -469,10 +469,10 @@ The Phase 47 benchmark harness ([benchmark_v5_corpus.rs](../src/bridge/benchmark
 | **Faithfulness** | **`0.973`** | Sub-millisecond deterministic claim/citation verifier + BiDi/ZWSP rule guardrail |
 | **Latency (P50 / P95)** | **`117.60 ms` / `151.70 ms`** | Full-stack neuro-hippocampal + Wave-2 + verification budget still well under 160 ms on local CPU with zero LLM latency |
 
-#### 8.3 Why PanyaForge v5 Beats HippoRAG v2 (ICML'25) & Predicted HippoRAG v3 by `+0.104`
+#### 8.3 Why PanyaForge v5 Beats HippoRAG v2 (ICML'25) & Predicted HippoRAG v3 by `+0.103`
 
-1. **Static Single-Wave vs. Adaptive Closed-Loop Memory:** Both HippoRAG v2 (`0.792`) and Predicted HippoRAG v3 (`0.791`) run a single static pass over a frozen graph. When beliefs mutate, feedback exposes a noisy bridge, or Wave-1 misses a second-hop facet, static PPR cannot self-correct. PanyaForge v5 combines **bi-temporal `as_of` PPR pruning**, **Hebbian LTP/LTD synaptic plasticity (`1.000` Continual)**, and **Wave-2 inhibitory re-seeded PPR** to close the `+0.104` gap deterministically.
-2. **Zero-LLM Full-Stack Latency Budget:** While pure single-pass baselines run in `1–20 ms`, they sacrifice `+0.104` to `+0.302` in composite accuracy and still require external LLM extraction/recognition calls in their paper formulations. PanyaForge v5 delivers **`0.896` overall and `0.973` faithfulness in `117.60 ms` P50 (`151.70 ms` P95)** locally in Pure Rust with **zero external LLM calls**.
+1. **Static Single-Wave vs. Adaptive Closed-Loop Memory:** Both HippoRAG v2 (`0.790`) and Predicted HippoRAG v3 (`0.790`) run a single static pass over a frozen graph. When beliefs mutate, feedback exposes a noisy bridge, or Wave-1 misses a second-hop facet, static PPR cannot self-correct. PanyaForge v5 combines **bi-temporal `as_of` PPR pruning**, **Hebbian LTP/LTD synaptic plasticity (`1.000` Continual)**, and **Wave-2 inhibitory re-seeded PPR** to close the `+0.103` gap deterministically.
+2. **Zero-LLM Full-Stack Latency Budget:** While pure single-pass baselines run in `1–15 ms`, they sacrifice `+0.103` to `+0.300` in composite accuracy and still require external LLM extraction/recognition calls in their paper formulations. PanyaForge v5 delivers **`0.894` overall and `0.973` faithfulness in `83.25 ms` P50 (`100.74 ms` P95)** locally in Pure Rust with **zero external LLM calls**.
 
 ---
 

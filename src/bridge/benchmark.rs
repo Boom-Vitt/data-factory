@@ -1887,8 +1887,7 @@ fn compute_retrieval_metrics(hits: &[RagHit], expected_docs: &[&str], top_k: usi
         let mut is_rel = false;
         for (exp_idx, stem) in expected_docs.iter().enumerate() {
             if hit_matches_doc_stem(hit, stem) {
-                matched_expected.insert(exp_idx);
-                is_rel = true;
+                is_rel |= matched_expected.insert(exp_idx);
             }
         }
         if is_rel {
@@ -2026,6 +2025,19 @@ fn latest_benchmark_path(paths: &StorePaths) -> PathBuf {
     paths.evals.join(LATEST_BENCHMARK_FILE)
 }
 
+fn reject_symlink_path(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                anyhow::bail!("refusing to access symlink path {}", path.display());
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err).with_context(|| format!("failed to inspect path {}", path.display())),
+    }
+}
+
 /// Runs PanyaForge's reproducible 8-architecture Beyond-Paper v5 benchmark harness
 /// inside an isolated temporary store (never touching `paths.brain`), computes
 /// deterministic retrieval, multi-hop, bi-temporal, proximity, thematic,
@@ -2036,6 +2048,10 @@ pub fn run_beyond_paper_benchmark(
     paths: &StorePaths,
     cfg: BenchmarkConfig,
 ) -> Result<BeyondPaperBenchmarkReport> {
+    if cfg.save_report {
+        reject_symlink_path(&paths.evals)?;
+        reject_symlink_path(&latest_benchmark_path(paths))?;
+    }
     let effective_top_k = cfg.top_k.clamp(MIN_BENCH_TOP_K, MAX_BENCH_TOP_K);
     let temp_dir = TempBenchDir::new()?;
     let bench_paths = StorePaths::from_root(temp_dir.path().join("store"));
@@ -2250,6 +2266,7 @@ pub fn run_beyond_paper_benchmark(
     report.markdown_leaderboard = render_benchmark_markdown(&report);
 
     if cfg.save_report {
+        reject_symlink_path(&paths.evals)?;
         fs::create_dir_all(&paths.evals).with_context(|| {
             format!(
                 "failed to create evals directory {}",
@@ -2257,6 +2274,7 @@ pub fn run_beyond_paper_benchmark(
             )
         })?;
         let report_path = latest_benchmark_path(paths);
+        reject_symlink_path(&report_path)?;
         let bytes = serde_json::to_vec_pretty(&report)
             .context("failed to serialize Beyond-Paper benchmark report")?;
         atomic_write(&report_path, &bytes).with_context(|| {
@@ -2273,9 +2291,48 @@ pub fn run_beyond_paper_benchmark(
 /// Loads the latest persisted benchmark report from `paths.evals/latest_benchmark.json`.
 ///
 /// Safely returns `Ok(None)` when the file is missing, empty, oversized, or contains
-/// corrupt/unparseable JSON.
+/// corrupt/unparseable JSON. Rejects symlinked eval directories or report files fail-closed.
 pub fn load_latest_benchmark(paths: &StorePaths) -> Result<Option<BeyondPaperBenchmarkReport>> {
+    match fs::symlink_metadata(&paths.evals) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                anyhow::bail!(
+                    "refusing to read benchmark report from symlink directory {}",
+                    paths.evals.display()
+                );
+            }
+            if !meta.file_type().is_dir() {
+                return Ok(None);
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!("failed to inspect evals directory {}", paths.evals.display())
+            });
+        }
+    }
+
     let path = latest_benchmark_path(paths);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                anyhow::bail!(
+                    "refusing to read symlink benchmark report {}",
+                    path.display()
+                );
+            }
+            if !meta.file_type().is_file() || meta.len() > MAX_BENCHMARK_REPORT_BYTES {
+                return Ok(None);
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(err)
+                .with_context(|| format!("failed to inspect benchmark report {}", path.display()));
+        }
+    }
+
     let file = match File::open(&path) {
         Ok(file) => file,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
@@ -2287,7 +2344,7 @@ pub fn load_latest_benchmark(paths: &StorePaths) -> Result<Option<BeyondPaperBen
 
     if file
         .metadata()
-        .is_ok_and(|meta| meta.len() > MAX_BENCHMARK_REPORT_BYTES)
+        .is_ok_and(|meta| !meta.file_type().is_file() || meta.len() > MAX_BENCHMARK_REPORT_BYTES)
     {
         return Ok(None);
     }

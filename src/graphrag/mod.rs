@@ -93,6 +93,9 @@ fn build_graph_with_persist(
     community::build_hierarchical_communities(&mut snapshot, DEFAULT_COMMUNITY_ITERATIONS);
     if persist {
         graph::save_graph(paths, &snapshot)?;
+        if hippo::hippo_dual_graph_path(paths).exists() {
+            hippo::build_and_save_hippo_dual_graph(paths)?;
+        }
     }
 
     let report = GraphBuildReport {
@@ -424,8 +427,8 @@ pub fn build_and_save_code_impact(
     repo_dir: Option<&std::path::Path>,
 ) -> Result<CodeImpactIndex> {
     let index = if let Some(dir) = repo_dir {
-        let excl = crate::brain::exclude::list_excluded_folders(paths).ok();
-        code_impact::build_code_impact_from_dir(dir, excl.as_deref())?
+        let excl = crate::brain::exclude::list_excluded_folders(paths)?;
+        code_impact::build_code_impact_from_dir(dir, Some(excl.as_slice()))?
     } else {
         let docs = load_documents(paths)?;
         code_impact::build_code_impact_from_brain_docs(&docs)

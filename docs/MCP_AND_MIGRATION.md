@@ -1,7 +1,7 @@
 # PanyaForge Universal MCP Hub & Zero-Data-Loss Migration Guide
 
 > **คู่มือการใช้งาน Pure-Rust Universal MCP Hub (62 Tools · 31 Static Resources + 5 URI Templates · 19 Bilingual Prompts · 12 AI Clients) และการย้ายระบบจาก `data-factory` แบบไม่สูญเสียข้อมูล**  
-> **EN + TH Reference** — Connect **12 AI clients** (Claude Desktop, Claude Code, OpenAI Codex CLI, Cursor, Windsurf, Google Antigravity, Cline, Roo Code, Zed, VS Code Copilot, Gemini CLI, and OpenCode) to PanyaForge (`ปัญญาฟอร์จ`) over **stdio** or **Streamable HTTP `/mcp`**, while keeping every existing `~/.data-factory` session, MLX model, virtualenv, and legacy `factory.py` script working seamlessly.
+> **EN + TH Reference** — Connect **12 AI clients** (Claude Desktop, Claude Code, OpenAI Codex CLI, Cursor, Windsurf, Google Antigravity, Cline, Roo Code, Zed, VS Code Copilot, Gemini CLI, and OpenCode) to PanyaForge (`ปัญญาฟอร์จ`) over **stdio** or **Streamable HTTP `/mcp`**, while keeping every existing `~/.data-factory` session, MLX model, virtualenv, the upstream NoseKnows `factory.py` Python CLI, and the Rust-forwarding `panyaforge_cli.py` shim working seamlessly.
 >
 > For deep-dive Second Brain, Hybrid RAG, GraphRAG, and Brain-to-Factory Bridge workflows, see **[docs/SECOND_BRAIN_MCP.md](./SECOND_BRAIN_MCP.md)**.
 
@@ -257,7 +257,7 @@ Every file-based config installer in `src/install.rs` (Claude Desktop, Cursor, W
 
 ## 4. Zero-Data-Loss Migration from `data-factory`
 
-> **สรุปภาษาไทย:** ผู้ใช้เดิมของ `data-factory` สามารถอัปเกรดมาใช้ PanyaForge ได้ทันทีโดยไม่ต้องย้ายไฟล์หรือดาวน์โหลดโมเดลใหม่ ระบบจะอ่านคลัง `~/.data-factory` อัตโนมัติ มองเห็นโมเดล MLX และ Python venv เดิมแบบปลอดภัย (read-only) และคำสั่งเก่า `python3 factory.py ...` จะส่งต่อไปยังไบนารี Rust โดยอัตโนมัติ
+> **สรุปภาษาไทย:** ผู้ใช้เดิมของ `data-factory` สามารถอัปเกรดมาใช้ PanyaForge ได้ทันทีโดยไม่ต้องย้ายไฟล์หรือดาวน์โหลดโมเดลใหม่ ระบบจะอ่านคลัง `~/.data-factory` อัตโนมัติ มองเห็นโมเดล MLX และ Python venv เดิมแบบปลอดภัย (read-only) โดย `python3 panyaforge_cli.py ...` เป็น shim ส่งต่อไปยังไบนารี Rust โดยอัตโนมัติ ขณะที่ `factory.py` ยังคงเป็น upstream NoseKnows Python CLI เดิม
 
 ### 4.1 Store Resolution Precedence
 
@@ -266,9 +266,11 @@ PanyaForge resolves its data store root (`StorePaths::resolve` in `src/config.rs
 ```text
 1. $PANYAFORGE_HOME         (non-empty env var → using_legacy_store = false)
 2. $DATA_FACTORY_HOME       (non-empty env var → using_legacy_store = true)
-3. ~/.panyaforge            (if directory exists → using_legacy_store = false)
-4. ~/.data-factory          (if directory exists → using_legacy_store = true)
-5. ~/.panyaforge            (default path for brand-new installs)
+3. $NOSEKNOWS_HOME          (non-empty env var → using_legacy_store = true)
+4. ~/.panyaforge            (if directory exists → using_legacy_store = false)
+5. ~/.data-factory          (if directory exists → using_legacy_store = true)
+6. ~/.noseknows             (if directory exists → using_legacy_store = true)
+7. ~/.panyaforge            (default path for brand-new installs)
 ```
 
 - **Upgrading in place:** If `~/.data-factory` already exists and `~/.panyaforge` does not, PanyaForge automatically opens `~/.data-factory` directly — all existing `sessions/`, `ocr/`, `asr/`, `processed/`, `exports/`, `models/`, `jobs/`, `reports/`, `evals/`, `deployments/`, and Second Brain data remain immediately accessible with zero copying.
@@ -290,23 +292,22 @@ Even if you move to a fresh `~/.panyaforge` store (or set `PANYAFORGE_HOME`), Pa
     4. System `python3` on `PATH`
   - Existing `mlx-lm` / `mlx-vlm` installations in `~/.data-factory/mlx-venv*` are automatically detected and reusable for training and serving without reinstalling dependencies.
 
-### 4.3 Backward-Compatibility `python3 factory.py` Shim
+### 4.3 Rust-Forwarding `python3 panyaforge_cli.py` Shim (and Upstream `factory.py`)
 
-Legacy scripts, cron jobs, and older MCP configs that invoke `python3 factory.py ...` continue to work transparently through the lightweight Python shim (`factory.py`):
+Scripts, cron jobs, and stdio MCP configs that need a Python entrypoint invoke the lightweight Rust-forwarding shim **`panyaforge_cli.py`**, while **`factory.py`** remains the upstream NoseKnows Python CLI:
 
-- **Binary Discovery Order:**
+- **Binary Discovery Order (`panyaforge_cli.py`):**
   1. `$PANYAFORGE_BIN` (explicit path or executable name on `PATH`)
-  2. `<repo>/target/release/panyaforge`
-  3. `<repo>/target/debug/panyaforge`
-  4. `panyaforge` on `PATH`
+  2. `<repo>/target/release/panyaforge` or `<repo>/target/debug/panyaforge` (newest build, tie-breaking in favor of `release`)
+  3. `panyaforge` on `PATH`
 - **Auto-Build Fallback (Zero Stdout Pollution):**
-  - If no compiled binary is found, `factory.py` locates `cargo` (`PATH`, `$CARGO_HOME/bin`, `~/.cargo/bin`, or `~/.rustup/toolchains/*/bin`) and runs `cargo build --release` automatically.
-  - During auto-build, `stdin` is detached (`DEVNULL`) and compiler `stdout` is redirected to `stderr`, keeping `python3 factory.py mcp` JSON-RPC `stdout` completely clean.
+  - If no compiled binary is found, `panyaforge_cli.py` locates `cargo` (`PATH`, `$CARGO_HOME/bin`, `~/.cargo/bin`, or `~/.rustup/toolchains/*/bin`) and runs `cargo build --release` automatically.
+  - During auto-build, `stdin` is detached (`DEVNULL`) and compiler `stdout` is redirected to `stderr`, keeping `python3 panyaforge_cli.py mcp` JSON-RPC `stdout` completely clean.
   - Set `PANYAFORGE_NO_AUTOBUILD=1` (or `true`/`yes`) to disable automatic compilation.
 - **Zero-Overhead Exec Handoff:**
-  - On macOS/Linux, `factory.py` replaces itself via `os.execv(bin_path, [bin_path, *args])` (on Windows, forwards exit code via `subprocess.run`).
-  - Automatically preserves `DATA_FACTORY_HOME`, `DATA_FACTORY_NO_OPEN`, `PANYAFORGE_HOME`, `PANYAFORGE_NO_OPEN`, and `HF_TOKEN`.
-  - **Self-upgrading install:** Running `python3 factory.py install` (or `python3 factory.py install --all-clients`) invokes the compiled `panyaforge` binary directly as `argv[0]`, so your AI clients are registered against the native Rust `panyaforge` executable rather than the Python shim.
+  - On macOS/Linux, `panyaforge_cli.py` replaces itself via `os.execv(bin_path, [bin_path, *args])` (on Windows, forwards exit code via `subprocess.run`).
+  - Automatically preserves `DATA_FACTORY_*`, `PANYAFORGE_*`, `NOSEKNOWS_*`, and `HF_TOKEN`.
+  - **Self-upgrading install:** Running `python3 panyaforge_cli.py install` (or `python3 panyaforge_cli.py install --all-clients`) invokes the compiled `panyaforge` binary directly as `argv[0]`, so your AI clients are registered against the native Rust `panyaforge` executable rather than the Python shim.
 
 ### 4.4 Optional: Cleanly Moving `~/.data-factory` to `~/.panyaforge`
 
@@ -338,7 +339,7 @@ panyaforge install --all-clients
 
 ## 5. Multi-Machine Sync Bundles, NoseKnows Interop & Dual-Stack CLI (Phases 24–38)
 
-> **สรุปภาษาไทย:** รองรับการซิงก์ Second Brain ข้ามเครื่อง (MacBook · Linux RTX · VPS) ด้วยชุดซิงก์ **SHA-256 CRDT Sync Bundle** แบบพกพา, การซิงก์ Markdown สองทางกับ **NoseKnows** (รวมถึงการส่งออกทักษะและเวิร์กโฟลว์เป็น `workflows/*.md`), และตัวเรียก **Rust-first Dual-Stack CLI (`panyaforge_cli.py`)** ที่ส่งต่อคำสั่ง Beyond-Paper ทั้ง 18 คำสั่งไปยังไบนารี Rust โดยตรง
+> **สรุปภาษาไทย:** รองรับการซิงก์ Second Brain ข้ามเครื่อง (MacBook · Linux RTX · VPS) ด้วยชุดซิงก์ **SHA-256 CRDT Sync Bundle** แบบพกพา, การซิงก์ Markdown สองทางกับ **NoseKnows** (รวมถึงการส่งออกทักษะและเวิร์กโฟลว์เป็น `workflows/*.md`), และตัวเรียก **Rust-first Dual-Stack CLI (`panyaforge_cli.py`)** ที่ส่งต่อคำสั่ง Beyond-Paper ทั้ง 25 คำสั่งไปยังไบนารี Rust โดยตรง
 
 ### 5.1 Signed Portable SHA-256 CRDT Sync Bundles (MacBook · Linux RTX · VPS)
 
@@ -379,17 +380,17 @@ panyaforge brain export-noseknows --out-dir /path/to/nk-export \
 - **HTTP Endpoints:** `POST /api/brain/ingest-noseknows` and `POST /api/brain/export-noseknows` mirror the CLI commands for Web UI and remote automation.
 - **Procedural Skills & Recurring Workflows (`workflows/*.md`):** Mined procedural skill playbooks and recurring developer workflows export as NoseKnows-compatible YAML-frontmatter Markdown files under `<dest_dir>/workflows/*.md` (`export_skills_and_workflows_to_noseknows_md` in `src/brain/export_noseknows.rs`) with fail-closed scope isolation, secret redaction, collision-free filenames, and atomic writes.
 
-### 5.3 `panyaforge_cli.py` Rust-First Dual-Stack Forwarding (18 Beyond-Paper Commands)
+### 5.3 `panyaforge_cli.py` Rust-First Dual-Stack Forwarding (25 Beyond-Paper Commands)
 
-`panyaforge_cli.py` serves as the official Rust-first Python wrapper for scripts, crontabs, and stdio MCP configs — invoking the compiled Rust `panyaforge` binary directly with zero stdout pollution (auto-building via `cargo build --release` when needed and preserving `PANYAFORGE_*`, `DATA_FACTORY_*`, `NOSEKNOWS_*`, and `HF_TOKEN` environment variables), while `factory.py` remains available for upstream NoseKnows compatibility.
+`panyaforge_cli.py` serves as the official Rust-first Python wrapper for scripts, crontabs, and stdio MCP configs — invoking the compiled Rust `panyaforge` binary directly with zero stdout pollution (auto-building via `cargo build --release` when needed and preserving `PANYAFORGE_*`, `DATA_FACTORY_*`, `NOSEKNOWS_*`, and `HF_TOKEN` environment variables), while `factory.py` remains the upstream NoseKnows Python CLI.
 
-All **18 Beyond-Paper Rust commands** (Rounds 3–4) are forwarded directly to the native `panyaforge` binary:
+All **25 Beyond-Paper Rust commands** (`BEYOND_PAPER_COMMANDS` in `panyaforge_cli.py`) are forwarded directly to the native `panyaforge` binary:
 
 | Command Group | Count | Forwarded Subcommands (`python3 panyaforge_cli.py <group> <subcommand>`) |
 |---|---:|---|
-| `brain` | **6** | `workflows`, `gaps`, `sync-bundle`, `watch`, `blackboard`, `consolidate` |
-| `rag` | **5** | `agentic`, `rerank`, `raptor`, `budget-pack`, `verify` |
-| `graph` | **4** | `code-impact`, `why`, `decisions`, `bitemporal` |
+| `brain` | **7** | `workflows`, `gaps`, `sync-bundle`, `watch`, `blackboard`, `consolidate`, `skills` |
+| `rag` | **6** | `agentic`, `rerank`, `raptor`, `budget-pack`, `verify`, `prospective` |
+| `graph` | **9** | `code-impact`, `why`, `decisions`, `time-travel`, `contradictions`, `hippo-build`, `hippo-query`, `predict-links`, `plasticity` |
 | `bridge` | **3** | `feedback`, `flywheel`, `benchmark` |
 
 For VPS authentication, guest-token scope enforcement across these HTTP/MCP surfaces, and remote deployment guides, see [VPS_AND_GUEST_TOKENS.md](VPS_AND_GUEST_TOKENS.md).

@@ -749,7 +749,7 @@ fn format_second_brain_block(packed: &PackedContext) -> String {
 /// (case-insensitive, including whitespace variants) so ingested snippets cannot break
 /// out of the system prompt wrapper even by hiding control/bidi characters inside tags.
 fn sanitize_context_snippet(text: &str) -> String {
-    let cleaned = strip_control_and_bidi(text);
+    let cleaned = redact_error_text(text);
     escape_context_boundary_tags(&cleaned)
 }
 
@@ -1163,6 +1163,7 @@ async fn handle_chat_completions_inner(
         ProxyRetrievalStrategy::Budget => {
             if req.max_context_tokens > 0 {
                 req.max_context_tokens
+                    .clamp(MIN_CONTEXT_BUDGET, MAX_CONTEXT_BUDGET)
             } else {
                 DEFAULT_BUDGET_CONTEXT_TOKENS
             }
@@ -1681,9 +1682,11 @@ fn build_prospective_packed_context(
         resp.wave2_triggered
     );
 
-    let clean_brief = redact_error_text(resp.anticipatory_brief_en.trim());
-    if !clean_brief.is_empty() {
-        let _ = writeln!(body, "{clean_brief}");
+    if !resp.next_hop_passages.is_empty() || !resp.decision_warnings.is_empty() {
+        let clean_brief = redact_error_text(resp.anticipatory_brief_en.trim());
+        if !clean_brief.is_empty() {
+            let _ = writeln!(body, "{clean_brief}");
+        }
     }
 
     if !resp.next_hop_passages.is_empty() {
@@ -1913,31 +1916,44 @@ fn build_raptor_packed_context(
     resp: crate::rag::RaptorQueryResponse,
     max_context_tokens: usize,
 ) -> PackedContext {
+    if resp.hits.is_empty() {
+        return PackedContext {
+            text: String::new(),
+            token_estimate: 0,
+            budget_tokens: max_context_tokens,
+            chunks_included: 0,
+            citations: Vec::new(),
+        };
+    }
+
     let mut citations = Vec::with_capacity(resp.hits.len());
     for (idx, hit) in resp.hits.iter().enumerate() {
         let rank = if hit.rank > 0 { hit.rank } else { idx + 1 };
-        let title = if hit.node.title.trim().is_empty() {
-            hit.node.id.clone()
+        let clean_node_id = redact_error_text(hit.node.id.trim());
+        let clean_title = redact_error_text(hit.node.title.trim());
+        let title = if clean_title.is_empty() {
+            clean_node_id.clone()
         } else {
-            hit.node.title.clone()
+            clean_title
         };
         let doc_id = hit
             .node
             .source_doc_ids
             .first()
-            .cloned()
-            .unwrap_or_else(|| hit.node.id.clone());
-        let source = if hit.node.namespace.trim().is_empty() {
+            .map(|id| redact_error_text(id.trim()))
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| clean_node_id.clone());
+        let clean_ns = redact_error_text(hit.node.namespace.trim());
+        let source = if clean_ns.is_empty() {
             "raptor".to_string()
         } else {
-            format!("raptor:{}", hit.node.namespace.trim())
+            format!("raptor:{clean_ns}")
         };
         let section = hit
             .node
             .keywords
             .iter()
-            .map(String::as_str)
-            .map(str::trim)
+            .map(|k| redact_error_text(k.trim()))
             .filter(|k| !k.is_empty())
             .take(3)
             .collect::<Vec<_>>()
@@ -1945,38 +1961,37 @@ fn build_raptor_packed_context(
 
         citations.push(PackedCitation {
             citation_id: format!("[{rank}]"),
-            chunk_id: hit.node.id.clone(),
+            chunk_id: clean_node_id,
             doc_id,
             title,
             source,
             section,
-            score: hit.score,
+            score: if hit.score.is_finite() { hit.score } else { 0.0 },
         });
     }
 
-    let text = if resp.summary_context.trim().is_empty() {
-        if resp.hits.is_empty() {
-            String::new()
-        } else {
-            let mut fallback = String::new();
-            for (idx, hit) in resp.hits.iter().enumerate() {
-                let rank = if hit.rank > 0 { hit.rank } else { idx + 1 };
-                let title = if hit.node.title.trim().is_empty() {
-                    hit.node.id.as_str()
-                } else {
-                    hit.node.title.as_str()
-                };
-                if !fallback.is_empty() {
-                    fallback.push_str("\n\n");
-                }
-                let _ = write!(fallback, "[{rank}] {title}\n{}", hit.node.summary.trim());
+    let raw_text = if resp.summary_context.trim().is_empty() {
+        let mut fallback = String::new();
+        for (idx, hit) in resp.hits.iter().enumerate() {
+            let rank = if hit.rank > 0 { hit.rank } else { idx + 1 };
+            let clean_title = redact_error_text(hit.node.title.trim());
+            let title = if clean_title.is_empty() {
+                redact_error_text(hit.node.id.trim())
+            } else {
+                clean_title
+            };
+            let summary = redact_error_text(hit.node.summary.trim());
+            if !fallback.is_empty() {
+                fallback.push_str("\n\n");
             }
-            fallback
+            let _ = write!(fallback, "[{rank}] {title}\n{summary}");
         }
+        fallback
     } else {
-        resp.summary_context
+        redact_error_text(resp.summary_context.trim())
     };
 
+    let text = truncate_to_token_budget(&raw_text, max_context_tokens);
     let token_estimate = if text.trim().is_empty() {
         0
     } else {
@@ -1996,16 +2011,23 @@ fn build_budget_packed_context(
     resp: crate::rag::budget::BudgetPackedResult,
     requested_budget: usize,
 ) -> PackedContext {
-    let source = if resp.profile.trim().is_empty() {
+    let budget_tokens = if resp.token_budget > 0 {
+        resp.token_budget
+    } else {
+        requested_budget
+    };
+    let clean_profile = redact_error_text(resp.profile.trim());
+    let source = if clean_profile.is_empty() {
         "budget".to_string()
     } else {
-        format!("budget:{}", resp.profile.trim())
+        format!("budget:{clean_profile}")
     };
     let citations: Vec<PackedCitation> = resp
         .citations
         .into_iter()
         .filter_map(|raw| {
-            let trimmed = raw.trim();
+            let cleaned = redact_error_text(raw.trim());
+            let trimmed = cleaned.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_string())
         })
         .enumerate()
@@ -2030,18 +2052,23 @@ fn build_budget_packed_context(
         .fold(0usize, usize::saturating_add);
     let chunks_included = strata_items.max(citations.len());
 
-    let text = resp.packed_prompt;
+    if chunks_included == 0 {
+        return PackedContext {
+            text: String::new(),
+            token_estimate: 0,
+            budget_tokens,
+            chunks_included: 0,
+            citations: Vec::new(),
+        };
+    }
+
+    let text = redact_error_text(&resp.packed_prompt);
     let token_estimate = if text.trim().is_empty() {
         0
     } else if resp.total_tokens_used > 0 {
         resp.total_tokens_used
     } else {
         estimate_tokens(&text)
-    };
-    let budget_tokens = if resp.token_budget > 0 {
-        resp.token_budget
-    } else {
-        requested_budget
     };
 
     PackedContext {
@@ -2594,7 +2621,7 @@ fn build_dry_run_response(
 }
 
 fn format_dry_run_assistant_content(packed: &PackedContext) -> String {
-    let cleaned_text = strip_control_and_bidi(&packed.text);
+    let cleaned_text = redact_error_text(&packed.text);
     let body = cleaned_text.trim();
     if body.is_empty() {
         return "No matching Second Brain context was found for this query. \
@@ -2606,15 +2633,15 @@ fn format_dry_run_assistant_content(packed: &PackedContext) -> String {
     if !packed.citations.is_empty() {
         content.push_str("\n\nCitations:");
         for c in &packed.citations {
-            let id = strip_control_and_bidi(&normalize_citation_id(&c.citation_id));
+            let id = redact_error_text(&normalize_citation_id(&c.citation_id));
             let raw_title = if c.title.trim().is_empty() {
                 c.doc_id.trim()
             } else {
                 c.title.trim()
             };
-            let title = strip_control_and_bidi(raw_title);
+            let title = redact_error_text(raw_title);
             let _ = write!(content, "\n- {id} {title}");
-            let clean_source = strip_control_and_bidi(c.source.trim());
+            let clean_source = redact_error_text(c.source.trim());
             if !clean_source.trim().is_empty() {
                 let _ = write!(content, " ({})", clean_source.trim());
             }

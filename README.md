@@ -66,7 +66,7 @@ Evolved from `data-factory`, PanyaForge keeps **100% backward compatibility** wi
 
 ## PanyaForge v5 Neuro-Hippocampal Highlights & 8-Architecture Benchmark Arena · จุดเด่น v5 และผลทดสอบ 8 สถาปัตยกรรม
 
-**PanyaForge v5 Neuro-Hippocampal Beyond-Paper Edition (Phases 1–50)** builds on the deterministic Studio v4 stack with **Phases 41–48 neuro-inspired hippocampal retrieval & synaptic plasticity** — beating HippoRAG v2 (ICML'25), HippoRAG v3, GraphRAG, and hybrid baselines by **`+0.104` to `+0.302`** overall in Release mode with zero external databases or cloud calls:
+**PanyaForge v5 Neuro-Hippocampal Beyond-Paper Edition (Phases 1–50)** builds on the deterministic Studio v4 stack with **Phases 41–48 neuro-inspired hippocampal retrieval & synaptic plasticity** — beating HippoRAG v2 (ICML'25), HippoRAG v3, GraphRAG, and hybrid baselines by **`+0.103` to `+0.300`** overall in Release mode with zero external databases or cloud calls:
 
 - **Bipartite Dual-Graph + Synonymy** *(กราฟสองฝ่าย + ขอบคำพ้องความหมาย)* — Unifies entity and passage nodes into one bipartite graph augmented with lexical/semantic synonymy edges so cross-phrasing Thai/English queries bridge cleanly.
 - **Recognition Memory + Dual-Seeded PPR** *(ความจำแบบรู้จำ + Personalized PageRank หว่านเมล็ดคู่)* — Filters candidate triples via recognition gating and seeds PPR simultaneously from query entities and high-confidence passages.
@@ -82,9 +82,9 @@ Measured on PanyaForge's reproducible pure-Rust Release-mode benchmark suite (`.
 
 | Rank | Architecture | Overall | PanyaForge v5 Gain | Verified Release-Mode Metrics (51 Docs · 28 Bilingual Cases) |
 | :---: | --- | :---: | :---: | --- |
-| **#1** | **PanyaForge v5 Full-Stack** | **`0.896`** | **#1 Winner** | Recall@5 **`0.911`** · MRR **`0.929`** · Temporal **`1.000`** · Proximity **`1.000`** · Thematic/Code **`1.000`** · Continual **`1.000`** · Causal **`1.000`** · Faithfulness **`0.973`** · P50 `117.60 ms` |
-| **#2** | **HippoRAG v2 (ICML'25)** | `0.792` | **`+0.104`** | Recall@5 `0.893` · MRR `0.929` · Temporal `0.750` · Continual `0.500` · Faithfulness `0.899` · P50 `16.31 ms` |
-| **#3** | **HippoRAG v3 (Predicted)** | `0.791` | **`+0.104`** | Recall@5 `0.893` · MRR `0.929` · Temporal `0.750` · Continual `0.500` · Faithfulness `0.899` · P50 `19.66 ms` |
+| **#1** | **PanyaForge v5 Full-Stack** | **`0.894`** | **#1 Winner** | Recall@5 **`0.920`** · MRR **`0.905`** · Temporal **`1.000`** · Proximity **`1.000`** · Thematic/Code **`1.000`** · Continual **`1.000`** · Causal **`1.000`** · Faithfulness **`0.973`** · P50 `83.25 ms` |
+| **#2** | **HippoRAG v2 (ICML'25)** | `0.790` | **`+0.103`** | Recall@5 `0.893` · MRR `0.929` · Temporal `0.750` · Continual `0.500` · Faithfulness `0.899` · P50 `10.39 ms` |
+| **#3** | **HippoRAG v3 (Predicted)** | `0.790` | **`+0.103`** | Recall@5 `0.893` · MRR `0.929` · Temporal `0.750` · Continual `0.500` · Faithfulness `0.899` · P50 `12.96 ms` |
 | **#4** | **HippoRAG v1 PPR** | `0.705` | **`+0.191`** | Single-graph Personalized PageRank associative retrieval baseline |
 | **#5** | **Naive Hybrid RRF** | `0.669` | **`+0.227`** | Unweighted BM25 + dense vector reciprocal rank fusion baseline |
 | **#6** | **BM25 Plain** | `0.663` | **`+0.233`** | Lexical term-matching baseline |

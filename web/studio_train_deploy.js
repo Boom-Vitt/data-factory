@@ -454,6 +454,15 @@
       descTh: 'พร็อกซีลำดับเหตุผล ADR เชิงสถาปัตยกรรมผสาน Agentic RAG หลายทอด',
     },
     {
+      id: 'panyaforge-budget',
+      mode: 'budget',
+      group: 'beyond',
+      badgeEn: 'Beyond-Paper · Budget',
+      badgeTh: 'Beyond-Paper · คุมงบโทเคน',
+      descEn: 'Budget-aware knapsack token-packing proxy with salience + provenance.',
+      descTh: 'พร็อกซีจัดแพ็กบริบทคุมงบโทเคนอัจฉริยะพร้อมความสำคัญและแหล่งอ้างอิง',
+    },
+    {
       id: 'panyaforge-hippo',
       mode: 'hippo',
       group: 'beyond',
@@ -2586,10 +2595,10 @@
         L(
           'Route requests through ' +
             proxyEndpoint +
-            ' with standard RAG/GraphRAG or Beyond-Paper virtual models (Agentic, RAPTOR, Architect, Hippo, Prospective).',
+            ' with standard RAG/GraphRAG or Beyond-Paper virtual models (Agentic, RAPTOR, Architect, Budget, Hippo v5, Prospective).',
           'ส่งคำขอผ่าน ' +
             proxyEndpoint +
-            ' ด้วยโมเดลเสมือน RAG/GraphRAG มาตรฐาน หรือโมเดล Beyond-Paper (Agentic, RAPTOR, Architect, Hippo, Prospective)'
+            ' ด้วยโมเดลเสมือน RAG/GraphRAG มาตรฐาน หรือโมเดล Beyond-Paper (Agentic, RAPTOR, Architect, Budget, Hippo v5, Prospective)'
         )
       ) +
       '</div>' +

@@ -226,6 +226,16 @@ pub fn query_hippo_dual_graph(
         }
     };
 
+    let scoped_graph = if let Some(ref ns) = clean_req.namespace {
+        match filter_hippo_dual_graph_by_scopes(graph, Some(std::slice::from_ref(ns))) {
+            Ok(filtered) => Some(filtered),
+            Err(_) => return empty_response(clean_req.query, clean_req.mode, started),
+        }
+    } else {
+        None
+    };
+    let graph: &HippoDualGraph = scoped_graph.as_ref().unwrap_or(graph);
+
     if graph.passages.is_empty() {
         return empty_response(clean_req.query, clean_req.mode, started);
     }
@@ -708,13 +718,14 @@ pub fn query_hippo_scoped(
     req: &HippoQueryRequest,
     allowed_scopes: Option<&[String]>,
 ) -> Result<HippoQueryResponse> {
-    let clean_req = req.sanitized()?;
+    let mut clean_req = req.sanitized()?;
     let effective_scopes =
         crate::brain::tokens::narrow_scopes(clean_req.namespace.as_deref(), allowed_scopes)?;
 
     // Read-only queries never persist on cache miss (guaranteeing zero disk writes).
     let graph = load_or_build_hippo_dual_graph_with_persist(paths, false)?;
     let scoped_graph = filter_hippo_dual_graph_by_scopes(&graph, effective_scopes.as_deref())?;
+    clean_req.namespace = None;
 
     Ok(query_hippo_dual_graph(&scoped_graph, &clean_req))
 }

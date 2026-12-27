@@ -54,6 +54,9 @@ pub fn score_passages_for_query(graph: &HippoDualGraph, query: &str) -> BTreeMap
     // outweighing English technical identifiers by 5x-10x in bilingual queries.
     for seg in trimmed.split_whitespace() {
         let seg_lower = seg.to_lowercase();
+        let seg_core = seg_lower.trim_matches(|c: char| {
+            !c.is_alphanumeric() && !('\u{0E00}'..='\u{0E7F}').contains(&c)
+        });
         let seg_tokens: BTreeSet<String> = tokenize(seg)
             .into_iter()
             .filter(|t| !t.is_empty())
@@ -61,17 +64,21 @@ pub fn score_passages_for_query(graph: &HippoDualGraph, query: &str) -> BTreeMap
         if seg_tokens.is_empty() {
             continue;
         }
+        let is_primary = |tok: &str| {
+            tok == seg_lower.as_str() || (!seg_core.is_empty() && tok == seg_core)
+        };
         let extra_count = seg_tokens
             .iter()
-            .filter(|t| t.as_str() != seg_lower.as_str())
+            .filter(|t| !is_primary(t.as_str()))
             .count();
         let extra_weight = if extra_count > 0 {
             (0.35 / extra_count as f64).min(0.35)
         } else {
             1.0
         };
+        let single_token = seg_tokens.len() == 1;
         for tok in seg_tokens {
-            let tok_weight = if tok == seg_lower || extra_count == 0 {
+            let tok_weight = if single_token || is_primary(tok.as_str()) || extra_count == 0 {
                 1.0
             } else {
                 extra_weight

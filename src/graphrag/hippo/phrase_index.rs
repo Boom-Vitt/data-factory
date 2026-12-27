@@ -18,6 +18,9 @@ use crate::rag::tokenizer::is_stopword;
 /// Maximum Unicode scalar values retained in a canonicalized phrase.
 const MAX_PHRASE_CHARS: usize = 96;
 
+/// Maximum aliases retained per phrase node.
+const MAX_ALIASES_PER_PHRASE: usize = 32;
+
 /// Minimum Unicode scalar values required for a valid canonicalized phrase.
 const MIN_PHRASE_CHARS: usize = 2;
 
@@ -144,10 +147,14 @@ fn is_thai_tone_mark(ch: char) -> bool {
 /// Strip BiDi/zero-width/non-whitespace control chars, cap stacked combining marks,
 /// apply Unicode NFC, and compose Thai decomposed Sara Am (`\u{0E4D}\u{0E32}` -> `\u{0E33}`).
 fn sanitize_and_nfc(raw: &str) -> String {
-    let mut cleaned = String::with_capacity(raw.len().min(512));
+    sanitize_and_nfc_bounded(raw, MAX_PHRASE_CHARS * 4)
+}
+
+fn sanitize_and_nfc_bounded(raw: &str, max_input_chars: usize) -> String {
+    let mut cleaned = String::with_capacity(raw.len().min(max_input_chars.saturating_mul(3)).min(512));
     let mut consecutive_combining: usize = 0;
 
-    for ch in raw.chars() {
+    for ch in raw.chars().take(max_input_chars) {
         if is_invisible_or_bidi(ch) {
             continue;
         }
@@ -263,7 +270,7 @@ fn is_single_char_file_ext(ext: &str) -> bool {
 /// Returns `true` when `s` (already lowercased & trimmed) represents a file name,
 /// relative path, dotfile, or repo/model slug that should preserve `/`, `.`, `_`, `-`.
 fn is_file_like(s: &str) -> bool {
-    if s.is_empty() || s.chars().any(char::is_whitespace) {
+    if s.is_empty() || s.contains("://") || s.chars().any(char::is_whitespace) {
         return false;
     }
 
@@ -272,7 +279,7 @@ fn is_file_like(s: &str) -> bool {
         let right_ok = right
             .chars()
             .any(|c| c.is_alphanumeric() || is_thai_char(c));
-        if left_ok && right_ok && !s.contains("://") {
+        if left_ok && right_ok {
             return true;
         }
     }
@@ -428,7 +435,12 @@ pub fn phrase_node_id(canonical: &str) -> String {
 /// Compute smooth inverse document frequency weight for a phrase node:
 /// `ln((total_passages + 1) / (doc_freq + 1)) + 1.0`.
 pub fn compute_idf(total_passages: usize, doc_freq: usize) -> f64 {
-    (((total_passages as f64) + 1.0) / ((doc_freq as f64) + 1.0)).ln() + 1.0
+    let df = if doc_freq > total_passages {
+        total_passages
+    } else {
+        doc_freq
+    };
+    (((total_passages as f64) + 1.0) / ((df as f64) + 1.0)).ln() + 1.0
 }
 
 fn entity_type_specificity(entity_type: &str) -> u8 {
@@ -474,6 +486,13 @@ struct PhraseAccum {
     kg_mentions: usize,
 }
 
+fn insert_capped_set(set: &mut BTreeSet<String>, value: String, cap: usize) {
+    set.insert(value);
+    while set.len() > cap {
+        set.pop_last();
+    }
+}
+
 impl PhraseAccum {
     fn new(surface: String, canonical: String, entity_type: String, salience_tier: u8) -> Self {
         Self {
@@ -498,9 +517,9 @@ impl PhraseAccum {
         if canon.is_empty() {
             return;
         }
-        self.extra_alias_keys.insert(canon);
+        insert_capped_set(&mut self.extra_alias_keys, canon, MAX_ALIASES_PER_PHRASE);
         if cleaned != self.surface {
-            self.aliases.insert(cleaned);
+            insert_capped_set(&mut self.aliases, cleaned, MAX_ALIASES_PER_PHRASE);
         }
     }
 
@@ -739,7 +758,7 @@ fn extract_passage_candidates(text: &str, in_title: bool, out: &mut Vec<(String,
     }
 
     // 5. Salient Thai noun phrases (lexicon terms inside any Thai run + bounded standalone runs).
-    let normalized = sanitize_and_nfc(bounded);
+    let normalized = sanitize_and_nfc_bounded(bounded, MAX_PASSAGE_SCAN_CHARS);
     let mut run_start: Option<usize> = None;
     for (idx, ch) in normalized.char_indices() {
         if is_thai_word_char(ch) {
@@ -808,7 +827,7 @@ fn extract_thai_run_phrases(
 /// Check if `needle` (space-delimited canonical phrase) appears in `haystack` (canonicalized text)
 /// aligned on space boundaries.
 fn contains_phrase_word_aligned(haystack: &str, needle: &str) -> bool {
-    if haystack.len() < needle.len() {
+    if needle.is_empty() || haystack.len() < needle.len() {
         return false;
     }
     let bytes = haystack.as_bytes();
@@ -839,7 +858,7 @@ fn normalize_passage_search_text(doc_title: &str, preview: &str) -> String {
     combined.push(' ');
     combined.push_str(bound_scan_text(preview));
 
-    let cleaned = sanitize_and_nfc(&combined).to_lowercase();
+    let cleaned = sanitize_and_nfc_bounded(&combined, MAX_PASSAGE_SCAN_CHARS * 2).to_lowercase();
     let mut out = String::with_capacity(cleaned.len());
     let mut prev_space = false;
 
@@ -931,12 +950,12 @@ pub fn build_phrase_index(
         {
             if !entry.surface.is_empty() && entry.surface != surface_clean {
                 let prev = entry.surface.clone();
-                entry.aliases.insert(prev);
+                insert_capped_set(&mut entry.aliases, prev, MAX_ALIASES_PER_PHRASE);
             }
             entry.surface = surface_clean.clone();
             entry.aliases.remove(&entry.surface);
         } else if surface_clean != entry.surface {
-            entry.aliases.insert(surface_clean);
+            insert_capped_set(&mut entry.aliases, surface_clean, MAX_ALIASES_PER_PHRASE);
         }
 
         entry.kg_mentions = entry.kg_mentions.saturating_add(entity.mention_count);
@@ -1125,11 +1144,11 @@ pub fn build_phrase_index(
                 let prev = entry.surface.clone();
                 entry.surface = clean_surface.clone();
                 if prev != entry.surface {
-                    entry.aliases.insert(prev);
+                    insert_capped_set(&mut entry.aliases, prev, MAX_ALIASES_PER_PHRASE);
                 }
                 entry.aliases.remove(&entry.surface);
             } else if clean_surface != entry.surface {
-                entry.aliases.insert(clean_surface);
+                insert_capped_set(&mut entry.aliases, clean_surface, MAX_ALIASES_PER_PHRASE);
             }
             entry.passage_ids.insert(passage.id.clone());
             entry.add_namespace(&passage.namespace);
@@ -1162,7 +1181,7 @@ pub fn build_phrase_index(
         let idf_weight = compute_idf(total_passages, doc_freq);
 
         acc.aliases.remove(&acc.surface);
-        let aliases: Vec<String> = acc.aliases.into_iter().collect();
+        let aliases: Vec<String> = acc.aliases.into_iter().take(MAX_ALIASES_PER_PHRASE).collect();
         let namespaces: Vec<String> = acc.namespaces.into_iter().collect();
         let passage_ids: Vec<String> = acc.passage_ids.into_iter().collect();
 

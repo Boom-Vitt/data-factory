@@ -22,7 +22,7 @@ Known limits, not vulnerabilities: scopes do not protect against programs on you
 PanyaForge layers fail-closed network, token, parser, and filesystem defenses across the HTTP server, MCP surface, and local workspace watchers:
 
 - **Fail-closed VPS binding & path normalization**: Remote (non-loopback) binding requires both `PANYAFORGE_TOKEN` and `PANYAFORGE_ALLOW_REMOTE_BIND=1`, failing closed if either is unset. HTTP routing normalizes double-slash paths before auth and scope checks to prevent route-matching bypasses.
-- **Scoped `ReadOnly` / `ReadWrite` guest tokens**: Enforced uniformly across HTTP endpoints, 60 MCP tools, 27 resources, and 19 prompts. `ReadOnly` guests are guaranteed zero disk writes; scope validation rejects empty scopes, wildcards, and Unicode BiDi controls; MCP stdio framing is bounded to 2 MiB. See [docs/VPS_AND_GUEST_TOKENS.md](docs/VPS_AND_GUEST_TOKENS.md) for deployment and token setup.
+- **Scoped `ReadOnly` / `ReadWrite` guest tokens**: Enforced uniformly across HTTP endpoints, 62 MCP tools, 31 static resources (+ 5 URI templates), and 19 prompts. `ReadOnly` guests are guaranteed zero disk writes; scope validation rejects empty scopes, wildcards, and Unicode BiDi controls; MCP stdio framing is bounded to 2 MiB. See [docs/VPS_AND_GUEST_TOKENS.md](docs/VPS_AND_GUEST_TOKENS.md) for deployment and token setup.
 - **Hardening & verification**:
   - **Secret redaction**: Common secret patterns are redacted across outputs and error messages.
   - **SSRF guard**: Outbound requests block cloud metadata (`169.254.169.254`), `6to4` and `Teredo` IPv6 transition ranges, and CRLF injection.

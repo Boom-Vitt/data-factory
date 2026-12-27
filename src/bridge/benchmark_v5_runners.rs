@@ -212,36 +212,41 @@ pub fn run_panyaforge_v5_neuro_hippo(
 
     let mut extra_context = vec![w2_resp.trace_en, w2_resp.trace_th];
 
-    if let Ok(why) = crate::graphrag::lineage::explain_why_scoped(bench_paths, query, None, None) {
-        for decision in &why.matched_decisions {
-            let mut parts = vec![format!(
-                "[Causal ADR Lineage] {} (status={})",
-                decision.title, decision.status
-            )];
-            if !decision.summary.trim().is_empty() {
-                parts.push(format!("Summary: {}", decision.summary.trim()));
+    if as_of.is_none() {
+        if let Ok(why) = crate::graphrag::lineage::explain_why_scoped(bench_paths, query, None, None)
+        {
+            for decision in &why.matched_decisions {
+                let mut parts = vec![format!(
+                    "[Causal ADR Lineage] {} (status={})",
+                    decision.title, decision.status
+                )];
+                if !decision.summary.trim().is_empty() {
+                    parts.push(format!("Summary: {}", decision.summary.trim()));
+                }
+                if !decision.rationale.is_empty() {
+                    parts.push(format!("Rationale: {}", decision.rationale.join("; ")));
+                }
+                if !decision.rejected_alternatives.is_empty() {
+                    parts.push(format!(
+                        "Rejected Alternatives: {}",
+                        decision.rejected_alternatives.join("; ")
+                    ));
+                }
+                if !decision.related_files.is_empty() {
+                    parts.push(format!(
+                        "Related Files: {}",
+                        decision.related_files.join(", ")
+                    ));
+                }
+                extra_context.push(parts.join(" | "));
             }
-            if !decision.rationale.is_empty() {
-                parts.push(format!("Rationale: {}", decision.rationale.join("; ")));
-            }
-            if !decision.rejected_alternatives.is_empty() {
-                parts.push(format!(
-                    "Rejected Alternatives: {}",
-                    decision.rejected_alternatives.join("; ")
-                ));
-            }
-            if !decision.related_files.is_empty() {
-                parts.push(format!(
-                    "Related Files: {}",
-                    decision.related_files.join(", ")
-                ));
-            }
-            extra_context.push(parts.join(" | "));
         }
+
+        append_matching_standing_rules(bench_paths, query, &mut extra_context);
     }
 
-    append_matching_standing_rules(bench_paths, query, &mut extra_context);
-
+    // Return the internal candidate pool (`expanded_top_k`, matching `agentic_hits`'s `expanded_k`)
+    // for RRF fusion; `execute_panyaforge_full_stack` truncates final returned hits strictly to `top_k`.
     let hits = hippo_hits_to_rag_hits(&w2_resp.hits, chunk_by_id, expanded_top_k);
 
     Ok(V5RunnerOutput {

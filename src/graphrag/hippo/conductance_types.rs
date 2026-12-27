@@ -1,7 +1,7 @@
 //! Types for Phase 43: Dentate-Gyrus Pattern Separation (Inhibitory Hub Masking)
 //! & Relation-Typed Bi-Temporal Conductance PPR (beyond HippoRAG v2 / v3).
 
-use super::query_types::{HippoQueryRequest, HippoQueryResponse};
+use super::query_types::{is_bidi_or_stealth, HippoQueryRequest, HippoQueryResponse};
 use super::types::HippoEdgeKind;
 use serde::{Deserialize, Serialize};
 
@@ -299,21 +299,25 @@ impl ConductanceQueryRequest {
         let base = self.base.sanitized()?;
         let as_of = match self.as_of.as_deref() {
             Some(raw) => {
-                if raw.chars().any(|c| c == '\0' || c.is_control()) {
-                    anyhow::bail!(
-                        "conductance query as_of must not contain NUL or control characters"
-                    );
-                }
                 if raw.len() > 64 {
                     anyhow::bail!(
                         "conductance query as_of exceeds maximum length of 64 bytes (got {})",
                         raw.len()
                     );
                 }
+                if raw
+                    .chars()
+                    .any(|c| c == '\0' || c.is_control() || is_bidi_or_stealth(c))
+                {
+                    anyhow::bail!(
+                        "conductance query as_of must not contain NUL, control, bidirectional, or invisible characters"
+                    );
+                }
                 let trimmed = raw.trim();
                 if trimmed.is_empty() {
                     None
                 } else {
+                    super::temporal_filter::parse_as_of_timestamp(trimmed)?;
                     Some(trimmed.to_string())
                 }
             }
@@ -498,20 +502,28 @@ mod tests {
             assert_eq!(req.as_of, None);
         }
 
-        let exact_64 = ConductanceQueryRequest {
-            base: HippoQueryRequest {
-                query: "valid".into(),
+        for valid_ts in ["2026-04-01T12:30:00Z", "2026-04-01T12:30:00+07:00", "2026-04"] {
+            let req = ConductanceQueryRequest {
+                base: HippoQueryRequest {
+                    query: "valid".into(),
+                    ..Default::default()
+                },
+                as_of: Some(valid_ts.into()),
                 ..Default::default()
-            },
-            as_of: Some("2".repeat(64)),
-            ..Default::default()
-        };
-        assert!(exact_64.sanitized().is_ok());
+            }
+            .sanitized()
+            .expect("valid ISO-8601/RFC3339 as_of should pass");
+            assert_eq!(req.as_of.as_deref(), Some(valid_ts));
+        }
 
         for bad_as_of in [
             "2026-01-01\0".to_string(),
             "2026-01-01\n".to_string(),
             "2026-01-01\x1b".to_string(),
+            "2026-01-01\u{202E}".to_string(),
+            "2026-01-01\u{200B}".to_string(),
+            "not-a-timestamp".to_string(),
+            "2".repeat(64),
             "2".repeat(65),
         ] {
             let req = ConductanceQueryRequest {

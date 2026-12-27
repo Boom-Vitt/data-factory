@@ -78,16 +78,20 @@ pub fn build_community_supernodes(
     graph: &HippoDualGraph,
     cfg: &SupernodeConfig,
 ) -> Vec<CommunitySupernode> {
-    if !cfg.enabled || graph.passages.len() < 2 || !cfg.min_affinity.is_finite() {
+    if !cfg.enabled || graph.passages.len() < 2 {
+        return Vec::new();
+    }
+    if cfg.max_cluster_size < cfg.min_cluster_size {
         return Vec::new();
     }
 
-    let min_cluster_size = cfg.min_cluster_size.max(2);
-    let max_cluster_size = cfg.max_cluster_size;
-    if max_cluster_size < min_cluster_size {
-        return Vec::new();
-    }
-    let min_affinity = cfg.min_affinity.clamp(0.0, 1.0);
+    let min_cluster_size = cfg.min_cluster_size.clamp(2, 32);
+    let max_cluster_size = cfg.max_cluster_size.clamp(min_cluster_size, 64);
+    let min_affinity = if !cfg.min_affinity.is_finite() {
+        0.15
+    } else {
+        cfg.min_affinity.clamp(0.05, 0.95)
+    };
 
     let phrase_by_id: HashMap<&str, &HippoPhraseNode> = graph
         .phrases
@@ -150,7 +154,7 @@ fn build_namespace_supernodes(
 ) -> Vec<CommunitySupernode> {
     let n = passages.len();
 
-    // Step 1: Collect deduplicated candidate phrase IDs (global doc_freq <= 64) and salient tokens.
+    // Step 1: Collect deduplicated candidate phrase IDs and salient tokens.
     let mut raw_phrases: Vec<Vec<&str>> = Vec::with_capacity(n);
     let mut raw_tokens: Vec<Vec<String>> = Vec::with_capacity(n);
     let mut phrase_postings: HashMap<&str, Vec<usize>> = HashMap::new();
@@ -161,12 +165,7 @@ fn build_namespace_supernodes(
             .phrase_ids
             .iter()
             .map(String::as_str)
-            .filter(|pid| {
-                !pid.is_empty()
-                    && phrase_by_id
-                        .get(*pid)
-                        .is_none_or(|node| node.doc_freq <= MAX_POSTING_DF)
-            })
+            .filter(|pid| !pid.is_empty())
             .collect();
         p_set.sort_unstable();
         p_set.dedup();
@@ -392,12 +391,23 @@ fn build_cluster_label(
         }
         let raw_surface = phrase_by_id
             .get(pid.as_str())
+            .filter(|node| {
+                node.namespaces.is_empty()
+                    || node
+                        .namespaces
+                        .iter()
+                        .any(|n| normalize_namespace(n) == ns)
+            })
             .map(|node| {
-                let s = node.surface.trim();
-                if !s.is_empty() {
-                    s
-                } else {
+                if node.namespaces.len() > 1 {
                     node.canonical.trim()
+                } else {
+                    let s = node.surface.trim();
+                    if !s.is_empty() {
+                        s
+                    } else {
+                        node.canonical.trim()
+                    }
                 }
             })
             .filter(|s| !s.is_empty())

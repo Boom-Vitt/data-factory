@@ -253,7 +253,7 @@ curl -i -s -X POST http://127.0.0.1:7860/mcp \
 
 ---
 
-## 4. Foundational Catalog: Core & Second Brain MCP Tools (36 of 60) / รายการเครื่องมือ MCP พื้นฐาน (36 จาก 60 ตัว)
+## 4. Foundational Catalog: Core & Second Brain MCP Tools (36 of 62) / รายการเครื่องมือ MCP พื้นฐาน (36 จาก 62 ตัว)
 
 > **สรุปภาษาไทย:** PanyaForge v5 เปิดให้เรียกใช้เครื่องมือ MCP ทั้งหมด **62 เครื่องมือ** แบ่งเป็น **12 เครื่องมือหลัก** (Data Factory, HuggingFace, Fine-Tuning & Deployment รวมถึงชื่อเดิม `factory_*` 3 ตัว), **24 เครื่องมือ Second Brain พื้นฐาน** ด้านล่าง, **24 เครื่องมือขั้นสูง / Beyond-Paper** ใน [Section 8](#8-phases-2538-beyond-paper-mcp-reference--ส่วนขยาย-beyond-paper-เฟส-2538) และ **2 เครื่องมือ Neuro-Hippocampal & Prospective (v5)** (`panyaforge_hippo_graph`, `panyaforge_prospective_prefetch`) ใน [Section 8.1](#81-new--enriched-beyond-paper-mcp-tools) และ [Section 9](#9-panyaforge-v5-extensions-hippo-dual-graph-prospective-prefetch--openai-proxy-models-phases-4148--ส่วนขยาย-panyaforge-v5) โดยเครื่องมือกลุ่ม Second Brain ทั้ง **50 ตัว** คืนทั้ง `content` (ข้อความ) และ `structuredContent` (JSON) พร้อมคัดกรองความลับอัตโนมัติและบังคับขอบเขตโทเคนแขกแบบ fail-closed
 
@@ -329,11 +329,11 @@ Verified verbatim from `brain_tool_definitions()` in `src/mcp_brain.rs`:
 
 ---
 
-## 5. Foundational Static Resources (12 of 27) + 5 URI Templates (`panyaforge://`) / รีซอร์สพื้นฐานแบบอ่านตรง (12 จาก 27)
+## 5. Foundational Static Resources (12 of 31) + 5 URI Templates (`panyaforge://`) / รีซอร์สพื้นฐานแบบอ่านตรง (12 จาก 31)
 
-> **สรุปภาษาไทย:** นอกจากเครื่องมือ (Tools) แล้ว ผู้ช่วย AI สามารถแนบหรืออ่านสถานะสดจาก Second Brain ได้โดยตรงผ่าน `resources/list`, `resources/templates/list` และ `resources/read` ภายใต้สคีม `panyaforge://` รวม **31 Static Resources** และ **5 URI Templates** (12 รีซอร์สพื้นฐานด้านล่าง + 15 รีซอร์สขั้นสูง/Beyond-Paper + 4 รีซอร์ส PanyaForge v5 ใน [Section 8.2](#82-beyond-paper-static-resources-27-static-resources--5-uri-templates-total) และ [Section 9.2](#92-panyaforge-v5-static-resources--enriched-prompts))
+> **สรุปภาษาไทย:** นอกจากเครื่องมือ (Tools) แล้ว ผู้ช่วย AI สามารถแนบหรืออ่านสถานะสดจาก Second Brain ได้โดยตรงผ่าน `resources/list`, `resources/templates/list` และ `resources/read` ภายใต้สคีม `panyaforge://` รวม **31 Static Resources** และ **5 URI Templates** (12 รีซอร์สพื้นฐานด้านล่าง + 15 รีซอร์สขั้นสูง/Beyond-Paper + 4 รีซอร์ส PanyaForge v5 ใน [Section 8.2](#82-beyond-paper-static-resources-31-static-resources--5-uri-templates-total) และ [Section 9.2](#92-panyaforge-v5-static-resources--enriched-prompts))
 
-### 5.1 Foundational Static Resources (12 of 27 in `resources/list`)
+### 5.1 Foundational Static Resources (12 of 31 in `resources/list`)
 
 Verified verbatim from `resources_list()` in `src/mcp_resources.rs`:
 
@@ -493,7 +493,7 @@ panyaforge brain restore --file ~/panyaforge-brain-backup.json
 
 > **สรุปภาษาไทย:** เฟส 25–38 ขยายพื้นผิว Beyond-Paper และต่อยอดใน PanyaForge v5 (เฟส 41–48) จนครบ **62 เครื่องมือ (12 Core + 50 Brain)**, **31 Static Resources (+ 5 URI Templates)**, **19 พรอมต์ 2 ภาษา** และ **6 Beyond-Paper OpenAI Proxy Models (`/v1/models`)** เพิ่มความสามารถด้านการวิเคราะห์ผลกระทบโค้ดหลายภาษา (`panyaforge_code_impact`), การอธิบายเหตุผลเชิงสาเหตุ (`panyaforge_explain_why`), วงจรปรับปรุงตัวเองแบบปิด (`panyaforge_feedback_log` + `panyaforge_flywheel_run`), เบนช์มาร์ก 8 สถาปัตยกรรมรวม HippoRAG v2/v3 (`panyaforge_run_benchmark`), ซิงก์ข้ามเครื่องด้วย CRDT/SHA-256 (`panyaforge_sync_bundle`), จัดงบโทเคนหลายชั้น 4K–128K (`panyaforge_budget_pack`), ตรวจสอบความถูกต้องระดับประโยคและอ้างอิง (`panyaforge_verify_answer`), ขุดเวิร์กโฟลว์ซ้ำและช่องว่างความรู้ (`panyaforge_brain_consolidate`), กราฟความจำเชื่อมโยงแบบ Neuro-Hippocampal (`panyaforge_hippo_graph`) และการดึงบริบทล่วงหน้าแบบ Prospective (`panyaforge_prospective_prefetch`) รวมถึงมาตรการแยกสิทธิ์ Guest Token แบบ fail-closed และรับประกันไม่เขียนดิสก์ในโหมด `ReadOnly`
 
-### Complete Surface Accounting (60 Tools / 27 Static Resources + 5 Templates / 19 Prompts)
+### Complete Surface Accounting (62 Tools / 31 Static Resources + 5 Templates / 19 Prompts)
 
 > **PanyaForge v5 Inventory Total:** **62 MCP Tools** (12 Core + 50 Brain) · **31 Static Resources + 5 URI Templates** · **19 Bilingual Prompts** · **6 Beyond-Paper OpenAI Proxy Models (`/v1/models`)**
 
@@ -525,7 +525,7 @@ Verified verbatim from `brain_tool_definitions()` in `src/mcp_brain.rs`:
 > **Phases 13–24 Governance, Multi-Agent, Bi-Temporal, Skills & Agentic Tools (Tools #37–#48, #50–#52):**  
 > Completing the **62-tool** surface (12 Core + 50 Brain) alongside the 36 foundational tools and the 11 tools above are: `panyaforge_brain_start`, `panyaforge_brain_learn`, `panyaforge_brain_review`, `panyaforge_brain_verify_quote`, `panyaforge_brain_exclude`, `panyaforge_token_manage`, `panyaforge_corpus_catalog`, `panyaforge_corpus_license_check`, `panyaforge_blackboard_post`, `panyaforge_blackboard_read`, `panyaforge_brain_watch_sync`, `panyaforge_graph_time_travel`, `panyaforge_brain_skills`, `panyaforge_rag_agentic`, and `panyaforge_raptor_query`.
 
-### 8.2 Beyond-Paper Static Resources (27 Static Resources + 5 URI Templates Total)
+### 8.2 Beyond-Paper Static Resources (31 Static Resources + 5 URI Templates Total)
 
 Verified verbatim from `resources_list()` in `src/mcp_resources.rs` (all JSON payloads are secret-redacted, bounded to `256 KiB`, and fail-closed scoped for guest tokens):
 

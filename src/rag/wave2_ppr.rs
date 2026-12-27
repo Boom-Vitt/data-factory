@@ -536,6 +536,30 @@ fn fuse_wave1_and_wave2_hits(
     (fused_hits, newly_discovered)
 }
 
+fn redact_sufficiency_report(mut report: EvidenceSufficiencyReport) -> EvidenceSufficiencyReport {
+    report.covered_facets = report
+        .covered_facets
+        .into_iter()
+        .map(|s| redact_secrets(&s).0)
+        .collect();
+    report.uncovered_facets = report
+        .uncovered_facets
+        .into_iter()
+        .map(|s| redact_secrets(&s).0)
+        .collect();
+    report.missing_bridge_terms = report
+        .missing_bridge_terms
+        .into_iter()
+        .map(|s| redact_secrets(&s).0)
+        .collect();
+    report.trigger_reasons = report
+        .trigger_reasons
+        .into_iter()
+        .map(|s| redact_secrets(&s).0)
+        .collect();
+    report
+}
+
 /// Executes Phase 46 Wave-2 Inhibitory Re-Seeded PPR over an in-memory
 /// [`HippoDualGraph`].
 ///
@@ -553,8 +577,21 @@ pub fn query_wave2_hippo(
     let started = Instant::now();
     let clean = sanitize_wave2_request(req)?;
 
+    let (effective_scopes, scoped_owned) =
+        if allowed_scopes.is_some() || clean.conductance.base.namespace.is_some() {
+            let scopes = crate::brain::tokens::narrow_scopes(
+                clean.conductance.base.namespace.as_deref(),
+                allowed_scopes,
+            )?;
+            let filtered = filter_hippo_dual_graph_by_scopes(graph, scopes.as_deref())?;
+            (scopes, Some(filtered))
+        } else {
+            (None, None)
+        };
+    let scoped_graph = scoped_owned.as_ref().unwrap_or(graph);
+
     let (augmented, overlay) = attach_multiresolution_overlay(
-        graph,
+        scoped_graph,
         &SupernodeConfig::default(),
         &PatternCompletionConfig::default(),
     );
@@ -565,7 +602,7 @@ pub fn query_wave2_hippo(
         &augmented,
         &clean.conductance,
         synaptic_store,
-        allowed_scopes,
+        effective_scopes.as_deref(),
     )?;
     let wave1_hits_count = wave1.response.hits.len();
 
@@ -579,6 +616,8 @@ pub fn query_wave2_hippo(
     let (mr_en, mr_th) = format_multiresolution_trace(&overlay);
 
     if !clean.wave2_config.enabled || !sufficiency_before.needs_wave2 {
+        let sufficiency_before = redact_sufficiency_report(sufficiency_before);
+        let (safe_query, _) = redact_secrets(&clean.conductance.base.query);
         let (w2_en, w2_th) =
             format_wave2_trace(&sufficiency_before, &sufficiency_before, false, 0);
         let mut trace_en = wave1.response.trace_en;
@@ -591,7 +630,7 @@ pub fn query_wave2_hippo(
         let (trace_th, _) = redact_secrets(&trace_th);
 
         return Ok(Wave2PprResponse {
-            query: clean.conductance.base.query,
+            query: safe_query,
             detected_intent: wave1.detected_intent,
             wave1_hits_count,
             wave2_triggered: false,
@@ -641,7 +680,7 @@ pub fn query_wave2_hippo(
         &inhibited_graph,
         &wave2_cond_req,
         synaptic_store,
-        allowed_scopes,
+        effective_scopes.as_deref(),
     )?;
 
     let (fused_hits, newly_discovered_passages) = fuse_wave1_and_wave2_hits(
@@ -674,6 +713,10 @@ pub fn query_wave2_hippo(
         &clean.wave2_config,
     );
 
+    let sufficiency_before = redact_sufficiency_report(sufficiency_before);
+    let sufficiency_after = redact_sufficiency_report(sufficiency_after);
+    let (safe_query, _) = redact_secrets(&clean.conductance.base.query);
+
     let (w2_en, w2_th) = format_wave2_trace(
         &sufficiency_before,
         &sufficiency_after,
@@ -691,7 +734,7 @@ pub fn query_wave2_hippo(
     let (trace_th, _) = redact_secrets(&trace_th);
 
     Ok(Wave2PprResponse {
-        query: clean.conductance.base.query,
+        query: safe_query,
         detected_intent: wave1.detected_intent,
         wave1_hits_count,
         wave2_triggered: true,
@@ -712,8 +755,8 @@ pub fn query_wave2_hippo(
 ///
 /// Validates request parameters, enforces fail-closed namespace narrowing via
 /// [`crate::brain::tokens::narrow_scopes`], loads the dual-graph and optional
-/// Hebbian synaptic weights read-only (`persist = false`), filters the graph
-/// strictly to authorized namespaces, and delegates to [`query_wave2_hippo`].
+/// Hebbian synaptic weights read-only (`persist = false`), and delegates
+/// scope filtering + retrieval to [`query_wave2_hippo`].
 pub fn query_wave2_hippo_scoped(
     paths: &StorePaths,
     req: &Wave2PprRequest,
@@ -726,11 +769,10 @@ pub fn query_wave2_hippo_scoped(
     )?;
 
     let graph = load_or_build_hippo_dual_graph_with_persist(paths, false)?;
-    let scoped = filter_hippo_dual_graph_by_scopes(&graph, effective_scopes.as_deref())?;
     let synaptic_store = load_synaptic_store(paths).ok().flatten();
 
     query_wave2_hippo(
-        &scoped,
+        &graph,
         &clean,
         synaptic_store.as_ref(),
         effective_scopes.as_deref(),

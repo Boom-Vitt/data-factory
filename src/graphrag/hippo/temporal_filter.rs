@@ -31,8 +31,8 @@ fn days_in_month(year: i32, month: u32) -> Option<u32> {
 ///
 /// Supported formats:
 /// - Full RFC3339 (e.g. `"2026-06-15T12:00:00Z"` or with offset)
-/// - Calendar date `YYYY-MM-DD` (inclusive end-of-day `23:59:59Z`)
-/// - Year-month `YYYY-MM` (inclusive last day of month `23:59:59Z`)
+/// - Calendar date `YYYY-MM-DD` (inclusive end-of-day `23:59:59.999999999Z`)
+/// - Year-month `YYYY-MM` (inclusive last day of month `23:59:59.999999999Z`)
 ///
 /// Rejects empty strings, control characters, and malformed calendar values.
 pub fn parse_as_of_timestamp(raw: &str) -> anyhow::Result<DateTime<Utc>> {
@@ -51,7 +51,7 @@ pub fn parse_as_of_timestamp(raw: &str) -> anyhow::Result<DateTime<Utc>> {
     if trimmed.is_ascii() {
         let bytes = trimmed.as_bytes();
 
-        // YYYY-MM-DD -> end-of-day 23:59:59Z (inclusive).
+        // YYYY-MM-DD -> end-of-day 23:59:59.999999999Z (inclusive).
         if bytes.len() == 10
             && bytes[4] == b'-'
             && bytes[7] == b'-'
@@ -62,12 +62,12 @@ pub fn parse_as_of_timestamp(raw: &str) -> anyhow::Result<DateTime<Utc>> {
             let date = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
                 .map_err(|_| anyhow!("invalid as_of calendar date: {trimmed:?}"))?;
             let naive_dt = date
-                .and_hms_opt(23, 59, 59)
+                .and_hms_nano_opt(23, 59, 59, 999_999_999)
                 .ok_or_else(|| anyhow!("failed to construct end-of-day timestamp for {trimmed:?}"))?;
             return Ok(naive_dt.and_utc());
         }
 
-        // YYYY-MM -> last day of month 23:59:59Z (inclusive).
+        // YYYY-MM -> last day of month 23:59:59.999999999Z (inclusive).
         if bytes.len() == 7
             && bytes[4] == b'-'
             && bytes[0..4].iter().all(u8::is_ascii_digit)
@@ -83,9 +83,11 @@ pub fn parse_as_of_timestamp(raw: &str) -> anyhow::Result<DateTime<Utc>> {
                 .ok_or_else(|| anyhow!("invalid as_of month in {trimmed:?}: expected 01..=12"))?;
             let date = NaiveDate::from_ymd_opt(year, month, last_day)
                 .ok_or_else(|| anyhow!("invalid as_of year-month: {trimmed:?}"))?;
-            let naive_dt = date.and_hms_opt(23, 59, 59).ok_or_else(|| {
-                anyhow!("failed to construct end-of-month timestamp for {trimmed:?}")
-            })?;
+            let naive_dt = date
+                .and_hms_nano_opt(23, 59, 59, 999_999_999)
+                .ok_or_else(|| {
+                    anyhow!("failed to construct end-of-month timestamp for {trimmed:?}")
+                })?;
             return Ok(naive_dt.and_utc());
         }
     }
@@ -245,6 +247,25 @@ fn triple_supersedes_passage_phrases(
         .any(|pid| pid == &cand.subject_id || pid == &cand.object_id)
 }
 
+/// Returns `true` when a filtered future passage shares at least one entity/phrase
+/// anchor or document ID with `triple`, preventing unrelated same-namespace facts
+/// from resurrecting.
+fn passage_shares_anchor_with_triple(fp: &HippoPassageNode, triple: &HippoTriple) -> bool {
+    (!fp.doc_id.is_empty() && fp.doc_id == triple.doc_id)
+        || fp.phrase_ids.iter().any(|pid| {
+            !pid.is_empty() && (pid == &triple.subject_id || pid == &triple.object_id)
+        })
+}
+
+/// Returns `true` when two passages share at least one phrase ID or document ID anchor.
+fn passages_share_anchor(fp: &HippoPassageNode, target: &HippoPassageNode) -> bool {
+    (!fp.doc_id.is_empty() && fp.doc_id == target.doc_id)
+        || target
+            .phrase_ids
+            .iter()
+            .any(|pid| !pid.is_empty() && fp.phrase_ids.iter().any(|fpid| fpid == pid))
+}
+
 /// Rewinds a [`HippoDualGraph`] to the point in time specified by `as_of`,
 /// returning `(rewound_graph, filtered_out_passages)`.
 ///
@@ -264,6 +285,11 @@ pub fn filter_dual_graph_as_of(
     // 1. Filter passages by `timestamp <= cutoff` (keeping undated passages) and record timestamps.
     let mut passage_ts_by_id: HashMap<&str, Option<DateTime<Utc>>> =
         HashMap::with_capacity(graph.passages.len());
+    let passage_by_id: HashMap<&str, &HippoPassageNode> = graph
+        .passages
+        .iter()
+        .map(|p| (p.id.as_str(), p))
+        .collect();
     let mut surviving_passage_ids: BTreeSet<String> = BTreeSet::new();
     let mut passages: Vec<HippoPassageNode> = Vec::with_capacity(graph.passages.len());
     let mut filtered_passages: Vec<&HippoPassageNode> = Vec::new();
@@ -285,12 +311,8 @@ pub fn filter_dual_graph_as_of(
     //    and filtered-out future triples.
     let mut surviving_triple_refs: Vec<&HippoTriple> = Vec::with_capacity(graph.triples.len());
     let mut filtered_triples: Vec<&HippoTriple> = Vec::new();
-    let mut originally_superseded_triple_passages: HashSet<String> = HashSet::new();
 
     for triple in &graph.triples {
-        if triple.temporal_status == "superseded" {
-            originally_superseded_triple_passages.insert(triple.passage_id.clone());
-        }
         let valid_from_ts = triple.valid_from.as_deref().and_then(parse_node_timestamp);
         if surviving_passage_ids.contains(&triple.passage_id)
             && valid_from_ts.is_none_or(|vf| vf <= cutoff)
@@ -348,9 +370,14 @@ pub fn filter_dual_graph_as_of(
                                 .any(|cand| triple_supersedes(cand, orig, &passage_ts_by_id));
                             // Also restore triples that were only marked superseded because their
                             // anchoring passage was superseded by a future post-cutoff document
-                            // (when no pre-cutoff triple or binding past expiry supersedes them).
+                            // sharing a phrase/entity or document anchor (when no pre-cutoff
+                            // triple or binding past expiry supersedes them).
                             let future_ns_superseding_passage = filtered_passages.iter().any(|fp| {
                                 fp.namespace == triple.namespace
+                                    && (passage_shares_anchor_with_triple(fp, orig)
+                                        || passage_by_id
+                                            .get(orig.passage_id.as_str())
+                                            .is_some_and(|ap| passages_share_anchor(fp, ap)))
                                     && passage_ts_by_id
                                         .get(fp.id.as_str())
                                         .copied()
@@ -382,17 +409,15 @@ pub fn filter_dual_graph_as_of(
         if still_superseded_triple_passages.contains(&passage.id) {
             continue;
         }
-        if restored_triple_passages.contains(&passage.id)
-            || originally_superseded_triple_passages.contains(&passage.id)
-        {
+        if restored_triple_passages.contains(&passage.id) {
             passage.is_superseded = false;
             continue;
         }
 
-        // Passage had `is_superseded == true` with no superseded triples directly anchored to it.
-        // Restore only if a newer superseding triple/passage existed after `cutoff` and no
+        // Passage had `is_superseded == true` with no surviving superseded triples restored for it.
+        // Restore only if a newer related superseding triple/passage existed after `cutoff` and no
         // surviving triple at `<= cutoff` supersedes this passage.
-        if filtered_out_passages > 0 {
+        if filtered_out_passages > 0 || !filtered_triples.is_empty() {
             let p_ts = passage_ts_by_id
                 .get(passage.id.as_str())
                 .copied()
@@ -405,6 +430,7 @@ pub fn filter_dual_graph_as_of(
                     triple_supersedes_passage_phrases(cand, passage, p_ts, &passage_ts_by_id)
                 }) || filtered_passages.iter().any(|fp| {
                     fp.namespace == passage.namespace
+                        && passages_share_anchor(fp, passage)
                         && passage_ts_by_id
                             .get(fp.id.as_str())
                             .copied()
@@ -739,19 +765,19 @@ mod tests {
         );
         assert_eq!(
             parse_as_of_timestamp("2026-03-15").unwrap().to_rfc3339(),
-            "2026-03-15T23:59:59+00:00"
+            "2026-03-15T23:59:59.999999999+00:00"
         );
         assert_eq!(
             parse_as_of_timestamp("2026-02").unwrap().to_rfc3339(),
-            "2026-02-28T23:59:59+00:00"
+            "2026-02-28T23:59:59.999999999+00:00"
         );
         assert_eq!(
             parse_as_of_timestamp("2024-02").unwrap().to_rfc3339(),
-            "2024-02-29T23:59:59+00:00"
+            "2024-02-29T23:59:59.999999999+00:00"
         );
         assert_eq!(
             parse_as_of_timestamp("2026-12").unwrap().to_rfc3339(),
-            "2026-12-31T23:59:59+00:00"
+            "2026-12-31T23:59:59.999999999+00:00"
         );
     }
 

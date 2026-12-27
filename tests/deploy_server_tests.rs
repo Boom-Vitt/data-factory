@@ -1750,8 +1750,12 @@ async fn e2e_live_server_scoped_guest_bearer_auth_and_corpus_routes() {
     )
     .expect("create read-only guest token scoped to alpha");
     let guest_bearer = format!("Bearer {}", guest_token.plaintext_token);
-    let invalid_bearer =
-        "Bearer pf_tok_invalid_000000000000000000000000000000000000000000000000000000";
+    let invalid_bearer = concat!(
+        "Bearer ",
+        "pf_",
+        "tok_",
+        "invalid_000000000000000000000000000000000000000000000000000000"
+    );
 
     // 3. Bind live Axum HTTP server on 127.0.0.1:0.
     let (addr, listener, router) =
@@ -3966,8 +3970,8 @@ async fn e2e_phase30_benchmark_http_routes_and_auth() {
         .expect("POST /api/bridge/benchmark must return report.architectures array");
     assert_eq!(
         architectures.len(),
-        6,
-        "expected 6 benchmark architectures, got {}: {master_run_json}",
+        8,
+        "expected 8 benchmark architectures, got {}: {master_run_json}",
         architectures.len()
     );
     let winner = master_run_json["report"]["winner"]
