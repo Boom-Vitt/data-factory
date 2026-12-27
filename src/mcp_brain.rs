@@ -2093,19 +2093,19 @@ pub fn brain_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "panyaforge_hippo_graph",
-            "description": "Build, inspect, or query PanyaForge's Bipartite Phrase+Passage+Synonymy Dual-Graph (HippoRAG v2/v3-grade). Actions: 'stats' (read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), 'conductance' (read-only, scoped, zero disk writes; Relation-Typed Bi-Temporal Conductance + Pattern Separation PPR), or 'build' (admin-only full build & persist).",
+            "description": "Build, inspect, or query PanyaForge's Bipartite Phrase+Passage+Synonymy Dual-Graph (HippoRAG v2/v3-grade). Actions: 'stats' (read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), 'conductance' (read-only, scoped, zero disk writes; Relation-Typed Bi-Temporal Conductance + Pattern Separation PPR), 'predict_links' (read-only, scoped, zero disk writes; CA3 Pattern Completion latent link prediction), 'supernodes' (read-only, scoped, zero disk writes; Multi-Resolution Community Supernodes), or 'build' (admin-only full build & persist).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["stats", "query", "conductance", "build"],
+                        "enum": ["stats", "query", "conductance", "predict_links", "supernodes", "build"],
                         "default": "stats",
-                        "description": "Hippo dual-graph operation: 'stats' (default; read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), 'conductance' (read-only, scoped, zero disk writes; Relation-Typed Bi-Temporal Conductance + Dentate-Gyrus Pattern Separation PPR), or 'build' (admin-only; full build and persist to graph/hippo_dual_graph.json)"
+                        "description": "Hippo dual-graph operation: 'stats' (default; read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), 'conductance' (read-only, scoped, zero disk writes; Relation-Typed Bi-Temporal Conductance + Dentate-Gyrus Pattern Separation PPR), 'predict_links' (read-only, scoped, zero disk writes; CA3 Pattern Completion latent link prediction), 'supernodes' (read-only, scoped, zero disk writes; Multi-Resolution Community Supernodes), or 'build' (admin-only; full build and persist to graph/hippo_dual_graph.json)"
                     },
                     "namespace": {
                         "type": "string",
-                        "description": "Optional namespace/scope filter for action='stats', action='query', or action='conductance' (max 128 chars; fail-closed against guest token allowed_scopes)"
+                        "description": "Optional namespace/scope filter for action='stats', action='query', action='conductance', action='predict_links', or action='supernodes' (max 128 chars; fail-closed against guest token allowed_scopes)"
                     },
                     "query": {
                         "type": "string",
@@ -2122,7 +2122,7 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                         "default": 8,
                         "minimum": 1,
                         "maximum": crate::graphrag::hippo::MAX_HIPPO_TOP_K,
-                        "description": "Maximum ranked passages to return for action='query' or action='conductance' (1..=50, default 8)"
+                        "description": "Maximum ranked passages or predicted links to return for action='query', action='conductance', or action='predict_links' (1..=50, default 8 for retrieval / 15 for predict_links)"
                     },
                     "passage_weight": {
                         "type": "number",
@@ -2150,6 +2150,16 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                         "minimum": 0.0,
                         "maximum": 0.9,
                         "description": "GABAergic-style hub inhibition strength in [0.0, 0.9] for action='conductance' when pattern separation is enabled (default 0.65)"
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "Optional phrase, entity, or query focus for action='predict_links' (max 512 bytes)"
+                    },
+                    "min_score": {
+                        "type": "number",
+                        "minimum": 0.05,
+                        "maximum": 0.99,
+                        "description": "Optional minimum normalized prediction score threshold in [0.05, 0.99] for action='predict_links'"
                     }
                 }
             }
@@ -5976,6 +5986,80 @@ fn handle_hippo_graph(
                 "response": response,
             }))
         }
+        "predict_links" => {
+            let effective_scopes =
+                crate::brain::tokens::narrow_scopes(namespace, auth.allowed_scopes())
+                    .map_err(|e| format!("hippo link prediction failed: {e}"))?;
+            let target = optional_string(args, "target")?;
+            if let Some(t) = target {
+                if t.len() > 512 {
+                    return Err(
+                        "argument 'target' exceeds maximum length of 512 bytes".to_string()
+                    );
+                }
+            }
+            let top_k = optional_usize_clamped(
+                args,
+                "top_k",
+                15,
+                1,
+                crate::graphrag::hippo::MAX_HIPPO_TOP_K,
+            )?;
+            let min_score = optional_opt_f64_clamped(args, "min_score", 0.05, 0.99)?;
+
+            let lreq = crate::graphrag::hippo::LinkPredictionQueryRequest {
+                target: target.map(str::to_string),
+                namespace: namespace.map(str::to_string),
+                top_k,
+                min_score,
+            };
+            let lresp = crate::graphrag::hippo::predict_links_scoped(
+                paths,
+                &lreq,
+                auth.allowed_scopes(),
+            )
+            .map_err(|e| format!("hippo link prediction failed: {e}"))?;
+            let mut value = serde_json::to_value(&lresp)
+                .map_err(|e| format!("serialize hippo link prediction failed: {e}"))?;
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("action".to_string(), json!("predict_links"));
+                obj.insert("namespace".to_string(), json!(namespace));
+                obj.insert("scopes".to_string(), json!(effective_scopes));
+                obj.insert(
+                    "persisted".to_string(),
+                    json!(crate::graphrag::hippo::hippo_dual_graph_path(paths).is_file()),
+                );
+            }
+            tool_structured_result(value)
+        }
+        "supernodes" => {
+            let effective_scopes =
+                crate::brain::tokens::narrow_scopes(namespace, auth.allowed_scopes())
+                    .map_err(|e| format!("hippo community supernodes failed: {e}"))?;
+            let graph = crate::graphrag::hippo::load_or_build_hippo_dual_graph_with_persist(
+                paths, false,
+            )
+            .map_err(|e| format!("hippo community supernodes failed: {e}"))?;
+            let scoped = crate::graphrag::hippo::filter_hippo_dual_graph_by_scopes(
+                &graph,
+                effective_scopes.as_deref(),
+            )
+            .map_err(|e| format!("hippo community supernodes failed: {e}"))?;
+            let supernodes = crate::graphrag::hippo::build_community_supernodes(
+                &scoped,
+                &crate::graphrag::hippo::SupernodeConfig::default(),
+            );
+            let supernodes_value = serde_json::to_value(&supernodes)
+                .map_err(|e| format!("serialize hippo community supernodes failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "supernodes",
+                "namespace": namespace,
+                "scopes": effective_scopes,
+                "persisted": crate::graphrag::hippo::hippo_dual_graph_path(paths).is_file(),
+                "supernode_count": supernodes.len(),
+                "supernodes": supernodes_value,
+            }))
+        }
         "stats" => {
             let effective_scopes =
                 crate::brain::tokens::narrow_scopes(namespace, auth.allowed_scopes())
@@ -6817,9 +6901,11 @@ fn parse_hippo_graph_action(raw: &str) -> Result<&'static str, String> {
         "stats" => Ok("stats"),
         "query" => Ok("query"),
         "conductance" => Ok("conductance"),
+        "predict_links" => Ok("predict_links"),
+        "supernodes" => Ok("supernodes"),
         "build" => Ok("build"),
         _ => Err(format!(
-            "unknown hippo graph action '{}'; valid values: stats, query, conductance, build",
+            "unknown hippo graph action '{}'; valid values: stats, query, conductance, predict_links, supernodes, build",
             crate::redact::redact(raw.trim())
         )),
     }
@@ -14993,12 +15079,12 @@ mod tests {
             .expect("panyaforge_hippo_graph definition must exist");
         assert_eq!(
             hippo_def["description"],
-            json!("Build, inspect, or query PanyaForge's Bipartite Phrase+Passage+Synonymy Dual-Graph (HippoRAG v2/v3-grade). Actions: 'stats' (read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), 'conductance' (read-only, scoped, zero disk writes; Relation-Typed Bi-Temporal Conductance + Pattern Separation PPR), or 'build' (admin-only full build & persist).")
+            json!("Build, inspect, or query PanyaForge's Bipartite Phrase+Passage+Synonymy Dual-Graph (HippoRAG v2/v3-grade). Actions: 'stats' (read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), 'conductance' (read-only, scoped, zero disk writes; Relation-Typed Bi-Temporal Conductance + Pattern Separation PPR), 'predict_links' (read-only, scoped, zero disk writes; CA3 Pattern Completion latent link prediction), 'supernodes' (read-only, scoped, zero disk writes; Multi-Resolution Community Supernodes), or 'build' (admin-only full build & persist).")
         );
         let hippo_props = &hippo_def["inputSchema"]["properties"];
         assert_eq!(
             hippo_props["action"]["enum"],
-            json!(["stats", "query", "conductance", "build"])
+            json!(["stats", "query", "conductance", "predict_links", "supernodes", "build"])
         );
         assert_eq!(hippo_props["action"]["default"], json!("stats"));
         assert_eq!(hippo_props["namespace"]["type"], json!("string"));
@@ -15027,6 +15113,10 @@ mod tests {
             hippo_props["hub_inhibition_strength"]["default"],
             json!(0.65)
         );
+        assert_eq!(hippo_props["target"]["type"], json!("string"));
+        assert_eq!(hippo_props["min_score"]["type"], json!("number"));
+        assert_eq!(hippo_props["min_score"]["minimum"], json!(0.05));
+        assert_eq!(hippo_props["min_score"]["maximum"], json!(0.99));
 
         let dir = tempdir().unwrap();
         let paths = StorePaths::from_root(dir.path().to_path_buf());
@@ -15598,6 +15688,164 @@ mod tests {
         assert!(empty_err.contains("forbidden"));
 
         // 5. Strict zero disk writes for ReadOnly guest.
+        assert!(!crate::graphrag::hippo::hippo_dual_graph_path(&paths).exists());
+        assert!(!crate::graphrag::graph::graph_file_path(&paths).exists());
+    }
+
+    #[test]
+    fn test_phase44_hippo_graph_tool_predict_links_and_supernodes_scoped_zero_writes() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Acme Payment Gateway",
+                "content": "AcmeGateway routes PaymentLedger through AuthProxy using mTLS.",
+                "kind": "decision",
+                "namespace": "work"
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Settlement Engine Audit",
+                "content": "SettlementEngine verifies PaymentLedger through AuthProxy with audit logs.",
+                "kind": "decision",
+                "namespace": "work"
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Weekend Garden Plan",
+                "content": "WeekendGarden grows ThaiBasil and CherryTomatoes in BalconyPlanter.",
+                "kind": "semantic",
+                "namespace": "personal"
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Summer Compost Notes",
+                "content": "SummerCompost feeds ThaiBasil and CherryTomatoes in BalconyPlanter.",
+                "kind": "semantic",
+                "namespace": "personal"
+            }),
+        );
+
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-p44-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let empty_guest = AuthContext::Guest {
+            token_id: "tok-p44-empty".to_string(),
+            label: "empty".to_string(),
+            scopes: vec![],
+            permission: TokenPermission::ReadOnly,
+        };
+
+        // 1. Scoped ReadOnly guest `predict_links` succeeds with zero cross-scope leaks.
+        let pred_res = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({
+                "action": "predict_links",
+                "target": "AcmeGateway",
+                "min_score": 0.05,
+                "top_k": 10
+            }),
+            &guest_ro,
+        );
+        let pred_sc = &pred_res["structuredContent"];
+        assert_eq!(pred_sc["action"], json!("predict_links"));
+        assert_eq!(pred_sc["scopes"], json!(["work"]));
+        assert_eq!(pred_sc["persisted"], json!(false));
+        let predicted_links = pred_sc["predicted_links"]
+            .as_array()
+            .expect("predicted_links must be array");
+        for edge in predicted_links {
+            let nss = edge["namespaces"]
+                .as_array()
+                .expect("edge namespaces must be array");
+            assert!(
+                nss.iter().all(|ns| ns == &json!("work")),
+                "predicted link leaked out-of-scope namespace: {edge}"
+            );
+        }
+        let pred_text = pred_res["content"][0]["text"].as_str().unwrap_or("");
+        assert!(
+            !pred_text.contains("WeekendGarden")
+                && !pred_text.contains("ThaiBasil")
+                && !pred_text.contains("BalconyPlanter"),
+            "predict_links output leaked personal namespace content"
+        );
+
+        // 2. Scoped ReadOnly guest `supernodes` succeeds with zero cross-scope leaks.
+        let sn_res = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "supernodes" }),
+            &guest_ro,
+        );
+        let sn_sc = &sn_res["structuredContent"];
+        assert_eq!(sn_sc["action"], json!("supernodes"));
+        assert_eq!(sn_sc["scopes"], json!(["work"]));
+        assert_eq!(sn_sc["persisted"], json!(false));
+        let supernodes = sn_sc["supernodes"]
+            .as_array()
+            .expect("supernodes must be array");
+        assert_eq!(
+            sn_sc["supernode_count"].as_u64(),
+            Some(supernodes.len() as u64)
+        );
+        for sn in supernodes {
+            assert_eq!(
+                sn["namespace"],
+                json!("work"),
+                "supernode leaked out-of-scope namespace: {sn}"
+            );
+        }
+        let sn_text = sn_res["content"][0]["text"].as_str().unwrap_or("");
+        assert!(
+            !sn_text.contains("WeekendGarden")
+                && !sn_text.contains("ThaiBasil")
+                && !sn_text.contains("BalconyPlanter"),
+            "supernodes output leaked personal namespace content"
+        );
+
+        // 3. Out-of-scope explicit namespace & empty-scope guest fail closed for both actions.
+        for action in ["predict_links", "supernodes"] {
+            let oos_err = call_scoped_err(
+                &paths,
+                "panyaforge_hippo_graph",
+                json!({ "action": action, "namespace": "personal" }),
+                &guest_ro,
+            );
+            assert!(
+                oos_err.contains("forbidden"),
+                "out-of-scope {action} must fail closed: {oos_err}"
+            );
+
+            let empty_err = call_scoped_err(
+                &paths,
+                "panyaforge_hippo_graph",
+                json!({ "action": action }),
+                &empty_guest,
+            );
+            assert!(
+                empty_err.contains("forbidden"),
+                "empty-scope {action} must fail closed: {empty_err}"
+            );
+        }
+
+        // 4. Strict zero disk writes for ReadOnly guest.
         assert!(!crate::graphrag::hippo::hippo_dual_graph_path(&paths).exists());
         assert!(!crate::graphrag::graph::graph_file_path(&paths).exists());
     }

@@ -176,6 +176,7 @@ const READ_ONLY_POST_PATHS: &[&str] = &[
     "/api/graph/explain-why",
     "/api/graph/hippo/query",
     "/api/graph/hippo/conductance",
+    "/api/graph/hippo/predict-links",
     "/api/code/impact/blast-radius",
     "/api/code/impact/hotspots",
     "/api/code/impact/recommend-tests",
@@ -521,6 +522,8 @@ async fn capabilities_handler() -> Json<serde_json::Value> {
             "hippo_dual_graph": true,
             "hippo_typed_conductance": true,
             "hippo_pattern_separation": true,
+            "hippo_pattern_completion": true,
+            "hippo_multiresolution_supernodes": true,
         },
     }))
 }
@@ -908,6 +911,11 @@ mod tests {
         assert_eq!(body["governance"]["hippo_dual_graph"], true);
         assert_eq!(body["governance"]["hippo_typed_conductance"], true);
         assert_eq!(body["governance"]["hippo_pattern_separation"], true);
+        assert_eq!(body["governance"]["hippo_pattern_completion"], true);
+        assert_eq!(
+            body["governance"]["hippo_multiresolution_supernodes"],
+            true
+        );
 
         server.abort();
     }
@@ -935,6 +943,8 @@ mod tests {
             .route("/api/graph/explain-why", post(echo_auth_handler))
             .route("/api/graph/hippo/query", post(echo_auth_handler))
             .route("/api/graph/hippo/conductance", post(echo_auth_handler))
+            .route("/api/graph/hippo/predict-links", post(echo_auth_handler))
+            .route("/api/graph/hippo/supernodes", get(echo_auth_handler))
             .route("/api/code/impact/blast-radius", post(echo_auth_handler))
             .route("/api/code/impact/hotspots", post(echo_auth_handler))
             .route("/api/code/impact/recommend-tests", post(echo_auth_handler))
@@ -1135,6 +1145,7 @@ mod tests {
             "/api/graph/explain-why",
             "/api/graph/hippo/query",
             "/api/graph/hippo/conductance",
+            "/api/graph/hippo/predict-links",
             "/api/code/impact/blast-radius",
         ] {
             let resp = client
@@ -1149,6 +1160,19 @@ mod tests {
                 "read-only guest must be allowed on {ro_post_path}"
             );
         }
+
+        // ReadOnly guest is allowed on GET /api/graph/hippo/supernodes
+        let resp = client
+            .get(format!("{base}/api/graph/hippo/supernodes"))
+            .header("Authorization", ro_auth.as_str())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            reqwest::StatusCode::OK,
+            "read-only guest must be allowed on GET /api/graph/hippo/supernodes"
+        );
 
         // ReadOnly guest is blocked on mutating write endpoints like /api/brain/remember
         let resp = client
@@ -2336,8 +2360,10 @@ mod tests {
             (Method::GET, "/api/hf/catalog"),
             (Method::GET, "/api/hf/embeddings-catalog"),
             (Method::GET, "/api/graph/hippo/stats"),
+            (Method::GET, "/api/graph/hippo/supernodes"),
             (Method::POST, "/api/graph/hippo/query"),
             (Method::POST, "/api/graph/hippo/conductance"),
+            (Method::POST, "/api/graph/hippo/predict-links"),
             (Method::POST, "/api/code/impact/blast-radius"),
             (Method::POST, "/api/code/impact/hotspots"),
             (Method::POST, "/api/code/impact/recommend-tests"),

@@ -3983,3 +3983,106 @@ fn e2e_cli_phase41_42_hippo_build_and_query() {
         "graph hippo-query --mode v2 --json expected mode == 'hippo_v2_faithful': {v2_json}"
     );
 }
+
+#[test]
+fn e2e_cli_phase44_predict_links_and_conductance_time_travel() {
+    let dir = tempdir().expect("create tempdir");
+    let store = dir.path().join("store");
+    let notes_dir = dir.path().join("notes");
+    fs::create_dir_all(&notes_dir).expect("create notes dir");
+
+    // 1. Ingest 2 structurally linked notes sharing TokenBucket and RedisCluster,
+    //    without mentioning EdgeGateway and QuotaEnforcer in the same note.
+    fs::write(
+        notes_dir.join("edge_gateway.md"),
+        "# EdgeGateway Rate Limiting\n\n\
+         EdgeGateway uses TokenBucket.\n\
+         EdgeGateway uses RedisCluster.\n\
+         EdgeGateway depends on TokenBucket.\n\
+         EdgeGateway depends on RedisCluster.\n\
+         EdgeGateway decided to use RedisCluster because distributed counters prevent split-brain throttling.\n",
+    )
+    .expect("write edge_gateway.md");
+
+    fs::write(
+        notes_dir.join("quota_enforcer.md"),
+        "# QuotaEnforcer Rate Limiting\n\n\
+         QuotaEnforcer uses TokenBucket.\n\
+         QuotaEnforcer uses RedisCluster.\n\
+         QuotaEnforcer depends on TokenBucket.\n\
+         QuotaEnforcer depends on RedisCluster.\n\
+         QuotaEnforcer decided to use TokenBucket because shared burst buckets stabilize traffic spikes.\n",
+    )
+    .expect("write quota_enforcer.md");
+
+    let notes_dir_str = notes_dir.to_string_lossy().into_owned();
+    let ingest_out = run_ok(
+        &store,
+        &["brain", "ingest", "--path", &notes_dir_str, "--json"],
+    );
+    let ingest_json: Value = serde_json::from_str(&stdout_str(&ingest_out))
+        .expect("brain ingest --path --json must be valid JSON");
+    assert!(
+        ingest_json["ingest"]["documents_total"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 2,
+        "brain ingest --json expected >= 2 ingested notes: {ingest_json}"
+    );
+
+    // 2. Run conductance-enabled hippo-query and verify causal intent + non-empty hits.
+    let conductance_out = run_ok(
+        &store,
+        &[
+            "graph",
+            "hippo-query",
+            "Why does EdgeGateway use RedisCluster?",
+            "--conductance",
+            "--json",
+        ],
+    );
+    let conductance_json: Value = serde_json::from_str(&stdout_str(&conductance_out))
+        .expect("graph hippo-query --conductance --json must be valid JSON");
+    assert_eq!(
+        conductance_json["detected_intent"].as_str(),
+        Some("causal"),
+        "graph hippo-query --conductance --json expected detected_intent == 'causal': {conductance_json}"
+    );
+    let conductance_hits = conductance_json["response"]["hits"]
+        .as_array()
+        .expect("graph hippo-query --conductance --json missing 'response.hits' array");
+    assert!(
+        !conductance_hits.is_empty(),
+        "graph hippo-query --conductance --json expected non-empty response.hits: {conductance_json}"
+    );
+
+    // 3. Run CA3 latent link prediction for EdgeGateway and verify latent link involving quotaenforcer.
+    let predict_out = run_ok(
+        &store,
+        &[
+            "graph",
+            "predict-links",
+            "--target",
+            "EdgeGateway",
+            "--json",
+        ],
+    );
+    let predict_json: Value = serde_json::from_str(&stdout_str(&predict_out))
+        .expect("graph predict-links --target EdgeGateway --json must be valid JSON");
+    let predicted_links = predict_json["predicted_links"]
+        .as_array()
+        .expect("graph predict-links --json missing 'predicted_links' array");
+    let has_quota_enforcer = predicted_links.iter().any(|link| {
+        ["phrase_a", "surface_a", "phrase_b", "surface_b"]
+            .iter()
+            .any(|field| {
+                link.get(*field)
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.to_ascii_lowercase().contains("quotaenforcer"))
+            })
+    });
+    assert!(
+        has_quota_enforcer,
+        "graph predict-links --target EdgeGateway --json expected latent prediction involving 'quotaenforcer': {predict_json}"
+    );
+}

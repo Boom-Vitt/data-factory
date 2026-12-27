@@ -941,6 +941,24 @@ pub enum GraphCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Predict unwritten latent associations via CA3 Hippocampal Pattern Completion (Adamic-Adar + RA)
+    PredictLinks {
+        /// Optional target phrase/entity to focus link prediction around
+        #[arg(long)]
+        target: Option<String>,
+        /// Maximum predicted latent links to return
+        #[arg(long, default_value_t = 15)]
+        top_k: usize,
+        /// Optional namespace filter
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Minimum normalized prediction score [0.05..=0.99]
+        #[arg(long)]
+        min_score: Option<f64>,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -4153,6 +4171,62 @@ pub fn run_graph_command(paths: &StorePaths, cmd: GraphCommand) -> Result<()> {
                 resp.passage_seed_count,
             );
             print_hippo_query_body(&resp);
+            Ok(())
+        }
+        GraphCommand::PredictLinks {
+            target,
+            top_k,
+            namespace,
+            min_score,
+            json,
+        } => {
+            let req = crate::graphrag::hippo::LinkPredictionQueryRequest {
+                target: target
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty()),
+                namespace: namespace
+                    .map(|ns| ns.trim().to_string())
+                    .filter(|ns| !ns.is_empty()),
+                top_k,
+                min_score,
+            };
+            let resp = crate::graphrag::hippo::predict_links_scoped(paths, &req, None)?;
+            if json {
+                return print_json(&resp);
+            }
+            let target_label = resp.target.as_deref().unwrap_or("global");
+            println!(
+                "CA3 Pattern Completion [target={target_label}] in {} ms (evaluated={} candidates, supernodes={})",
+                resp.elapsed_ms, resp.total_candidates_evaluated, resp.supernode_count
+            );
+            if resp.predicted_links.is_empty() {
+                println!("No latent links predicted.");
+            } else {
+                println!("Predicted latent bridges ({}):", resp.predicted_links.len());
+                println!(
+                    "  {:<3} {:<40} {:>6}  {:<18} Shared Witnesses",
+                    "#", "Latent Bridge", "Score", "Reason"
+                );
+                for (idx, edge) in resp.predicted_links.iter().enumerate() {
+                    let pair = format!("{} <~> {}", edge.surface_a, edge.surface_b);
+                    let witnesses = if edge.shared_witnesses.is_empty() {
+                        "-".to_string()
+                    } else {
+                        edge.shared_witnesses.join(", ")
+                    };
+                    println!(
+                        "  {:<3} {:<40} {:>6.3}  {:<18} {}",
+                        idx + 1,
+                        pair,
+                        edge.score,
+                        edge.reason,
+                        witnesses
+                    );
+                }
+            }
+            if !resp.trace_en.trim().is_empty() {
+                println!("Trace: {}", resp.trace_en);
+            }
             Ok(())
         }
     }

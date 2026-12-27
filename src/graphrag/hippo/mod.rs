@@ -6,10 +6,13 @@
 
 pub mod adjacency;
 pub mod builder;
+pub mod completion;
+pub mod completion_types;
 pub mod conductance;
 pub mod conductance_types;
 pub mod explain;
 pub mod intent;
+pub mod multires;
 pub mod passage_nodes;
 pub mod passage_seeder;
 pub mod patch;
@@ -21,6 +24,7 @@ pub mod query;
 pub mod query_types;
 pub mod recognition;
 pub mod scoping;
+pub mod supernodes;
 pub mod synonymy;
 pub mod temporal_filter;
 pub mod triple_scorer;
@@ -29,10 +33,16 @@ pub mod types;
 
 pub use adjacency::{build_hippo_adjacency, degree_of, directed_edge_count};
 pub use builder::{build_hippo_dual_graph, compute_dual_graph_stats};
+pub use completion::{predict_latent_bridges, predict_links_for_phrase, predict_links_scoped};
+pub use completion_types::*;
 pub use conductance::{query_hippo_conductance_scoped, query_hippo_with_conductance};
 pub use conductance_types::*;
-pub use explain::{format_conductance_trace, format_hippo_trace};
+pub use explain::{format_conductance_trace, format_hippo_trace, format_multiresolution_trace};
 pub use intent::classify_hippo_query_intent;
+pub use multires::{
+    attach_multiresolution_overlay, query_hippo_multiresolution,
+    query_hippo_multiresolution_scoped,
+};
 pub use passage_nodes::passage_node_id;
 pub use passage_seeder::score_passages_for_query;
 pub use patch::patch_hippo_dual_graph_for_docs;
@@ -46,7 +56,8 @@ pub use ppr::{run_dual_seeded_ppr, run_dual_seeded_ppr_with_edge_weight};
 pub use query::{query_hippo_dual_graph, query_hippo_scoped};
 pub use query_types::*;
 pub use recognition::filter_recognition_memory;
-pub use scoping::filter_hippo_dual_graph_by_scopes;
+pub use scoping::{filter_hippo_dual_graph_by_scopes, verify_overlay_scope_isolation};
+pub use supernodes::build_community_supernodes;
 pub use synonymy::build_synonymy_edges;
 pub use temporal_filter::{filter_dual_graph_as_of, parse_as_of_timestamp};
 pub use triple_scorer::score_triples_for_query;

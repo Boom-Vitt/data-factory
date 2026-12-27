@@ -16,8 +16,9 @@ use crate::brain::types::{
 use crate::config::{atomic_write, truncate_chars, StorePaths};
 use crate::graphrag::extractor::extract_query_entities;
 use crate::graphrag::hippo::{
-    query_hippo_conductance_scoped, query_hippo_scoped, ConductanceQueryRequest,
-    HippoQueryRequest, HippoRetrievalHit, HippoRetrievalMode,
+    query_hippo_conductance_scoped, query_hippo_multiresolution_scoped, query_hippo_scoped,
+    ConductanceQueryRequest, HippoQueryRequest, HippoRetrievalHit, HippoRetrievalMode,
+    PatternCompletionConfig, SupernodeConfig,
 };
 use crate::graphrag::search::query_graph_scoped;
 use crate::graphrag::{load_or_build_graph_read_only, query_graphrag};
@@ -605,12 +606,43 @@ pub fn evaluate_hippo_conductance_mode_scoped(
     })
 }
 
+/// Evaluates `cases` using Phase 44 Multi-Resolution Community Supernodes +
+/// CA3 Pattern Completion retrieval under strict fail-closed scope narrowing
+/// without writing graph or evaluation artifacts to disk.
+pub fn evaluate_hippo_multires_mode_scoped(
+    paths: &StorePaths,
+    cases: &[RagEvalCase],
+    top_k: usize,
+    allowed_scopes: Option<&[String]>,
+) -> Result<RagEvalReport> {
+    evaluate_hippo_cases_with(paths, cases, top_k, allowed_scopes, |query, effective_k| {
+        let creq = ConductanceQueryRequest {
+            base: HippoQueryRequest {
+                query: query.to_string(),
+                top_k: effective_k,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (cresp, _overlay) = query_hippo_multiresolution_scoped(
+            paths,
+            &creq,
+            &SupernodeConfig::default(),
+            &PatternCompletionConfig::default(),
+            allowed_scopes,
+        )
+        .context("Hippo multiresolution query failed")?;
+        Ok(cresp.response.hits)
+    })
+}
+
 /// Dispatches single-mode scoped RAG evaluation by mode name string,
 /// supporting the 6 standard [`RetrievalMode`] variants (`bm25`, `vector`,
 /// `hybrid`, `graph_local`, `graph_global`, `graph_hybrid`),
 /// `agentic_maxsim`, Phase 42 Neuro-Hippocampal dual-graph modes
-/// (`hippo_v2`, `hippo_enhanced`), and Phase 43 relation-typed conductance
-/// (`hippo_conductance`).
+/// (`hippo_v2`, `hippo_enhanced`), Phase 43 relation-typed conductance
+/// (`hippo_conductance`), and Phase 44 multi-resolution community supernodes
+/// + CA3 pattern completion (`hippo_multires`).
 pub fn evaluate_mode_by_name_scoped(
     paths: &StorePaths,
     cases: &[RagEvalCase],
@@ -673,6 +705,9 @@ pub fn evaluate_mode_by_name_scoped(
         ),
         "hippo_conductance" | "conductance" => {
             evaluate_hippo_conductance_mode_scoped(paths, cases, top_k, allowed_scopes)
+        }
+        "hippo_multires" | "multires" => {
+            evaluate_hippo_multires_mode_scoped(paths, cases, top_k, allowed_scopes)
         }
         other => anyhow::bail!("unsupported evaluation retrieval mode: {other}"),
     }
@@ -4738,7 +4773,12 @@ mod tests {
         let hippo_graph_path = crate::graphrag::hippo::hippo_dual_graph_path(&paths);
         assert!(!hippo_graph_path.exists());
 
-        for mode_name in ["hippo_v2", "hippo_enhanced", "hippo_conductance"] {
+        for mode_name in [
+            "hippo_v2",
+            "hippo_enhanced",
+            "hippo_conductance",
+            "hippo_multires",
+        ] {
             let scoped = evaluate_mode_by_name_scoped(
                 &paths,
                 &cases,
