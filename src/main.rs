@@ -1858,6 +1858,19 @@ fn doctor_beyond_paper_json(paths: &StorePaths) -> serde_json::Value {
     let (total_gaps, high_sev) =
         panyaforge::brain::workflows::detect_knowledge_gaps_scoped(paths, None, 100, None)
             .map_or((0, 0), |r| (r.total_gaps, r.high_severity_count));
+    let hippo_graph = panyaforge::graphrag::load_hippo_dual_graph(paths)
+        .ok()
+        .flatten();
+    let hippo_dual_graph_built = hippo_graph.is_some();
+    let (hippo_phrases, hippo_passages, hippo_triples, hippo_synonym_edges) =
+        hippo_graph.as_ref().map_or((0, 0, 0, 0), |g| {
+            (
+                g.phrases.len(),
+                g.passages.len(),
+                g.triples.len(),
+                g.synonym_edges.len(),
+            )
+        });
 
     json!({
         "edition": brand::BEYOND_PAPER_EDITION,
@@ -1871,6 +1884,11 @@ fn doctor_beyond_paper_json(paths: &StorePaths) -> serde_json::Value {
         "workflows_mined": workflows_mined,
         "knowledge_gaps": total_gaps,
         "high_severity_gaps": high_sev,
+        "hippo_dual_graph_built": hippo_dual_graph_built,
+        "hippo_phrases": hippo_phrases,
+        "hippo_passages": hippo_passages,
+        "hippo_triples": hippo_triples,
+        "hippo_synonym_edges": hippo_synonym_edges,
     })
 }
 
@@ -2565,5 +2583,33 @@ mod tests {
         assert_eq!(bp["workflows_mined"], json!(0));
         assert_eq!(bp["knowledge_gaps"], json!(0));
         assert_eq!(bp["high_severity_gaps"], json!(0));
+    }
+
+    #[test]
+    fn doctor_beyond_paper_json_reports_hippo_dual_graph_telemetry_read_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        let bp_empty = doctor_beyond_paper_json(&paths);
+        assert_eq!(bp_empty["hippo_dual_graph_built"], json!(false));
+        assert_eq!(bp_empty["hippo_phrases"], json!(0));
+        assert_eq!(bp_empty["hippo_passages"], json!(0));
+        assert_eq!(bp_empty["hippo_triples"], json!(0));
+        assert_eq!(bp_empty["hippo_synonym_edges"], json!(0));
+        assert!(
+            !panyaforge::graphrag::hippo_dual_graph_path(&paths).exists(),
+            "doctor_beyond_paper_json must remain read-only and not persist hippo_dual_graph.json"
+        );
+
+        let graph = panyaforge::graphrag::HippoDualGraph::default();
+        panyaforge::graphrag::save_hippo_dual_graph(&paths, &graph)
+            .expect("save_hippo_dual_graph should succeed");
+
+        let bp_built = doctor_beyond_paper_json(&paths);
+        assert_eq!(bp_built["hippo_dual_graph_built"], json!(true));
+        assert_eq!(bp_built["hippo_phrases"], json!(0));
+        assert_eq!(bp_built["hippo_passages"], json!(0));
+        assert_eq!(bp_built["hippo_triples"], json!(0));
+        assert_eq!(bp_built["hippo_synonym_edges"], json!(0));
     }
 }

@@ -3864,3 +3864,122 @@ fn e2e_cli_phase35_brain_workflows_and_gaps() {
         "brain gaps --json expected non-empty 'gaps' array: {gaps_json}"
     );
 }
+
+#[test]
+fn e2e_cli_phase41_42_hippo_build_and_query() {
+    let dir = tempdir().expect("create tempdir");
+    let store = dir.path().join("store");
+    let notes_dir = dir.path().join("notes");
+    fs::create_dir_all(&notes_dir).expect("create notes dir");
+
+    // 1. Ingest a small bilingual EN+TH note into the isolated store via CLI.
+    fs::write(
+        notes_dir.join("postgres_architecture.md"),
+        "# PostgreSQL Database Architecture (สถาปัตยกรรมฐานข้อมูล PostgreSQL)\n\n\
+         PostgreSQL is the primary relational database used by PanyaForge analytics.\n\
+         PostgreSQL uses pgvector and HNSW indexes for fast vector search.\n\
+         ระบบฐานข้อมูล PostgreSQL รองรับการจัดเก็บข้อมูลความรู้และดัชนีเวกเตอร์สำหรับทีมวิศวกรรม\n\
+         ฐานข้อมูลหลักใช้ PostgreSQL ร่วมกับ WAL replication เพื่อความเสถียรของระบบ\n",
+    )
+    .expect("write postgres_architecture.md");
+
+    let notes_dir_str = notes_dir.to_string_lossy().into_owned();
+    let ingest_out = run_ok(
+        &store,
+        &["brain", "ingest", "--path", &notes_dir_str, "--json"],
+    );
+    let ingest_json: Value = serde_json::from_str(&stdout_str(&ingest_out))
+        .expect("brain ingest --path --json must be valid JSON");
+    assert!(
+        ingest_json["ingest"]["documents_total"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 1,
+        "brain ingest --json expected >= 1 ingested note: {ingest_json}"
+    );
+
+    let hippo_graph_path = store.join("graph").join("hippo_dual_graph.json");
+
+    // 2. Dry-run Hippo dual-graph build: succeeds with passage_count >= 1 and ZERO disk write.
+    let dry_out = run_ok(&store, &["graph", "hippo-build", "--dry-run", "--json"]);
+    let dry_json: Value = serde_json::from_str(&stdout_str(&dry_out))
+        .expect("graph hippo-build --dry-run --json must be valid JSON");
+    let dry_passages = dry_json["passage_count"]
+        .as_u64()
+        .expect("graph hippo-build --dry-run --json missing numeric 'passage_count'");
+    assert!(
+        dry_passages >= 1,
+        "graph hippo-build --dry-run --json expected passage_count >= 1, got {dry_passages}: {dry_json}"
+    );
+    assert!(
+        !hippo_graph_path.exists(),
+        "graph hippo-build --dry-run must NOT create {} on disk",
+        hippo_graph_path.display()
+    );
+
+    // 3. Full Hippo dual-graph build: persists hippo_dual_graph.json with phrase_count >= 1.
+    let build_out = run_ok(&store, &["graph", "hippo-build", "--json"]);
+    let build_json: Value = serde_json::from_str(&stdout_str(&build_out))
+        .expect("graph hippo-build --json must be valid JSON");
+    assert!(
+        hippo_graph_path.is_file(),
+        "graph hippo-build must create {} on disk",
+        hippo_graph_path.display()
+    );
+    let phrase_count = build_json["phrase_count"]
+        .as_u64()
+        .expect("graph hippo-build --json missing numeric 'phrase_count'");
+    assert!(
+        phrase_count >= 1,
+        "graph hippo-build --json expected phrase_count >= 1, got {phrase_count}: {build_json}"
+    );
+
+    // 4. Query dual-graph in enhanced mode with bilingual EN+TH query.
+    let enhanced_out = run_ok(
+        &store,
+        &[
+            "graph",
+            "hippo-query",
+            "PostgreSQL ฐานข้อมูล",
+            "--mode",
+            "enhanced",
+            "--json",
+        ],
+    );
+    let enhanced_json: Value = serde_json::from_str(&stdout_str(&enhanced_out))
+        .expect("graph hippo-query --mode enhanced --json must be valid JSON");
+    let hits = enhanced_json["hits"]
+        .as_array()
+        .expect("graph hippo-query --mode enhanced --json missing 'hits' array");
+    assert!(
+        !hits.is_empty(),
+        "graph hippo-query --mode enhanced --json expected non-empty hits: {enhanced_json}"
+    );
+    let ppr_iterations = enhanced_json["ppr_iterations"]
+        .as_u64()
+        .expect("graph hippo-query --mode enhanced --json missing numeric 'ppr_iterations'");
+    assert!(
+        ppr_iterations >= 1,
+        "graph hippo-query --mode enhanced --json expected ppr_iterations >= 1, got {ppr_iterations}: {enhanced_json}"
+    );
+
+    // 5. Query dual-graph in faithful HippoRAG v2 mode.
+    let v2_out = run_ok(
+        &store,
+        &[
+            "graph",
+            "hippo-query",
+            "PostgreSQL",
+            "--mode",
+            "v2",
+            "--json",
+        ],
+    );
+    let v2_json: Value = serde_json::from_str(&stdout_str(&v2_out))
+        .expect("graph hippo-query --mode v2 --json must be valid JSON");
+    assert_eq!(
+        v2_json["mode"].as_str(),
+        Some("hippo_v2_faithful"),
+        "graph hippo-query --mode v2 --json expected mode == 'hippo_v2_faithful': {v2_json}"
+    );
+}

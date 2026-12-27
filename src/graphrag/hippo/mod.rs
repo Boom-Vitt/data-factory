@@ -6,26 +6,40 @@
 
 pub mod adjacency;
 pub mod builder;
+pub mod explain;
 pub mod passage_nodes;
+pub mod passage_seeder;
 pub mod patch;
 pub mod persistence;
 pub mod phrase_index;
+pub mod ppr;
+pub mod query;
+pub mod query_types;
+pub mod recognition;
 pub mod scoping;
 pub mod synonymy;
+pub mod triple_scorer;
 pub mod triples;
 pub mod types;
 
 pub use adjacency::{build_hippo_adjacency, degree_of, directed_edge_count};
 pub use builder::{build_hippo_dual_graph, compute_dual_graph_stats};
+pub use explain::format_hippo_trace;
 pub use passage_nodes::passage_node_id;
+pub use passage_seeder::score_passages_for_query;
 pub use patch::patch_hippo_dual_graph_for_docs;
 pub use persistence::{
     hippo_dual_graph_path, load_hippo_dual_graph, load_or_build_hippo_dual_graph_with_persist,
     save_hippo_dual_graph,
 };
 pub use phrase_index::{canonicalize_phrase, compute_idf, phrase_node_id};
+pub use ppr::{run_dual_seeded_ppr, run_dual_seeded_ppr_with_edge_weight};
+pub use query::{query_hippo_dual_graph, query_hippo_scoped};
+pub use query_types::*;
+pub use recognition::filter_recognition_memory;
 pub use scoping::filter_hippo_dual_graph_by_scopes;
 pub use synonymy::build_synonymy_edges;
+pub use triple_scorer::score_triples_for_query;
 pub use types::*;
 
 use crate::brain::ingest::{load_chunks, load_documents};

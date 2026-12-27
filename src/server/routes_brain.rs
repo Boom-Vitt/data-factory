@@ -227,6 +227,7 @@ where
         .route("/api/graph/patch", post(post_graph_patch))
         .route("/api/graph/hippo/build", post(post_graph_hippo_build))
         .route("/api/graph/hippo/stats", get(get_graph_hippo_stats))
+        .route("/api/graph/hippo/query", post(post_graph_hippo_query))
         .route("/api/graph/snapshot", get(get_graph_snapshot))
         .route("/api/graph/query", post(post_graph_query))
         .route("/api/graph/search", get(get_graph_search))
@@ -617,6 +618,23 @@ struct GraphPatchRequest {
     changed_doc_ids: Vec<String>,
     #[serde(default)]
     removed_doc_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct HippoQueryApiRequest {
+    query: String,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    top_k: Option<usize>,
+    #[serde(default)]
+    namespace: Option<String>,
+    #[serde(default)]
+    passage_node_weight: Option<f64>,
+    #[serde(default)]
+    damping_alpha: Option<f64>,
+    #[serde(default)]
+    ppr_iterations: Option<usize>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2486,6 +2504,46 @@ async fn get_graph_hippo_stats(
     Ok(Json(json!({
         "ok": true,
         "stats": stats,
+    })))
+}
+
+async fn post_graph_hippo_query(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(payload): Json<HippoQueryApiRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let defaults = crate::graphrag::hippo::HippoQueryRequest::default();
+    let raw_req = crate::graphrag::hippo::HippoQueryRequest {
+        query: payload.query,
+        mode: payload
+            .mode
+            .as_deref()
+            .map(crate::graphrag::hippo::HippoRetrievalMode::parse_mode)
+            .unwrap_or(defaults.mode),
+        top_k: payload.top_k.unwrap_or(defaults.top_k),
+        namespace: payload.namespace,
+        passage_node_weight: payload
+            .passage_node_weight
+            .unwrap_or(defaults.passage_node_weight),
+        damping_alpha: payload.damping_alpha.unwrap_or(defaults.damping_alpha),
+        ppr_iterations: payload.ppr_iterations.unwrap_or(defaults.ppr_iterations),
+        ..defaults
+    };
+    let req = raw_req
+        .sanitized()
+        .map_err(|err| ApiError::bad_request(sanitize_error_message(&format!("{err:#}"))))?;
+    require_guest_scope_access(auth.as_ref(), req.namespace.as_deref())?;
+
+    let resp = run_blocking(move || {
+        crate::graphrag::hippo::query_hippo_scoped(&paths, &req, allowed_scopes.as_deref())
+            .map_err(classify_hippo_query_error)
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "response": resp,
     })))
 }
 
@@ -5078,6 +5136,25 @@ fn classify_scoped_error(err: anyhow::Error) -> ApiError {
     let lower = msg.to_ascii_lowercase();
     if is_forbidden_scope_error(&lower) {
         ApiError::forbidden(msg)
+    } else {
+        ApiError::internal(msg)
+    }
+}
+
+fn classify_hippo_query_error(err: anyhow::Error) -> ApiError {
+    let msg = sanitize_error_message(&format!("{err:#}"));
+    let lower = msg.to_ascii_lowercase();
+    if is_forbidden_scope_error(&lower) || lower.contains("forbidden") {
+        ApiError::forbidden(msg)
+    } else if lower.contains("must not")
+        || lower.contains("exceeds maximum")
+        || lower.contains("invalid")
+        || lower.contains("out of range")
+        || lower.contains("nul")
+        || lower.contains("empty")
+        || lower.contains("scope")
+    {
+        ApiError::bad_request(msg)
     } else {
         ApiError::internal(msg)
     }
@@ -12189,5 +12266,163 @@ mod tests {
         assert_eq!(guest_after_build["ok"], true);
         assert_eq!(guest_after_build["stats"]["passage_count"], 1);
         assert_eq!(guest_after_build["stats"]["namespaces"], json!(["alpha"]));
+    }
+
+    #[tokio::test]
+    async fn test_phase42_hippo_query_route_auth_scoping_validation_and_zero_disk_write() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths.clone());
+
+        let master = Some(Extension(AuthContext::Master));
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let empty_guest = guest_auth(&[], TokenPermission::ReadOnly);
+
+        let _ = post_remember(
+            State(state.clone()),
+            master.clone(),
+            Json(RememberRequest {
+                title: Some("Alpha Routing Plan".to_string()),
+                content: "AlphaRouter connects to PrimaryCache for local retrieval.".to_string(),
+                namespace: Some("alpha".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let _ = post_remember(
+            State(state.clone()),
+            master.clone(),
+            Json(RememberRequest {
+                title: Some("Beta Archive Plan".to_string()),
+                content: "BetaLedger tracks ArchivePipeline in isolated storage.".to_string(),
+                namespace: Some("beta".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+
+        let hippo_path = crate::graphrag::hippo::hippo_dual_graph_path(&paths);
+        let kg_path = crate::graphrag::graph::graph_file_path(&paths);
+        assert!(!hippo_path.exists());
+        assert!(!kg_path.exists());
+
+        // Empty and NUL queries return 400 Bad Request with zero disk writes.
+        for bad_query in ["", "   ", "AlphaRouter\0PrimaryCache"] {
+            let err = post_graph_hippo_query(
+                State(state.clone()),
+                master.clone(),
+                Json(HippoQueryApiRequest {
+                    query: bad_query.to_string(),
+                    ..HippoQueryApiRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        }
+
+        // Empty-scope guest and out-of-scope namespace return 403 Forbidden with zero disk writes.
+        assert_eq!(
+            post_graph_hippo_query(
+                State(state.clone()),
+                empty_guest,
+                Json(HippoQueryApiRequest {
+                    query: "AlphaRouter".to_string(),
+                    ..HippoQueryApiRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_graph_hippo_query(
+                State(state.clone()),
+                alpha_ro.clone(),
+                Json(HippoQueryApiRequest {
+                    query: "BetaLedger".to_string(),
+                    namespace: Some("beta".to_string()),
+                    ..HippoQueryApiRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert!(!hippo_path.exists());
+        assert!(!kg_path.exists());
+
+        // ReadOnly scoped guest gets 200 with zero cross-scope leakage and zero disk writes.
+        let Json(guest_resp) = post_graph_hippo_query(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(HippoQueryApiRequest {
+                query: "AlphaRouter PrimaryCache".to_string(),
+                top_k: Some(5),
+                ..HippoQueryApiRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(guest_resp["ok"], true);
+        let guest_hits = guest_resp["response"]["hits"].as_array().unwrap();
+        assert!(!guest_hits.is_empty());
+        assert!(guest_hits.iter().all(|h| h["namespace"] == "alpha"));
+        let guest_json = guest_resp.to_string();
+        assert!(!guest_json.contains("BetaLedger"));
+        assert!(!guest_json.contains("ArchivePipeline"));
+        assert!(!guest_json.contains("Beta Archive Plan"));
+        assert!(!hippo_path.exists());
+        assert!(!kg_path.exists());
+
+        let Json(foreign_probe) = post_graph_hippo_query(
+            State(state.clone()),
+            alpha_ro,
+            Json(HippoQueryApiRequest {
+                query: "BetaLedger ArchivePipeline".to_string(),
+                ..HippoQueryApiRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(foreign_probe["ok"], true);
+        let probe_hits = foreign_probe["response"]["hits"].as_array().unwrap();
+        assert!(probe_hits.iter().all(|h| h["namespace"] == "alpha"));
+        let probe_triples = foreign_probe["response"]["recognition"]["kept_triples"]
+            .as_array()
+            .unwrap();
+        assert!(probe_triples.iter().all(|t| t["namespace"] == "alpha"));
+        assert!(!foreign_probe["response"]["hits"]
+            .to_string()
+            .contains("isolated storage"));
+        assert!(!hippo_path.exists());
+        assert!(!kg_path.exists());
+
+        // Master query returns 200 across namespaces.
+        let Json(master_resp) = post_graph_hippo_query(
+            State(state),
+            master,
+            Json(HippoQueryApiRequest {
+                query: "BetaLedger ArchivePipeline".to_string(),
+                mode: Some("hippo_v2".to_string()),
+                top_k: Some(5),
+                passage_node_weight: Some(0.25),
+                damping_alpha: Some(0.5),
+                ppr_iterations: Some(20),
+                ..HippoQueryApiRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(master_resp["ok"], true);
+        assert_eq!(master_resp["response"]["mode"], "hippo_v2_faithful");
+        let master_hits = master_resp["response"]["hits"].as_array().unwrap();
+        assert!(!master_hits.is_empty());
+        assert!(master_hits.iter().any(|h| h["namespace"] == "beta"));
     }
 }

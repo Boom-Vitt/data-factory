@@ -1163,9 +1163,10 @@ mod tests {
         let edges = build_synonymy_edges(&phrases);
         let elapsed_ms = started.elapsed().as_millis();
 
+        let max_ms = if cfg!(debug_assertions) { 1_000 } else { 100 };
         assert!(
-            elapsed_ms < 100,
-            "500 phrases took {elapsed_ms}ms (expected < 100ms)"
+            elapsed_ms < max_ms,
+            "500 phrases took {elapsed_ms}ms (expected < {max_ms}ms)"
         );
         assert!(edges.len() <= MAX_HIPPO_SYNONYM_EDGES);
         assert!(!edges.is_empty());

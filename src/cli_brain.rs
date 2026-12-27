@@ -906,6 +906,26 @@ pub enum GraphCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Query PanyaForge's Neuro-Hippocampal Dual-Graph via Recognition Memory + Dual-Seeded PPR
+    HippoQuery {
+        /// Query text (English or Thai)
+        query: String,
+        /// Retrieval mode: 'enhanced' (default, bi-temporal) or 'v2' (faithful HippoRAG v2)
+        #[arg(long, default_value = "enhanced")]
+        mode: String,
+        /// Maximum passages to return
+        #[arg(long, default_value_t = 8)]
+        top_k: usize,
+        /// Optional namespace filter
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Passage reset seed weight relative to phrase seeds [0.0..=1.0]
+        #[arg(long, default_value_t = 0.22)]
+        passage_weight: f64,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -4002,6 +4022,89 @@ pub fn run_graph_command(paths: &StorePaths, cmd: GraphCommand) -> Result<()> {
                 stats.containment_edge_count,
                 stats.avg_node_degree,
             );
+            Ok(())
+        }
+        GraphCommand::HippoQuery {
+            query,
+            mode,
+            top_k,
+            namespace,
+            passage_weight,
+            json,
+        } => {
+            let req = crate::graphrag::hippo::HippoQueryRequest {
+                query,
+                mode: crate::graphrag::hippo::HippoRetrievalMode::parse_mode(&mode),
+                top_k,
+                namespace: namespace
+                    .map(|ns| ns.trim().to_string())
+                    .filter(|ns| !ns.is_empty()),
+                passage_node_weight: passage_weight,
+                ..Default::default()
+            };
+            let resp = crate::graphrag::hippo::query_hippo_scoped(paths, &req, None)?;
+            if json {
+                return print_json(&resp);
+            }
+            println!(
+                "HippoRAG Query [mode={}] in {} ms (ppr_iters={}, entropy={:.3}, seeds={} phrases / {} passages)",
+                resp.mode.as_str(),
+                resp.elapsed_ms,
+                resp.ppr_iterations,
+                resp.ppr_entropy,
+                resp.phrase_seed_count,
+                resp.passage_seed_count,
+            );
+            println!(
+                "Recognition Memory: kept={} / candidates={} (pruned={}, hub_pruned={})",
+                resp.recognition.kept_triples.len(),
+                resp.recognition.candidate_count,
+                resp.recognition.pruned_count,
+                resp.recognition.hub_pruned_count,
+            );
+            if !resp.recognition.synonym_bridges_used.is_empty() {
+                let bridges: Vec<String> = resp
+                    .recognition
+                    .synonym_bridges_used
+                    .iter()
+                    .map(|b| {
+                        format!("{} <-> {} ({:.2})", b.from_phrase, b.to_phrase, b.similarity)
+                    })
+                    .collect();
+                println!("Synonym bridges ({}): {}", bridges.len(), bridges.join(", "));
+            }
+            if resp.hits.is_empty() {
+                println!("No matching passages found.");
+            } else {
+                println!("Top {} passage(s):", resp.hits.len());
+                for hit in &resp.hits {
+                    let superseded_tag = if hit.is_superseded {
+                        " [superseded]"
+                    } else {
+                        ""
+                    };
+                    println!(
+                        "  #{}. {} [{}] score={:.4} (ppr={:.4}, direct={:.4}, bridge={:.4}){}",
+                        hit.rank,
+                        hit.doc_title,
+                        hit.namespace,
+                        hit.score,
+                        hit.ppr_score,
+                        hit.direct_passage_score,
+                        hit.phrase_bridge_score,
+                        superseded_tag,
+                    );
+                    if !hit.preview.trim().is_empty() {
+                        println!(
+                            "      {}",
+                            one_line_snippet(&hit.preview, SNIPPET_MAX_CHARS)
+                        );
+                    }
+                }
+            }
+            if !resp.trace_en.trim().is_empty() {
+                println!("Trace: {}", resp.trace_en);
+            }
             Ok(())
         }
     }

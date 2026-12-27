@@ -41,6 +41,7 @@ use crate::bridge::flywheel::{
 use crate::config::{truncate_chars, StorePaths};
 use crate::graphrag::code_impact::{compute_repo_hotspots, load_code_impact, RepoHotspotsReport};
 use crate::graphrag::graph::export_subgraph_mermaid;
+use crate::graphrag::hippo::{query_hippo_scoped, HippoQueryRequest, HippoQueryResponse};
 use crate::graphrag::{
     explain_decision_why_scoped, graph_bitemporal_report, load_graph_snapshot_scoped,
     query_code_blast_radius, query_graph_scoped_from_store, FactStatus,
@@ -92,6 +93,7 @@ const MAX_COMMUNITIES_BRIEFING: usize = 5;
 const MAX_ENTITIES_LIST: usize = 12;
 const MAX_EDGES_LIST: usize = 12;
 const MAX_CLAIMS_LIST: usize = 8;
+const MAX_HIPPO_RECOGNITION_TRIPLES: usize = 5;
 const MAX_HANDOFF_TIMELINE: usize = 12;
 const MAX_HANDOFF_MEMORIES: usize = 10;
 const MAX_DIGEST_PINNED: usize = 8;
@@ -1425,12 +1427,34 @@ fn build_graphrag_deep_dive(
         .ok()
         .flatten();
     let id_to_name = entity_name_lookup(snapshot.as_ref(), &resp.matched_entities);
+    let hippo = if query.trim().is_empty() {
+        None
+    } else {
+        query_hippo_scoped(
+            paths,
+            &HippoQueryRequest {
+                query: query.clone(),
+                top_k: 4,
+                namespace: namespace.clone(),
+                ..Default::default()
+            },
+            effective_scopes.as_deref(),
+        )
+        .ok()
+    };
 
     let display_ns = namespace
         .as_deref()
         .map(str::to_string)
         .or_else(|| effective_scopes.as_deref().map(|s| s.join(", ")));
-    let text = render_graphrag_deep_dive(&query, mode, display_ns.as_deref(), &resp, &id_to_name);
+    let text = render_graphrag_deep_dive(
+        &query,
+        mode,
+        display_ns.as_deref(),
+        &resp,
+        &id_to_name,
+        hippo.as_ref(),
+    );
     let description = format!("GraphRAG ({mode}) deep-dive prompt grounded in local entities, relationships, community reports, and citations");
 
     Ok(prompt_response(&description, text))
@@ -1442,6 +1466,7 @@ fn render_graphrag_deep_dive(
     namespace: Option<&str>,
     resp: &GraphQueryResponse,
     id_to_name: &HashMap<String, String>,
+    hippo: Option<&HippoQueryResponse>,
 ) -> String {
     let is_th = contains_thai(query);
     let mut out = String::with_capacity(3072);
@@ -1622,6 +1647,10 @@ fn render_graphrag_deep_dive(
         let _ = writeln!(out, "{synthesis_hint}");
     }
 
+    if let Some(hippo) = hippo {
+        append_hippo_associative_trace(&mut out, hippo, is_th);
+    }
+
     let _ = writeln!(out);
     let _ = writeln!(out, "## Analysis Instructions");
     let _ = writeln!(
@@ -1644,6 +1673,51 @@ fn render_graphrag_deep_dive(
     }
 
     out
+}
+
+fn append_hippo_associative_trace(out: &mut String, hippo: &HippoQueryResponse, is_th: bool) {
+    if hippo.hits.is_empty() {
+        return;
+    }
+
+    let trace = if is_th && !hippo.trace_th.trim().is_empty() {
+        hippo.trace_th.trim()
+    } else if !hippo.trace_en.trim().is_empty() {
+        hippo.trace_en.trim()
+    } else {
+        hippo.trace_th.trim()
+    };
+
+    let _ = writeln!(out);
+    let _ = writeln!(out, "### Neuro-Hippocampal Dual-Graph Associative Trace");
+    if !trace.is_empty() {
+        let _ = writeln!(out, "{trace}");
+    }
+    if !hippo.recognition.kept_triples.is_empty() {
+        let _ = writeln!(out);
+        let _ = writeln!(out, "**Top Recognition Triples:**");
+        for triple in hippo
+            .recognition
+            .kept_triples
+            .iter()
+            .take(MAX_HIPPO_RECOGNITION_TRIPLES)
+        {
+            let via = if triple.via_synonym {
+                " · via synonym"
+            } else {
+                ""
+            };
+            let _ = writeln!(
+                out,
+                "- **{}** --[`{}`]--> **{}** _(score: {:.2}, status: `{}`{via})_",
+                compact_snippet(&triple.subject, SHORT_SNIPPET_CHARS),
+                compact_snippet(&triple.predicate, 64),
+                compact_snippet(&triple.object, SHORT_SNIPPET_CHARS),
+                triple.score,
+                triple.temporal_status
+            );
+        }
+    }
 }
 
 // ============================================================================
@@ -12051,5 +12125,75 @@ mod tests {
             blast_text.contains("Scoped guest view"),
             "expected scoped guest notice in pre-edit-blast-radius:\n{blast_text}"
         );
+    }
+
+    #[test]
+    fn test_phase42_hippo_associative_trace_rendering() {
+        use crate::graphrag::hippo::{HippoRetrievalHit, RecognitionResult, ScoredHippoTriple};
+
+        let empty = HippoQueryResponse::default();
+        let mut empty_out = String::new();
+        append_hippo_associative_trace(&mut empty_out, &empty, false);
+        assert!(empty_out.is_empty());
+
+        let populated = HippoQueryResponse {
+            query: "PanyaForge GraphRAG".to_string(),
+            hits: vec![HippoRetrievalHit {
+                rank: 1,
+                passage_id: "passage:c1".to_string(),
+                chunk_id: "c1".to_string(),
+                doc_id: "d1".to_string(),
+                doc_title: "PanyaForge Architecture".to_string(),
+                namespace: "panyaforge".to_string(),
+                preview: "PanyaForge uses HippoRAG dual-graph PPR.".to_string(),
+                score: 0.91,
+                ppr_score: 0.72,
+                direct_passage_score: 0.65,
+                phrase_bridge_score: 0.55,
+                is_superseded: false,
+                matched_triples: vec!["t1".to_string()],
+                matched_phrases: vec!["panyaforge".to_string()],
+            }],
+            recognition: RecognitionResult {
+                kept_triples: vec![ScoredHippoTriple {
+                    triple_id: "t1".to_string(),
+                    subject_id: "phrase:panyaforge".to_string(),
+                    subject: "PanyaForge".to_string(),
+                    predicate: "uses".to_string(),
+                    object_id: "phrase:dual_graph_ppr".to_string(),
+                    object: "Dual-Graph PPR".to_string(),
+                    passage_id: "passage:c1".to_string(),
+                    namespace: "panyaforge".to_string(),
+                    temporal_status: "current".to_string(),
+                    relation_family: "dependency".to_string(),
+                    score: 0.88,
+                    matched_terms: vec!["panyaforge".to_string()],
+                    via_synonym: true,
+                    avg_endpoint_degree: 2.0,
+                }],
+                candidate_count: 3,
+                pruned_count: 2,
+                hub_pruned_count: 1,
+                ..Default::default()
+            },
+            trace_en: "Mode: PanyaForge Enhanced | PPR: 6 iters".to_string(),
+            trace_th: "โหมด: PanyaForge Enhanced | PPR: 6 รอบ".to_string(),
+            ..Default::default()
+        };
+
+        let mut en_out = String::new();
+        append_hippo_associative_trace(&mut en_out, &populated, false);
+        assert!(en_out.contains("### Neuro-Hippocampal Dual-Graph Associative Trace"));
+        assert!(en_out.contains("Mode: PanyaForge Enhanced"));
+        assert!(!en_out.contains("โหมด:"));
+        assert!(en_out.contains("**PanyaForge** --[`uses`]--> **Dual-Graph PPR**"));
+        assert!(en_out.contains("via synonym"));
+
+        let mut th_out = String::new();
+        append_hippo_associative_trace(&mut th_out, &populated, true);
+        assert!(th_out.contains("### Neuro-Hippocampal Dual-Graph Associative Trace"));
+        assert!(th_out.contains("โหมด: PanyaForge Enhanced"));
+        assert!(!th_out.contains("Mode: PanyaForge Enhanced"));
+        assert!(th_out.contains("**PanyaForge** --[`uses`]--> **Dual-Graph PPR**"));
     }
 }

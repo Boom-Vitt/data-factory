@@ -14,6 +14,9 @@ use crate::brain::types::{
 };
 use crate::config::StorePaths;
 use crate::graphrag::graph::{extract_khop_subgraph, resolve_entity_ids};
+use crate::graphrag::hippo::{
+    query_hippo_scoped, HippoQueryRequest, HippoRetrievalHit, HippoRetrievalMode,
+};
 use crate::graphrag::load_graph_snapshot_scoped;
 use crate::rag::packer::pack_agentic_context;
 use crate::rag::query_rag_scoped;
@@ -1509,6 +1512,33 @@ pub fn retrieve_agentic_multihop(
     })
 }
 
+/// Queries the Neuro-Hippocampal Dual-Graph engine in scope-isolated, read-only
+/// mode to collect associative bridge hits without writing to disk.
+///
+/// Returns an empty vector on blank queries or any underlying retrieval error.
+pub fn collect_hippo_dual_graph_bridge_hits(
+    paths: &StorePaths,
+    query: &str,
+    top_k: usize,
+    effective_scopes: Option<&[String]>,
+) -> Vec<HippoRetrievalHit> {
+    let trimmed = sanitize_query(query);
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+
+    let req = HippoQueryRequest {
+        query: trimmed,
+        mode: HippoRetrievalMode::PanyaForgeEnhanced,
+        top_k: top_k.clamp(1, 20),
+        ..Default::default()
+    };
+
+    query_hippo_scoped(paths, &req, effective_scopes)
+        .map(|resp| resp.hits)
+        .unwrap_or_default()
+}
+
 /// Inspects an [`AgenticRagResponse`] for retrieval misses or low top-hit confidence.
 ///
 /// Returns `Some("no_hits_found")` when `result.hits` is empty, or
@@ -2484,5 +2514,91 @@ mod tests {
         assert_eq!(pool.len(), MAX_MERGED_CANDIDATES);
         assert_eq!(added, MAX_MERGED_CANDIDATES);
         assert!(pool.contains_key("chk-pool-0"));
+    }
+
+    #[test]
+    fn test_collect_hippo_dual_graph_bridge_hits_respects_scopes_with_zero_disk_writes() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        let docs = vec![
+            make_doc(
+                "doc-work",
+                "WorkGateway Telemetry",
+                "work",
+                "WorkGateway uses AuditRelay for telemetry routing and emits public health metrics.",
+            ),
+            make_doc(
+                "doc-secret",
+                "SecretVault Classified",
+                "secret",
+                "SecretVault uses AuditRelay to protect classified_vault_secret_777 and override keys.",
+            ),
+        ];
+        let chunks = vec![
+            make_chunk(
+                "chk-work",
+                "doc-work",
+                "WorkGateway Telemetry",
+                "work",
+                &docs[0].content,
+                &["work"],
+            ),
+            make_chunk(
+                "chk-secret",
+                "doc-secret",
+                "SecretVault Classified",
+                "secret",
+                &docs[1].content,
+                &["secret"],
+            ),
+        ];
+        write_docs_and_chunks(&paths, &docs, &chunks);
+
+        let hippo_path = crate::graphrag::hippo::hippo_dual_graph_path(&paths);
+        assert!(!hippo_path.exists());
+        assert_eq!(std::fs::read_dir(&paths.graph).unwrap().count(), 0);
+
+        let work_scopes = vec!["work".to_string()];
+
+        // Blank query returns empty immediately without touching disk.
+        assert!(
+            collect_hippo_dual_graph_bridge_hits(&paths, "   ", 5, Some(&work_scopes)).is_empty()
+        );
+
+        // Scoped query returns only authorized namespace hits (no secret leakage via shared AuditRelay).
+        let hits = collect_hippo_dual_graph_bridge_hits(
+            &paths,
+            "WorkGateway AuditRelay telemetry",
+            5,
+            Some(&work_scopes),
+        );
+        assert!(
+            !hits.is_empty(),
+            "expected at least one in-scope Hippo dual-graph bridge hit"
+        );
+        assert!(hits.len() <= 5);
+        assert!(
+            hits.iter().all(|h| {
+                h.namespace.eq_ignore_ascii_case("work")
+                    && h.doc_id != "doc-secret"
+                    && !h.preview.contains("classified_vault_secret_777")
+            }),
+            "out-of-scope hit leaked into Hippo bridge hits: {hits:?}"
+        );
+
+        // Empty allowed scope fails closed to empty hits.
+        let empty_scopes: Vec<String> = Vec::new();
+        assert!(collect_hippo_dual_graph_bridge_hits(
+            &paths,
+            "WorkGateway AuditRelay telemetry",
+            5,
+            Some(&empty_scopes),
+        )
+        .is_empty());
+
+        // Strictly zero disk writes in paths.graph across all scoped read calls.
+        assert!(!hippo_path.exists());
+        assert_eq!(std::fs::read_dir(&paths.graph).unwrap().count(), 0);
     }
 }

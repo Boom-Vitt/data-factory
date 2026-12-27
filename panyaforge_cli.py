@@ -8,7 +8,7 @@ and stdio MCP configs) with zero overhead and zero stdout pollution, while
 Round 3 + Round 4 Beyond-Paper Rust commands (forwarded directly to `panyaforge`):
   brain:  workflows, gaps, sync-bundle, watch, blackboard, consolidate, skills
   rag:    agentic, rerank, raptor, budget-pack, verify
-  graph:  code-impact, why, decisions, time-travel, contradictions
+  graph:  code-impact, why, decisions, time-travel, contradictions, hippo-build, hippo-query
   bridge: feedback, flywheel, benchmark
 
 Environment variables preserved automatically:
@@ -68,6 +68,8 @@ BEYOND_PAPER_COMMANDS: dict[tuple[str, str], str] = {
     ("graph", "decisions"): "List chronological architectural decision records (ADR timeline)",
     ("graph", "time-travel"): "Query bi-temporal Knowledge Graph beliefs as of a historical timestamp",
     ("graph", "contradictions"): "Audit bi-temporal Knowledge Graph supersessions and disputed beliefs",
+    ("graph", "hippo-build"): "Build HippoRAG Personalized PageRank associative memory index over the Knowledge Graph",
+    ("graph", "hippo-query"): "Query multi-hop associative memory via HippoRAG Personalized PageRank over the Knowledge Graph",
     ("bridge", "feedback"): "Log or list Second Brain retrieval feedback events for closed-loop learning",
     ("bridge", "flywheel"): "Run the closed-loop self-improving fine-tune flywheel (hard negatives, A/B eval)",
     ("bridge", "benchmark"): "Run or inspect the reproducible 6-architecture Beyond-Paper RAG benchmark suite",
