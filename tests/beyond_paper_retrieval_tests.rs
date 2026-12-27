@@ -2,7 +2,8 @@
 //! 1. ColBERT-style MaxSim + proximity-span late-interaction reranking on EN + Thai notes.
 //! 2. Multi-hop Agentic RAG planner bridge discovery + RAGAS evaluation (`evaluate_agentic_reranked_mode`).
 //! 3. Hierarchical RAPTOR multi-resolution summary pyramid, strict namespace isolation,
-//!    and `panyaforge-agentic` / `panyaforge-raptor` OpenAI proxy dry-run routing.
+//!    and `panyaforge-agentic` / `panyaforge-raptor` / `panyaforge-hippo` /
+//!    `panyaforge-prospective` OpenAI proxy dry-run routing.
 
 use panyaforge::brain::ingest::{ingest_brain, load_documents};
 use panyaforge::brain::types::{
@@ -601,10 +602,40 @@ Private medical summaries must never appear in work architecture responses.\n"
         "expected explicit private namespace query under work scope to fail closed"
     );
 
-    // Proxy dry-run checks for `panyaforge-agentic` and `panyaforge-raptor` under ["work"] scope.
+    // Seed an additional `"secret"` namespace document before running the scoped `["work"]`
+    // proxy dry-run matrix so every retrieval alias proves zero leakage from both `"private"`
+    // and `"secret"` namespaces without disturbing the RAPTOR assertions above.
+    const SECRET_NAMESPACE_MARKER: &str = "SECRET_NAMESPACE_GATEWAY_CANARY_552";
+    let secret_dir = tempdir().expect("create isolated temp secret vault dir");
+    write_note(
+        &secret_dir.path().join("secret_architecture.md"),
+        &format!(
+            "---\n\
+title: \"Secret Gateway Storage Security Ledger\"\n\
+---\n\
+Classified gateway, storage, and security runbook marker {SECRET_NAMESPACE_MARKER}.\n\
+This secret namespace document must never leak into work-scoped proxy responses.\n"
+        ),
+    );
+    ingest_dir_into_namespace(&paths, secret_dir.path(), "secret");
+    index_brain(&paths).expect("re-index multi-namespace RAG store with secret namespace");
+    build_raptor_index(&paths).expect("rebuild RAPTOR pyramid with secret namespace");
+
+    assert_eq!(
+        fs::read_dir(&paths.graph)
+            .expect("read paths.graph before scoped proxy dry-run")
+            .count(),
+        0,
+        "expected paths.graph to be empty before scoped proxy dry-run matrix"
+    );
+
+    // Proxy dry-run checks for `panyaforge-agentic`, `panyaforge-raptor`,
+    // `panyaforge-hippo`, and `panyaforge-prospective` under ["work"] scope.
     for (model_alias, expected_mode) in [
         ("panyaforge-agentic", "agentic"),
         ("panyaforge-raptor", "raptor"),
+        ("panyaforge-hippo", "hippo"),
+        ("panyaforge-prospective", "prospective"),
     ] {
         let proxy_req = BrainProxyChatRequest {
             model: model_alias.to_string(),
@@ -641,6 +672,11 @@ Private medical summaries must never appear in work architecture responses.\n"
             "unexpected retrieval mode for {model_alias}: {proxy_resp}"
         );
         assert_eq!(
+            proxy_resp["panyaforge_context"]["retrieved_mode"].as_str(),
+            Some(expected_mode),
+            "unexpected retrieved_mode for {model_alias}: {proxy_resp}"
+        );
+        assert_eq!(
             proxy_resp["panyaforge_context"]["upstream_mode"].as_str(),
             Some("dry_run"),
             "expected dry_run upstream_mode for {model_alias}: {proxy_resp}"
@@ -652,11 +688,41 @@ Private medical summaries must never appear in work architecture responses.\n"
             !assistant_text.trim().is_empty(),
             "expected non-empty assistant content for {model_alias}"
         );
+        let assistant_lower = assistant_text.to_ascii_lowercase();
+        assert!(
+            assistant_lower.contains("work")
+                || assistant_lower.contains("replication")
+                || assistant_lower.contains("zero-trust")
+                || assistant_lower.contains("circuit breakers")
+                || assistant_lower.contains("telemetry"),
+            "expected {model_alias} dry-run response to return work context, got: {assistant_text}"
+        );
 
         let serialized = proxy_resp.to_string();
         assert!(
-            !serialized.contains(PRIVATE_SECRET_ALPHA) && !serialized.contains(PRIVATE_SECRET_BETA),
-            "{model_alias} scoped dry-run leaked private secret: {serialized}"
+            !serialized.contains(PRIVATE_SECRET_ALPHA)
+                && !serialized.contains(PRIVATE_SECRET_BETA)
+                && !serialized.contains(SECRET_NAMESPACE_MARKER)
+                && !serialized.contains("secret_architecture.md")
+                && !serialized.contains("Secret Gateway Storage Security Ledger")
+                && !serialized.contains("private_banking.md")
+                && !serialized.contains("private_medical.md"),
+            "{model_alias} scoped dry-run leaked private or secret namespace content: {serialized}"
+        );
+
+        let graph_entries: Vec<String> = fs::read_dir(&paths.graph)
+            .expect("read paths.graph after scoped proxy dry-run")
+            .map(|entry| {
+                entry
+                    .expect("read paths.graph dir entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert!(
+            graph_entries.is_empty(),
+            "{model_alias} scoped dry-run must perform zero disk writes to paths.graph, found: {graph_entries:?}"
         );
     }
 }

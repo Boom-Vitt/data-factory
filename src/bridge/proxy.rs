@@ -18,7 +18,7 @@ use chrono::{DateTime, Utc};
 use regex::{Captures, Regex};
 use reqwest::Url;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -825,6 +825,8 @@ enum ProxyRetrievalStrategy {
     Raptor,
     Architect,
     Budget,
+    Hippo,
+    Prospective,
 }
 
 impl ProxyRetrievalStrategy {
@@ -835,6 +837,8 @@ impl ProxyRetrievalStrategy {
             Self::Raptor => "raptor",
             Self::Architect => "architect",
             Self::Budget => "budget",
+            Self::Hippo => "hippo",
+            Self::Prospective => "prospective",
         }
     }
 }
@@ -849,6 +853,8 @@ fn resolve_proxy_strategy(model: &str, requested_mode: RetrievalMode) -> ProxyRe
         "panyaforge-raptor" => ProxyRetrievalStrategy::Raptor,
         "panyaforge-architect" => ProxyRetrievalStrategy::Architect,
         "panyaforge-budget" => ProxyRetrievalStrategy::Budget,
+        "panyaforge-hippo" => ProxyRetrievalStrategy::Hippo,
+        "panyaforge-prospective" => ProxyRetrievalStrategy::Prospective,
         _ => ProxyRetrievalStrategy::Standard(resolve_mode_from_model_alias(model, requested_mode)),
     }
 }
@@ -946,8 +952,10 @@ pub async fn handle_chat_completions(
 /// - When `allowed_scopes` is `Some(scopes)`, fails closed on empty/blank
 ///   `scopes` or any `req.namespace` outside `scopes`, and routes RAG,
 ///   GraphRAG, Agentic RAG (`panyaforge-agentic`), RAPTOR
-///   (`panyaforge-raptor`), Architect (`panyaforge-architect`), and Adaptive
-///   Budget (`panyaforge-budget`) context retrieval through their scoped entry
+///   (`panyaforge-raptor`), Architect (`panyaforge-architect`), Adaptive
+///   Budget (`panyaforge-budget`), Neuro-Hippocampal Wave-2
+///   (`panyaforge-hippo`), and Prospective Prefetch
+///   (`panyaforge-prospective`) context retrieval through their scoped entry
 ///   points so cross-tenant context can never leak into the augmented LLM
 ///   prompt.
 pub async fn handle_chat_completions_scoped(
@@ -1171,11 +1179,12 @@ async fn handle_chat_completions_inner(
         max_context_tokens,
         allowed_scopes: effective_scopes,
     };
-    let packed = tokio::task::spawn_blocking(move || {
+    let retrieval_out = tokio::task::spawn_blocking(move || {
         retrieve_packed_context(&paths_owned, retrieval_params)
     })
     .await
     .context("Second Brain retrieval worker failed")??;
+    let packed = retrieval_out.packed;
 
     let augmented_messages = build_augmented_messages(&req.messages, &packed);
     let model_name = if req.model.trim().is_empty() {
@@ -1188,6 +1197,7 @@ async fn handle_chat_completions_inner(
         "citations": &packed.citations,
         "mode": strategy.as_str(),
         "retrieved_mode": strategy.as_str(),
+        "retrieval_mode": strategy.as_str(),
         "retrieval_query": &query,
         "chunks_included": packed.chunks_included,
         "token_estimate": packed.token_estimate,
@@ -1195,6 +1205,12 @@ async fn handle_chat_completions_inner(
         "latency_ms": elapsed_ms(started),
         "augmented_messages": &augmented_messages,
     });
+    if let Some(wave2_triggered) = retrieval_out.wave2_triggered {
+        panyaforge_context["wave2_triggered"] = json!(wave2_triggered);
+    }
+    if let Some(detected_intent) = retrieval_out.detected_intent {
+        panyaforge_context["detected_intent"] = json!(detected_intent);
+    }
 
     let Some(endpoint) = validated_endpoint else {
         return Ok(build_dry_run_response(
@@ -1410,6 +1426,437 @@ struct ProxyRetrievalParams {
     top_k: usize,
     max_context_tokens: usize,
     allowed_scopes: Option<Vec<String>>,
+}
+
+struct ProxyRetrievalOutput {
+    packed: PackedContext,
+    wave2_triggered: Option<bool>,
+    detected_intent: Option<String>,
+}
+
+impl ProxyRetrievalOutput {
+    fn plain(packed: PackedContext) -> Self {
+        Self {
+            packed,
+            wave2_triggered: None,
+            detected_intent: None,
+        }
+    }
+}
+
+fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let mut end = 0;
+    for (idx, ch) in text.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > max_bytes {
+            break;
+        }
+        end = next;
+    }
+    text[..end].trim_end().to_string()
+}
+
+fn push_dedup_hippo_citation(
+    citations: &mut Vec<PackedCitation>,
+    seen: &mut HashMap<String, usize>,
+    hit: &crate::graphrag::hippo::HippoRetrievalHit,
+    source_prefix: &str,
+) -> usize {
+    let raw_key = if !hit.chunk_id.trim().is_empty() {
+        hit.chunk_id.trim()
+    } else if !hit.passage_id.trim().is_empty() {
+        hit.passage_id.trim()
+    } else if !hit.doc_id.trim().is_empty() {
+        hit.doc_id.trim()
+    } else {
+        hit.doc_title.trim()
+    };
+    let canonical_key = raw_key.to_ascii_lowercase();
+    if let Some(&existing_rank) = seen.get(&canonical_key) {
+        return existing_rank;
+    }
+
+    let rank = citations.len() + 1;
+    seen.insert(canonical_key, rank);
+
+    let clean_chunk_id = redact_error_text(hit.chunk_id.trim());
+    let clean_passage_id = redact_error_text(hit.passage_id.trim());
+    let clean_doc_id = redact_error_text(hit.doc_id.trim());
+    let clean_title = redact_error_text(hit.doc_title.trim());
+    let clean_ns = redact_error_text(hit.namespace.trim());
+
+    let chunk_id = if !clean_chunk_id.is_empty() {
+        clean_chunk_id
+    } else if !clean_passage_id.is_empty() {
+        clean_passage_id
+    } else {
+        format!("{source_prefix}-{rank}")
+    };
+    let doc_id = if !clean_doc_id.is_empty() {
+        clean_doc_id
+    } else {
+        chunk_id.clone()
+    };
+    let title = if !clean_title.is_empty() {
+        clean_title
+    } else {
+        doc_id.clone()
+    };
+    let source = if clean_ns.is_empty() {
+        source_prefix.to_string()
+    } else {
+        format!("{source_prefix}:{clean_ns}")
+    };
+
+    citations.push(PackedCitation {
+        citation_id: format!("[{rank}]"),
+        chunk_id,
+        doc_id,
+        title,
+        source,
+        section: String::new(),
+        score: if hit.score.is_finite() { hit.score } else { 0.0 },
+    });
+    rank
+}
+
+fn push_dedup_label_citation(
+    citations: &mut Vec<PackedCitation>,
+    seen: &mut HashMap<String, usize>,
+    key_prefix: &str,
+    raw_title: &str,
+    source: String,
+    section: String,
+) -> usize {
+    let clean_title = redact_error_text(raw_title.trim());
+    let title = if clean_title.is_empty() {
+        key_prefix.to_string()
+    } else {
+        clean_title
+    };
+    let canonical_key = format!("{key_prefix}:{}", title.to_ascii_lowercase());
+    if let Some(&existing_rank) = seen.get(&canonical_key) {
+        return existing_rank;
+    }
+
+    let rank = citations.len() + 1;
+    seen.insert(canonical_key, rank);
+
+    citations.push(PackedCitation {
+        citation_id: format!("[{rank}]"),
+        chunk_id: format!("{key_prefix}-{rank}"),
+        doc_id: title.clone(),
+        title,
+        source,
+        section,
+        score: 1.0,
+    });
+    rank
+}
+
+fn append_hippo_hit_block(
+    out: &mut String,
+    rank: usize,
+    hit: &crate::graphrag::hippo::HippoRetrievalHit,
+) {
+    let clean_title = redact_error_text(hit.doc_title.trim());
+    let title = if clean_title.is_empty() {
+        let fallback = redact_error_text(hit.doc_id.trim());
+        if fallback.is_empty() {
+            "Untitled passage".to_string()
+        } else {
+            fallback
+        }
+    } else {
+        clean_title
+    };
+    let score = if hit.score.is_finite() { hit.score } else { 0.0 };
+    let _ = writeln!(out, "- [{rank}] {title} (score: {score:.4})");
+
+    let clean_preview = redact_error_text(hit.preview.trim());
+    if !clean_preview.is_empty() {
+        let _ = writeln!(out, "  {clean_preview}");
+    }
+
+    let triples: Vec<String> = hit
+        .matched_triples
+        .iter()
+        .map(|t| redact_error_text(t.trim()))
+        .filter(|t| !t.is_empty())
+        .collect();
+    if !triples.is_empty() {
+        let _ = writeln!(out, "  Matched triples: {}", triples.join("; "));
+    }
+}
+
+fn build_hippo_packed_context(
+    resp: &crate::rag::Wave2PprResponse,
+    max_context_tokens: usize,
+) -> PackedContext {
+    if resp.hits.is_empty() {
+        return PackedContext {
+            text: String::new(),
+            token_estimate: 0,
+            budget_tokens: max_context_tokens,
+            chunks_included: 0,
+            citations: Vec::new(),
+        };
+    }
+
+    let mut citations = Vec::with_capacity(resp.hits.len());
+    let mut seen_citations = HashMap::new();
+    let mut body = String::new();
+    let _ = writeln!(
+        body,
+        "### Neuro-Hippocampal Wave-2 Context (intent: {}, wave2_triggered: {})",
+        resp.detected_intent.as_str(),
+        resp.wave2_triggered
+    );
+
+    let clean_trace = redact_error_text(resp.trace_en.trim());
+    if !clean_trace.is_empty() {
+        let _ = writeln!(body, "Trace: {clean_trace}");
+    }
+    body.push('\n');
+
+    for hit in &resp.hits {
+        let rank = push_dedup_hippo_citation(&mut citations, &mut seen_citations, hit, "hippo");
+        append_hippo_hit_block(&mut body, rank, hit);
+    }
+
+    let text = truncate_to_token_budget(&body, max_context_tokens);
+    let token_estimate = if text.is_empty() {
+        0
+    } else {
+        estimate_tokens(&text)
+    };
+
+    PackedContext {
+        text,
+        token_estimate,
+        budget_tokens: max_context_tokens,
+        chunks_included: citations.len(),
+        citations,
+    }
+}
+
+fn build_prospective_packed_context(
+    resp: &crate::rag::ProspectiveContextResponse,
+    max_context_tokens: usize,
+    include_code_impact: bool,
+) -> PackedContext {
+    let active_code_blast = if include_code_impact {
+        resp.code_blast_hint
+            .as_ref()
+            .filter(|hint| !hint.omitted_for_scope)
+    } else {
+        None
+    };
+
+    let has_content = !resp.next_hop_passages.is_empty()
+        || !resp.decision_warnings.is_empty()
+        || !resp.workflow_and_rule_hints.is_empty()
+        || active_code_blast.is_some();
+
+    if !has_content {
+        return PackedContext {
+            text: String::new(),
+            token_estimate: 0,
+            budget_tokens: max_context_tokens,
+            chunks_included: 0,
+            citations: Vec::new(),
+        };
+    }
+
+    let mut citations = Vec::new();
+    let mut seen_citations = HashMap::new();
+    let mut body = String::new();
+    let _ = writeln!(
+        body,
+        "### Prospective Anticipatory Context (intent: {}, wave2_triggered: {})",
+        resp.detected_intent.as_str(),
+        resp.wave2_triggered
+    );
+
+    let clean_brief = redact_error_text(resp.anticipatory_brief_en.trim());
+    if !clean_brief.is_empty() {
+        let _ = writeln!(body, "{clean_brief}");
+    }
+
+    if !resp.next_hop_passages.is_empty() {
+        body.push_str("\n#### Next-Hop Passages\n");
+        for hit in &resp.next_hop_passages {
+            let rank =
+                push_dedup_hippo_citation(&mut citations, &mut seen_citations, hit, "prospective");
+            append_hippo_hit_block(&mut body, rank, hit);
+        }
+    }
+
+    if !resp.predicted_latent_links.is_empty() {
+        body.push_str("\n#### Predicted Latent Bridges\n");
+        for link in &resp.predicted_latent_links {
+            let a = redact_error_text(link.surface_a.trim());
+            let b = redact_error_text(link.surface_b.trim());
+            if a.is_empty() || b.is_empty() {
+                continue;
+            }
+            let score = if link.score.is_finite() {
+                link.score
+            } else {
+                0.0
+            };
+            let reason = redact_error_text(link.reason.trim());
+            let witnesses: Vec<String> = link
+                .shared_witnesses
+                .iter()
+                .map(|w| redact_error_text(w.trim()))
+                .filter(|w| !w.is_empty())
+                .take(3)
+                .collect();
+            let _ = write!(body, "- {a} <-> {b} (score: {score:.2}");
+            if !reason.is_empty() {
+                let _ = write!(body, ", reason: {reason}");
+            }
+            body.push(')');
+            if !witnesses.is_empty() {
+                let _ = write!(body, " [witnesses: {}]", witnesses.join(", "));
+            }
+            body.push('\n');
+        }
+    }
+
+    if !resp.decision_warnings.is_empty() {
+        body.push_str("\n#### Decision Warnings\n");
+        for warning in &resp.decision_warnings {
+            let clean_title = redact_error_text(warning.title.trim());
+            let clean_status = redact_error_text(warning.status.trim());
+            let clean_summary = redact_error_text(warning.summary.trim());
+            let rank = push_dedup_label_citation(
+                &mut citations,
+                &mut seen_citations,
+                "adr",
+                &clean_title,
+                "prospective:decision".to_string(),
+                clean_status.clone(),
+            );
+            let _ = write!(body, "- [{rank}] {clean_title}");
+            if !clean_status.is_empty() {
+                let _ = write!(body, " ({clean_status})");
+            }
+            if !clean_summary.is_empty() {
+                let _ = write!(body, ": {clean_summary}");
+            }
+            body.push('\n');
+
+            let rejected: Vec<String> = warning
+                .rejected_alternatives
+                .iter()
+                .map(|r| redact_error_text(r.trim()))
+                .filter(|r| !r.is_empty())
+                .collect();
+            if !rejected.is_empty() {
+                let _ = writeln!(body, "  Rejected alternatives: {}", rejected.join("; "));
+            }
+
+            let related: Vec<String> = warning
+                .related_files
+                .iter()
+                .map(|f| redact_error_text(f.trim()))
+                .filter(|f| !f.is_empty())
+                .collect();
+            if !related.is_empty() {
+                let _ = writeln!(body, "  Related files: {}", related.join(", "));
+            }
+        }
+    }
+
+    if !resp.workflow_and_rule_hints.is_empty() {
+        body.push_str("\n#### Workflow & Rule Hints\n");
+        for hint in &resp.workflow_and_rule_hints {
+            let clean_kind = redact_error_text(hint.source_kind.trim());
+            let clean_title = redact_error_text(hint.title.trim());
+            let clean_detail = redact_error_text(hint.detail.trim());
+            let clean_ns = redact_error_text(hint.namespace.trim());
+            let source = if clean_ns.is_empty() {
+                "prospective:hint".to_string()
+            } else {
+                format!("prospective:hint:{clean_ns}")
+            };
+            let rank = push_dedup_label_citation(
+                &mut citations,
+                &mut seen_citations,
+                "hint",
+                &clean_title,
+                source,
+                clean_kind.clone(),
+            );
+            let _ = write!(body, "- [{rank}]");
+            if !clean_kind.is_empty() {
+                let _ = write!(body, " [{clean_kind}]");
+            }
+            if !clean_title.is_empty() {
+                let _ = write!(body, " {clean_title}");
+            }
+            if !clean_detail.is_empty() {
+                let _ = write!(body, ": {clean_detail}");
+            }
+            body.push('\n');
+        }
+    }
+
+    if let Some(blast) = active_code_blast {
+        body.push_str("\n#### Repo Code Blast-Radius Hint\n");
+        let target = redact_error_text(blast.target.trim());
+        if !target.is_empty() {
+            let _ = writeln!(body, "- Target: {target}");
+        }
+        let direct: Vec<String> = blast
+            .direct_dependents
+            .iter()
+            .map(|d| redact_error_text(d.trim()))
+            .filter(|d| !d.is_empty())
+            .collect();
+        if !direct.is_empty() {
+            let _ = writeln!(body, "  Direct dependents: {}", direct.join(", "));
+        }
+        let transitive: Vec<String> = blast
+            .transitive_dependents
+            .iter()
+            .map(|d| redact_error_text(d.trim()))
+            .filter(|d| !d.is_empty())
+            .collect();
+        if !transitive.is_empty() {
+            let _ = writeln!(body, "  Transitive dependents: {}", transitive.join(", "));
+        }
+        let tests: Vec<String> = blast
+            .recommended_tests
+            .iter()
+            .map(|t| redact_error_text(t.trim()))
+            .filter(|t| !t.is_empty())
+            .collect();
+        if !tests.is_empty() {
+            let _ = writeln!(body, "  Recommended tests: {}", tests.join(", "));
+        }
+    }
+
+    let text = truncate_to_token_budget(&body, max_context_tokens);
+    let token_estimate = if text.is_empty() {
+        0
+    } else {
+        estimate_tokens(&text)
+    };
+    let chunks_included = citations.len().max(resp.next_hop_passages.len());
+
+    PackedContext {
+        text,
+        token_estimate,
+        budget_tokens: max_context_tokens,
+        chunks_included,
+        citations,
+    }
 }
 
 fn load_or_build_rag_indexes(
@@ -1868,7 +2315,7 @@ fn append_architect_suffix(
 fn retrieve_packed_context(
     paths: &StorePaths,
     params: ProxyRetrievalParams,
-) -> Result<PackedContext> {
+) -> Result<ProxyRetrievalOutput> {
     let ProxyRetrievalParams {
         query,
         strategy,
@@ -1904,7 +2351,7 @@ fn retrieve_packed_context(
                     packed.budget_tokens = max_context_tokens;
                 }
             }
-            return Ok(packed);
+            return Ok(ProxyRetrievalOutput::plain(packed));
         }
         ProxyRetrievalStrategy::Raptor => {
             let resp = crate::rag::query_raptor_scoped(
@@ -1914,7 +2361,10 @@ fn retrieve_packed_context(
                 namespace.as_deref(),
                 allowed_scopes.as_deref(),
             )?;
-            return Ok(build_raptor_packed_context(resp, max_context_tokens));
+            return Ok(ProxyRetrievalOutput::plain(build_raptor_packed_context(
+                resp,
+                max_context_tokens,
+            )));
         }
         ProxyRetrievalStrategy::Architect => {
             let why = crate::graphrag::explain_decision_why_scoped(
@@ -1976,7 +2426,7 @@ fn retrieve_packed_context(
                 Some(summary) => append_architect_suffix(combined, &summary, max_context_tokens),
                 None => combined,
             };
-            return Ok(final_packed);
+            return Ok(ProxyRetrievalOutput::plain(final_packed));
         }
         ProxyRetrievalStrategy::Budget => {
             let budget_req = crate::rag::budget::BudgetPackRequest {
@@ -1991,7 +2441,60 @@ fn retrieve_packed_context(
                 budget_req,
                 allowed_scopes.as_deref(),
             )?;
-            return Ok(build_budget_packed_context(resp, max_context_tokens));
+            return Ok(ProxyRetrievalOutput::plain(build_budget_packed_context(
+                resp,
+                max_context_tokens,
+            )));
+        }
+        ProxyRetrievalStrategy::Hippo => {
+            let hippo_query =
+                truncate_utf8_bytes(&query, crate::rag::MAX_PROSPECTIVE_QUERY_BYTES);
+            let w2_req = crate::rag::Wave2PprRequest {
+                conductance: crate::graphrag::hippo::ConductanceQueryRequest {
+                    base: crate::graphrag::hippo::HippoQueryRequest {
+                        query: hippo_query,
+                        top_k,
+                        namespace,
+                        ..crate::graphrag::hippo::HippoQueryRequest::default()
+                    },
+                    ..crate::graphrag::hippo::ConductanceQueryRequest::default()
+                },
+                wave2_config: crate::rag::Wave2PprConfig::default(),
+            };
+            let resp =
+                crate::rag::query_wave2_hippo_scoped(paths, &w2_req, allowed_scopes.as_deref())?;
+            let packed = build_hippo_packed_context(&resp, max_context_tokens);
+            return Ok(ProxyRetrievalOutput {
+                packed,
+                wave2_triggered: Some(resp.wave2_triggered),
+                detected_intent: Some(resp.detected_intent.as_str().to_string()),
+            });
+        }
+        ProxyRetrievalStrategy::Prospective => {
+            let include_code_impact = allowed_scopes.is_none();
+            let prosp_query =
+                truncate_utf8_bytes(&query, crate::rag::MAX_PROSPECTIVE_QUERY_BYTES);
+            let prosp_req = crate::rag::ProspectiveContextRequest {
+                query: prosp_query,
+                active_file: None,
+                namespace,
+                top_k,
+                include_code_impact,
+                include_workflows: true,
+                as_of: None,
+            };
+            let resp = crate::rag::predict_next_context_scoped(
+                paths,
+                &prosp_req,
+                allowed_scopes.as_deref(),
+            )?;
+            let packed =
+                build_prospective_packed_context(&resp, max_context_tokens, include_code_impact);
+            return Ok(ProxyRetrievalOutput {
+                packed,
+                wave2_triggered: Some(resp.wave2_triggered),
+                detected_intent: Some(resp.detected_intent.as_str().to_string()),
+            });
         }
         ProxyRetrievalStrategy::Standard(mode) => mode,
     };
@@ -2032,7 +2535,7 @@ fn retrieve_packed_context(
                 packed.token_estimate = estimate_tokens(&packed.text);
             }
         }
-        Ok(packed)
+        Ok(ProxyRetrievalOutput::plain(packed))
     } else {
         let rag_req = RagQueryRequest {
             query,
@@ -2049,7 +2552,7 @@ fn retrieve_packed_context(
         } else {
             crate::rag::query_rag(paths, &rag_req)?
         };
-        Ok(resp.packed_context)
+        Ok(ProxyRetrievalOutput::plain(resp.packed_context))
     }
 }
 
@@ -2278,6 +2781,16 @@ pub fn list_proxy_models(paths: &StorePaths) -> Value {
             "panyaforge-budget",
             "budget",
             "PanyaForge Adaptive Context Window Budget Optimizer stratified RAG proxy",
+        ),
+        (
+            "panyaforge-hippo",
+            "hippo",
+            "PanyaForge Neuro-Hippocampal Wave-2 Inhibitory Dual-Graph PPR retrieval proxy",
+        ),
+        (
+            "panyaforge-prospective",
+            "prospective",
+            "PanyaForge Prospective Anticipatory Next-Hop Context Prefetch proxy",
         ),
     ];
 
@@ -2759,6 +3272,8 @@ mod tests {
         assert!(ids.contains(&"panyaforge-raptor"));
         assert!(ids.contains(&"panyaforge-architect"));
         assert!(ids.contains(&"panyaforge-budget"));
+        assert!(ids.contains(&"panyaforge-hippo"));
+        assert!(ids.contains(&"panyaforge-prospective"));
         assert!(ids.contains(&"panyaforge-local-hash-256"));
         assert!(ids.contains(&"scb10x/typhoon2.1-gemma3-4b"));
         assert!(ids.contains(&"Qwen/Qwen2.5-7B-Instruct"));
@@ -3083,6 +3598,8 @@ mod tests {
         assert_eq!(find_mode("panyaforge-raptor"), Some("raptor"));
         assert_eq!(find_mode("panyaforge-architect"), Some("architect"));
         assert_eq!(find_mode("panyaforge-budget"), Some("budget"));
+        assert_eq!(find_mode("panyaforge-hippo"), Some("hippo"));
+        assert_eq!(find_mode("panyaforge-prospective"), Some("prospective"));
 
         // Unmodified OpenAI SDK payloads omit `retrieval_mode` (defaulting to Hybrid).
         for (model, expected_mode) in [
@@ -6048,6 +6565,347 @@ mod tests {
         assert!(
             !graph_path.exists(),
             "scoped GraphRAG retrieval must not persist graph.json"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_phase48_proxy_hippo_and_prospective_scoped_isolation_and_zero_writes() {
+        let tmp = tempdir().unwrap();
+        let mut paths = seed_two_tenant_brain(tmp.path());
+        paths.legacy_mlx_models = None;
+        let alpha_scopes = ["alpha".to_string()];
+
+        let hippo_graph_file = paths.graph.join("hippo_dual_graph.json");
+        let synaptic_weights_file = paths.graph.join("synaptic_weights.json");
+        assert!(!hippo_graph_file.exists());
+        assert!(!synaptic_weights_file.exists());
+
+        // 1. Both virtual models are advertised in /v1/models with expected modes.
+        let models = list_proxy_models(&paths);
+        let items = models["data"].as_array().unwrap();
+        for (model_id, expected_mode) in [
+            ("panyaforge-hippo", "hippo"),
+            ("panyaforge-prospective", "prospective"),
+        ] {
+            let model_entry = items
+                .iter()
+                .find(|item| item["id"] == model_id)
+                .unwrap_or_else(|| panic!("{model_id} must be advertised in /v1/models"));
+            assert_eq!(model_entry["panyaforge"]["kind"], "virtual_proxy");
+            assert_eq!(
+                model_entry["panyaforge"]["default_retrieval_mode"],
+                expected_mode
+            );
+        }
+
+        // 2. Unit-check citation deduplication, secret redaction (via concat! only),
+        //    and unscoped vs scoped code_blast_hint handling in the context packers.
+        let fake_secret = concat!("sk-", "proj-9876543210zyxwvutsrqponmlk");
+        let fake_bearer = concat!("Bearer ", "tok_phase48_secret_1234567890");
+        let dup_hit = crate::graphrag::hippo::HippoRetrievalHit {
+            rank: 1,
+            passage_id: "passage:alpha-1".to_string(),
+            chunk_id: "chunk-alpha-1".to_string(),
+            doc_id: "doc-alpha-1".to_string(),
+            doc_title: "Alpha Runbook".to_string(),
+            namespace: "alpha".to_string(),
+            preview: format!("AlphaPhoenix uses {fake_secret} and {fake_bearer}."),
+            score: 0.9123,
+            ppr_score: 0.5,
+            direct_passage_score: 0.4,
+            phrase_bridge_score: 0.2,
+            is_superseded: false,
+            matched_triples: vec![format!("AlphaPhoenix --uses--> {fake_secret}")],
+            matched_phrases: vec!["AlphaPhoenix".to_string()],
+        };
+        let synthetic_hippo = crate::rag::Wave2PprResponse {
+            query: "AlphaPhoenix".to_string(),
+            detected_intent: crate::graphrag::hippo::HippoQueryIntent::MultiHop,
+            wave1_hits_count: 2,
+            wave2_triggered: true,
+            newly_discovered_passages: vec!["passage:alpha-1".to_string()],
+            sufficiency_before: crate::rag::EvidenceSufficiencyReport::default(),
+            sufficiency_after: crate::rag::EvidenceSufficiencyReport::default(),
+            supernodes_used: 1,
+            latent_bridges_used: 1,
+            hits: vec![dup_hit.clone(), dup_hit.clone()],
+            trace_en: format!("Wave-2 trace redacted check {fake_secret}"),
+            trace_th: String::new(),
+            elapsed_ms: 1,
+        };
+        let packed_hippo = build_hippo_packed_context(&synthetic_hippo, 2_048);
+        assert_eq!(
+            packed_hippo.citations.len(),
+            1,
+            "duplicate chunk_id hits must deduplicate to a single [1] citation"
+        );
+        assert_eq!(packed_hippo.citations[0].citation_id, "[1]");
+        assert!(packed_hippo.text.contains("[1] Alpha Runbook"));
+        assert!(packed_hippo.text.contains("Matched triples:"));
+        assert!(packed_hippo.text.contains("Trace:"));
+        assert!(!packed_hippo.text.contains(fake_secret));
+        assert!(!packed_hippo.text.contains(fake_bearer));
+
+        let synthetic_prospective = crate::rag::ProspectiveContextResponse {
+            query: "AlphaPhoenix".to_string(),
+            active_file: None,
+            detected_intent: crate::graphrag::hippo::HippoQueryIntent::Causal,
+            wave2_triggered: false,
+            sufficiency_before: crate::rag::EvidenceSufficiencyReport::default(),
+            sufficiency_after: crate::rag::EvidenceSufficiencyReport::default(),
+            next_hop_passages: vec![dup_hit.clone(), dup_hit],
+            predicted_latent_links: vec![crate::graphrag::hippo::LatentBridgeEdge {
+                id: "latent:01".to_string(),
+                phrase_a: "phrase:alphaphoenix".to_string(),
+                surface_a: "AlphaPhoenix".to_string(),
+                phrase_b: "phrase:argontelemetry".to_string(),
+                surface_b: "ArgonTelemetry".to_string(),
+                score: 0.77,
+                adamic_adar: 0.5,
+                resource_allocation: 0.27,
+                reason: "adamic_adar".to_string(),
+                shared_witnesses: vec!["AlphaCore".to_string()],
+                namespaces: vec!["alpha".to_string()],
+            }],
+            decision_warnings: vec![crate::rag::ProspectiveDecisionWarning {
+                title: "ADR-01 Alpha Telemetry".to_string(),
+                status: "accepted".to_string(),
+                summary: format!("Avoid leaking {fake_secret} in telemetry logs."),
+                rejected_alternatives: vec!["plaintext logs".to_string()],
+                related_files: vec!["src/telemetry.rs".to_string()],
+            }],
+            workflow_and_rule_hints: vec![crate::rag::ProspectiveWorkflowHint {
+                source_kind: "standing_rule".to_string(),
+                title: "Redact Secrets".to_string(),
+                detail: format!("Strip {fake_bearer} before export."),
+                namespace: "alpha".to_string(),
+            }],
+            code_blast_hint: Some(crate::rag::ProspectiveCodeBlastHint {
+                target: "src/bridge/proxy.rs".to_string(),
+                direct_dependents: vec!["src/bridge/server.rs".to_string()],
+                transitive_dependents: vec!["src/main.rs".to_string()],
+                recommended_tests: vec!["tests/bridge_proxy_tests.rs".to_string()],
+                omitted_for_scope: false,
+            }),
+            anticipatory_brief_en: format!("Anticipatory brief check {fake_secret}"),
+            anticipatory_brief_th: String::new(),
+            elapsed_ms: 1,
+        };
+        let packed_prosp_admin = build_prospective_packed_context(&synthetic_prospective, 2_048, true);
+        assert_eq!(packed_prosp_admin.citations.len(), 3);
+        assert!(packed_prosp_admin.text.contains("Anticipatory brief check"));
+        assert!(packed_prosp_admin.text.contains("AlphaPhoenix <-> ArgonTelemetry"));
+        assert!(packed_prosp_admin.text.contains("ADR-01 Alpha Telemetry"));
+        assert!(packed_prosp_admin.text.contains("Redact Secrets"));
+        assert!(packed_prosp_admin.text.contains("Repo Code Blast-Radius Hint"));
+        assert!(!packed_prosp_admin.text.contains(fake_secret));
+        assert!(!packed_prosp_admin.text.contains(fake_bearer));
+
+        let packed_prosp_guest =
+            build_prospective_packed_context(&synthetic_prospective, 2_048, false);
+        assert!(
+            !packed_prosp_guest.text.contains("Repo Code Blast-Radius Hint")
+                && !packed_prosp_guest.text.contains("src/bridge/server.rs"),
+            "scoped guest must never see repo-global code_blast_hint: {}",
+            packed_prosp_guest.text
+        );
+
+        // 3. End-to-end dry-run verification for BOTH models:
+        //    unscoped Master, scoped "alpha" guest, cross-tenant probe, fail-closed errors,
+        //    explicit retrieval_mode override, and ZERO disk writes to paths.graph.
+        for (model_id, expected_mode) in [
+            ("panyaforge-hippo", "hippo"),
+            ("panyaforge-prospective", "prospective"),
+        ] {
+            // 3a. Unscoped Master retrieves beta context in dry-run mode.
+            let mut unrestricted_req = make_scoped_dry_run_req(
+                "SecretBetaCipher BetaVault",
+                RetrievalMode::Hybrid,
+                None,
+            );
+            unrestricted_req.model = model_id.to_string();
+            let unrestricted = handle_chat_completions_scoped(&paths, unrestricted_req, None)
+                .await
+                .unwrap();
+            assert_eq!(unrestricted["object"], "chat.completion");
+            assert_eq!(unrestricted["model"], model_id);
+            assert_eq!(unrestricted["panyaforge_context"]["mode"], expected_mode);
+            assert_eq!(
+                unrestricted["panyaforge_context"]["retrieved_mode"],
+                expected_mode
+            );
+            assert_eq!(
+                unrestricted["panyaforge_context"]["retrieval_mode"],
+                expected_mode
+            );
+            assert!(unrestricted["panyaforge_context"]["wave2_triggered"].is_boolean());
+            assert!(unrestricted["panyaforge_context"]["detected_intent"]
+                .as_str()
+                .is_some());
+            let unrestricted_content = unrestricted["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap();
+            assert!(
+                unrestricted_content.contains("SecretBetaCipher")
+                    || unrestricted_content.contains("BetaVault"),
+                "unrestricted {model_id} should retrieve beta context, got: {unrestricted_content}"
+            );
+
+            // 3b. Scoped "alpha" guest retrieves only alpha context with zero beta leakage.
+            let mut scoped_req = make_scoped_dry_run_req(
+                "AlphaPhoenix ArgonTelemetry deployment operations",
+                RetrievalMode::Hybrid,
+                None,
+            );
+            scoped_req.model = model_id.to_string();
+            let scoped =
+                handle_chat_completions_scoped(&paths, scoped_req, Some(alpha_scopes.as_slice()))
+                    .await
+                    .unwrap();
+            assert_eq!(scoped["object"], "chat.completion");
+            assert_eq!(scoped["model"], model_id);
+            assert_eq!(scoped["panyaforge_context"]["mode"], expected_mode);
+            assert_eq!(
+                scoped["panyaforge_context"]["retrieved_mode"],
+                expected_mode
+            );
+            assert_eq!(
+                scoped["panyaforge_context"]["retrieval_mode"],
+                expected_mode
+            );
+            assert!(scoped["panyaforge_context"]["wave2_triggered"].is_boolean());
+            assert!(scoped["panyaforge_context"]["detected_intent"]
+                .as_str()
+                .is_some());
+
+            let assistant_content = scoped["choices"][0]["message"]["content"].as_str().unwrap();
+            let citations_json = scoped["panyaforge_context"]["citations"].to_string();
+            let system_texts: String = scoped["panyaforge_context"]["augmented_messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["role"] == "system")
+                .filter_map(|m| m["content"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+
+            assert!(
+                assistant_content.contains("AlphaPhoenix")
+                    || assistant_content.contains("ArgonTelemetry"),
+                "scoped {model_id} should inject allowed alpha context, got: {assistant_content}"
+            );
+            assert!(
+                system_texts.contains("<second_brain_context>")
+                    && (system_texts.contains("AlphaPhoenix")
+                        || system_texts.contains("ArgonTelemetry")),
+                "scoped {model_id} should wrap alpha context in <second_brain_context>, got: {system_texts}"
+            );
+            for secret in ["BetaHydra", "BetaVault", "SecretBetaCipher", "beta_secret"] {
+                assert!(
+                    !assistant_content.contains(secret),
+                    "{model_id} leaked {secret} in assistant content: {assistant_content}"
+                );
+                assert!(
+                    !system_texts.contains(secret),
+                    "{model_id} leaked {secret} in system prompt: {system_texts}"
+                );
+                assert!(
+                    !citations_json.contains(secret),
+                    "{model_id} leaked {secret} in citations: {citations_json}"
+                );
+            }
+
+            // 3c. Direct cross-tenant probe with beta-only terms leaks nothing.
+            let mut probe_req =
+                make_scoped_dry_run_req("BetaHydra SecretBetaCipher", RetrievalMode::Hybrid, None);
+            probe_req.model = model_id.to_string();
+            let probe =
+                handle_chat_completions_scoped(&paths, probe_req, Some(alpha_scopes.as_slice()))
+                    .await
+                    .unwrap();
+            let probe_content = probe["choices"][0]["message"]["content"].as_str().unwrap();
+            let probe_citations = probe["panyaforge_context"]["citations"].to_string();
+            let probe_system: String = probe["panyaforge_context"]["augmented_messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["role"] == "system")
+                .filter_map(|m| m["content"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            for secret in ["BetaHydra", "BetaVault", "SecretBetaCipher", "beta_secret"] {
+                assert!(
+                    !probe_content.contains(secret),
+                    "{model_id} probe leaked {secret} in assistant content: {probe_content}"
+                );
+                assert!(
+                    !probe_system.contains(secret),
+                    "{model_id} probe leaked {secret} in system prompt: {probe_system}"
+                );
+                assert!(
+                    !probe_citations.contains(secret),
+                    "{model_id} probe leaked {secret} in citations: {probe_citations}"
+                );
+            }
+
+            // 3d. Out-of-scope namespace and empty scopes fail closed.
+            let mut forbidden_req = make_scoped_dry_run_req(
+                "deployment operations",
+                RetrievalMode::Hybrid,
+                Some("beta"),
+            );
+            forbidden_req.model = model_id.to_string();
+            let forbidden_err = handle_chat_completions_scoped(
+                &paths,
+                forbidden_req,
+                Some(alpha_scopes.as_slice()),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(
+                forbidden_err.contains("forbidden scope"),
+                "expected forbidden scope error for {model_id}, got: {forbidden_err}"
+            );
+
+            let mut empty_scope_req =
+                make_scoped_dry_run_req("AlphaPhoenix", RetrievalMode::Hybrid, None);
+            empty_scope_req.model = model_id.to_string();
+            let empty_scopes: &[String] = &[];
+            let empty_err =
+                handle_chat_completions_scoped(&paths, empty_scope_req, Some(empty_scopes))
+                    .await
+                    .unwrap_err()
+                    .to_string();
+            assert!(
+                empty_err.contains("forbidden scope"),
+                "expected empty-scope failure for {model_id}, got: {empty_err}"
+            );
+
+            // 3e. Explicit non-default retrieval_mode override is preserved.
+            let mut override_req =
+                make_scoped_dry_run_req("AlphaPhoenix", RetrievalMode::Bm25, Some("ALPHA"));
+            override_req.model = model_id.to_string();
+            let override_resp = handle_chat_completions_scoped(
+                &paths,
+                override_req,
+                Some(alpha_scopes.as_slice()),
+            )
+            .await
+            .unwrap();
+            assert_eq!(override_resp["panyaforge_context"]["mode"], "bm25");
+            assert_eq!(override_resp["panyaforge_context"]["retrieved_mode"], "bm25");
+            assert_eq!(override_resp["panyaforge_context"]["retrieval_mode"], "bm25");
+        }
+
+        // 4. ZERO disk writes to paths.graph (hippo_dual_graph.json & synaptic_weights.json).
+        assert!(
+            !hippo_graph_file.exists(),
+            "panyaforge-hippo and panyaforge-prospective must not persist hippo_dual_graph.json"
+        );
+        assert!(
+            !synaptic_weights_file.exists(),
+            "panyaforge-hippo and panyaforge-prospective must not persist synaptic_weights.json"
         );
     }
 }

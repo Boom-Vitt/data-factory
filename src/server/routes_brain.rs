@@ -4013,6 +4013,15 @@ async fn get_beyond_paper_summary(
                 })
         };
 
+        let hippo_v5 = json!({
+            "dual_graph_persisted": crate::graphrag::hippo::hippo_dual_graph_path(&paths).is_file(),
+            "synaptic_weights_persisted": crate::graphrag::hippo::synaptic_weights_path(&paths).is_file(),
+            "synaptic_tracked_edges": crate::graphrag::hippo::get_plasticity_stats_scoped(&paths, scopes_ref)
+                .map_or(0, |s| s.total_tracked_edges),
+            "wave2_ready": true,
+            "prospective_ready": true,
+        });
+
         Ok(json!({
             "blackboard_open": blackboard_open,
             "skills_count": skills_count,
@@ -4021,6 +4030,7 @@ async fn get_beyond_paper_summary(
             "feedback_events": feedback_events,
             "flywheel_cycles": flywheel_cycles,
             "latest_benchmark": latest_benchmark,
+            "hippo_v5": hippo_v5,
         }))
     })
     .await?;
@@ -10314,6 +10324,11 @@ mod tests {
         let empty_scope_ro = guest_auth(&[], TokenPermission::ReadOnly);
         let blank_scope_rw = guest_auth(&["   "], TokenPermission::ReadWrite);
 
+        let hippo_path = crate::graphrag::hippo::hippo_dual_graph_path(&paths);
+        let weights_path = crate::graphrag::hippo::synaptic_weights_path(&paths);
+        assert!(!hippo_path.exists());
+        assert!(!weights_path.exists());
+
         // Empty store baseline for Master.
         let Json(empty_resp) = get_beyond_paper_summary(State(state.clone()), master.clone())
             .await
@@ -10329,6 +10344,18 @@ mod tests {
         assert_eq!(empty_resp["summary"]["feedback_events"], json!(0));
         assert_eq!(empty_resp["summary"]["flywheel_cycles"], json!(0));
         assert!(empty_resp["summary"]["latest_benchmark"].is_null());
+        assert_eq!(
+            empty_resp["summary"]["hippo_v5"],
+            json!({
+                "dual_graph_persisted": false,
+                "synaptic_weights_persisted": false,
+                "synaptic_tracked_edges": 0,
+                "wave2_ready": true,
+                "prospective_ready": true,
+            })
+        );
+        assert!(!hippo_path.exists());
+        assert!(!weights_path.exists());
 
         // Empty-scope and blank-scope guests fail closed with 403 Forbidden.
         for guest in [empty_scope_ro, blank_scope_rw] {
@@ -10337,6 +10364,8 @@ mod tests {
                 .unwrap_err();
             assert_eq!(err.status, StatusCode::FORBIDDEN);
         }
+        assert!(!hippo_path.exists());
+        assert!(!weights_path.exists());
 
         // Seed blackboard entries across alpha (1 open + 1 resolved) and beta (2 open).
         let _ = post_blackboard_entry(
@@ -10479,6 +10508,40 @@ mod tests {
         .await
         .unwrap();
 
+        // Seed synaptic plasticity weights across alpha (1 edge) and beta (2 edges);
+        // keep hippo_dual_graph.json unpersisted to assert read-only persisted flags and zero disk writes.
+        let mut synaptic_store = crate::graphrag::hippo::SynapticWeightStore {
+            updated_at: "2026-12-27T00:00:00Z".to_string(),
+            total_ltp_events: 3,
+            ..crate::graphrag::hippo::SynapticWeightStore::default()
+        };
+        for (ns, src, dst) in [
+            ("alpha", "phrase:alpha_rule", "passage:alpha_doc:0"),
+            ("beta", "phrase:beta_secret_1", "passage:beta_doc:0"),
+            ("beta", "phrase:beta_secret_2", "passage:beta_doc:1"),
+        ] {
+            let (edge_key, node_a, node_b) =
+                crate::graphrag::hippo::canonical_synaptic_edge_key(ns, src, dst);
+            synaptic_store.edges.insert(
+                edge_key.clone(),
+                crate::graphrag::hippo::SynapticEdgeRecord {
+                    edge_key,
+                    node_a,
+                    node_b,
+                    namespace: ns.to_string(),
+                    multiplier: 1.35,
+                    ltp_count: 1,
+                    ltd_count: 0,
+                    last_updated: "2026-12-27T00:00:00Z".to_string(),
+                    last_reason: "positive_signal".to_string(),
+                },
+            );
+        }
+        crate::graphrag::hippo::save_synaptic_store(&paths, &synaptic_store).unwrap();
+        let weights_before = std::fs::read(&weights_path).unwrap();
+        assert!(!hippo_path.exists());
+        assert!(weights_path.is_file());
+
         // Master and LocalOpen see full cross-namespace counts and unrestricted code_impact.
         for caller in [master, local_open] {
             let Json(resp) = get_beyond_paper_summary(State(state.clone()), caller)
@@ -10495,6 +10558,16 @@ mod tests {
                 json!({ "files": 0, "symbols": 0, "edges": 0 })
             );
             assert!(summary["code_impact"].get("restricted").is_none());
+            assert_eq!(
+                summary["hippo_v5"],
+                json!({
+                    "dual_graph_persisted": false,
+                    "synaptic_weights_persisted": true,
+                    "synaptic_tracked_edges": 3,
+                    "wave2_ready": true,
+                    "prospective_ready": true,
+                })
+            );
         }
 
         // Scoped alpha guests (ReadOnly and ReadWrite) see ONLY alpha counts and restricted code_impact.
@@ -10512,7 +10585,21 @@ mod tests {
                 summary["code_impact"],
                 json!({ "files": 0, "symbols": 0, "edges": 0, "restricted": true })
             );
+            assert_eq!(
+                summary["hippo_v5"],
+                json!({
+                    "dual_graph_persisted": false,
+                    "synaptic_weights_persisted": true,
+                    "synaptic_tracked_edges": 1,
+                    "wave2_ready": true,
+                    "prospective_ready": true,
+                })
+            );
         }
+
+        // Strictly read-only: summary calls never create hippo_dual_graph.json or rewrite synaptic_weights.json.
+        assert!(!hippo_path.exists());
+        assert_eq!(std::fs::read(&weights_path).unwrap(), weights_before);
     }
 
     #[tokio::test]

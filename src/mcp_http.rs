@@ -684,6 +684,8 @@ async fn handle_mcp_info(State(state): State<McpHttpState>, headers: HeaderMap) 
             "resourcesCount": resources_count,
             "promptsCount": prompts_count,
             "auth_required": auth_required,
+            "hippo_v5_dual_graph": true,
+            "prospective_prefetch": true,
             "metrics": metrics,
             "capabilities": [
                 "tools",
@@ -1748,6 +1750,8 @@ mod tests {
                 .map_or(0, Vec::len)
         );
         assert_eq!(info["auth_required"], master_token_from_env().is_some());
+        assert_eq!(info["hippo_v5_dual_graph"], json!(true));
+        assert_eq!(info["prospective_prefetch"], json!(true));
         assert_eq!(
             info["capabilities"],
             json!([

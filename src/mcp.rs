@@ -33,10 +33,11 @@ const ERR_INVALID_PARAMS: i64 = -32602;
 const ERR_INTERNAL_ERROR: i64 = -32603;
 
 const MCP_INITIALIZE_INSTRUCTIONS: &str = concat!(
-    "PanyaForge Beyond-Paper Second Brain & Data Factory MCP server (60 tools, 27 resources, 19 prompts). ",
+    "PanyaForge v5 Beyond-Paper Second Brain & Data Factory MCP server (62 tools, 31 resources, 19 prompts). ",
     "Call `panyaforge_brain_start` at session start to load standing rules, recent context, and relevant lessons for the current task. ",
     "Search shared memory with `panyaforge_rag_query` or `panyaforge_graph_query`, pack token-bounded evidence with `panyaforge_budget_pack`, ",
     "and persist durable decisions, preferences, or bug fixes via `panyaforge_brain_remember`. ",
+    "Use `panyaforge_hippo_graph` for Neuro-Hippocampal Dual-Graph associative recall and `panyaforge_prospective_prefetch` for Prospective Next-Hop Prefetch. ",
     "For verification, code intelligence, sync, and continuous improvement, use `panyaforge_verify_answer`, `panyaforge_code_impact`, ",
     "`panyaforge_explain_why`, `panyaforge_sync_bundle`, `panyaforge_run_benchmark`, and `panyaforge_flywheel_run`. ",
     "Read `panyaforge://brain/gaps` for open knowledge gaps and `panyaforge://brain/workflows` for guided workflows and prompt entrypoints."
@@ -2956,9 +2957,15 @@ mod tests {
                 .as_str()
                 .expect("initialize result must contain string instructions");
             for expected in [
+                "PanyaForge v5",
+                "62 tools, 31 resources, 19 prompts",
                 "panyaforge_brain_start",
                 "panyaforge_rag_query",
                 "panyaforge_graph_query",
+                "panyaforge_hippo_graph",
+                "Neuro-Hippocampal Dual-Graph",
+                "panyaforge_prospective_prefetch",
+                "Prospective Next-Hop Prefetch",
                 "panyaforge_brain_remember",
                 "panyaforge_verify_answer",
                 "panyaforge_budget_pack",

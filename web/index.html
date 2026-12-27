@@ -752,7 +752,7 @@
           <!-- Panel 6: Benchmark Suite & Self-Evolution Flywheel -->
           <article id="bp-benchmark-panel" class="card bp-panel">
             <div class="card-head">
-              <h4 data-i18n="bp.benchmark_title">Benchmark Suite &amp; Self-Evolution Flywheel</h4>
+              <h4 data-i18n="bp.benchmark_title">8-Architecture (vs HippoRAG v1/v2/v3) Benchmark Suite &amp; Self-Evolution Flywheel</h4>
             </div>
             <div class="btn-row">
               <button type="button" id="bp-bench-run-btn" class="btn btn-primary" data-i18n="bp.btn_bench_run">Run Benchmark</button>
@@ -762,6 +762,45 @@
             </div>
             <div id="bp-benchmark-chart" class="bp-bar-chart" role="img" aria-label="Benchmark comparison chart"></div>
             <div id="bp-benchmark-out" class="bp-output" role="region" aria-live="polite" data-i18n="bp.empty_state">No results yet.</div>
+          </article>
+
+          <!-- Panel 7: Neuro-Hippocampal v5 Workbench -->
+          <article id="bp-hippo-v5-panel" class="card bp-panel">
+            <div class="card-head">
+              <h4 data-i18n="bpHippoTitle">Neuro-Hippocampal v5 Workbench</h4>
+            </div>
+            <p class="lead" data-i18n="bpHippoDesc">Dual-Graph PPR, Bi-Temporal as_of Time-Travel, CA3 Latent Links, Hebbian Plasticity &amp; Prospective Prefetch</p>
+            <div class="form-grid">
+              <div class="field field-wide">
+                <input id="bp-hippo-query-input" type="text" aria-label="Query or target concept" data-i18n-placeholder="bpHippoQueryPh" placeholder="Query or target concept (EN/TH)..." autocomplete="off">
+              </div>
+              <div class="field">
+                <input id="bp-hippo-file-input" type="text" aria-label="Optional active file" data-i18n-placeholder="bpHippoFilePh" placeholder="Optional active file (e.g. src/auth.rs)" autocomplete="off">
+              </div>
+              <div class="field">
+                <input id="bp-hippo-asof-input" type="text" aria-label="Optional as_of" data-i18n-placeholder="bpHippoAsofPh" placeholder="Optional as_of (e.g. 2026-02-15)" autocomplete="off">
+              </div>
+              <div class="field">
+                <select id="bp-hippo-intent-select" aria-label="Query intent">
+                  <option value="">Auto</option>
+                  <option value="temporal">temporal</option>
+                  <option value="causal">causal</option>
+                  <option value="multi_hop">multi_hop</option>
+                  <option value="thematic">thematic</option>
+                  <option value="code_impact">code_impact</option>
+                  <option value="procedural">procedural</option>
+                  <option value="balanced">balanced</option>
+                </select>
+              </div>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="bp-hippo-wave2-btn" class="btn btn-primary" data-i18n="bpHippoWave2Btn">Wave-2 PPR</button>
+              <button type="button" id="bp-hippo-conductance-btn" class="btn btn-secondary" data-i18n="bpHippoConductanceBtn">Conductance</button>
+              <button type="button" id="bp-hippo-predict-btn" class="btn btn-secondary" data-i18n="bpHippoPredictBtn">CA3 Predict Links</button>
+              <button type="button" id="bp-hippo-plasticity-btn" class="btn btn-secondary" data-i18n="bpHippoPlasticityBtn">Plasticity Stats</button>
+              <button type="button" id="bp-hippo-prospective-btn" class="btn btn-secondary" data-i18n="bpHippoProspectiveBtn">Prospective Prefetch</button>
+            </div>
+            <div id="bp-hippo-out" class="gov-list" role="region" aria-live="polite"></div>
           </article>
         </div>
       </div>
