@@ -9,6 +9,7 @@
   const VIEW_STORAGE_KEY = 'pf_view';
   const THEME_STORAGE_KEY = 'panyaforge_theme';
   const LANG_STORAGE_KEY = 'panyaforge_lang';
+  const UX_MODE_STORAGE_KEY = 'panyaforge_ux_mode';
 
   const DEFAULT_RZ = 40;
   const DEFAULT_RX = 58;
@@ -18,6 +19,8 @@
   const KEY_STEP_RX = 5;
   const DEFAULT_FIT = 960;
   const THEMES = ['auto', 'dark', 'light'];
+  const UX_MODES = ['easy', 'guided', 'pro'];
+  const EASY_HIDDEN_TABS = new Set(['tab-preprocess', 'tab-postprocess', 'tab-explore']);
 
   const PAINTS = [
     '#2f7d6b',
@@ -47,7 +50,8 @@
 
   let rz = DEFAULT_RZ;
   let rx = DEFAULT_RX;
-  let currentTheme = 'auto';
+  let currentTheme = 'dark';
+  let currentUxMode = 'easy';
   let activeTabId = 'tab-factory';
   let lastOverview = null;
   let lastCapabilities = null;
@@ -187,6 +191,9 @@
     } catch (_err) {
       // Ignore storage quota/private-mode errors.
     }
+    if (typeof PF.updateHeroFlow === 'function') {
+      PF.updateHeroFlow();
+    }
   }
 
   function fitStage() {
@@ -196,8 +203,11 @@
     if (!width || width <= 0) return;
     const rawFit = Number(stage.dataset.fit);
     const fitBase = Number.isFinite(rawFit) && rawFit > 0 ? rawFit : DEFAULT_FIT;
-    const scale = Math.min(1, width / fitBase);
+    const scale = Math.max(0.42, Math.min(1, width / fitBase));
     document.documentElement.style.setProperty('--s', String(scale));
+    if (typeof PF.updateHeroFlow === 'function') {
+      PF.updateHeroFlow();
+    }
   }
 
   const CLICK_MOVE_THRESHOLD_PX = 6;
@@ -548,7 +558,7 @@
     } catch (_err) {
       // Ignore storage access errors.
     }
-    return 'auto';
+    return 'dark';
   }
 
   function updateThemeButton() {
@@ -605,6 +615,115 @@
     }
   }
 
+  // --- 2b. 3-Tier Experience Mode Engine (easy | guided | pro) -------------
+
+  function readSavedUxMode() {
+    try {
+      const saved = global.localStorage && global.localStorage.getItem(UX_MODE_STORAGE_KEY);
+      if (UX_MODES.includes(saved)) return saved;
+    } catch (_err) {
+      // Ignore storage access failures.
+    }
+    return 'easy';
+  }
+
+  function uxModeHintText(mode) {
+    const isTh = getLang() === 'th';
+    if (mode === 'easy') {
+      return isTh
+        ? 'โหมดง่าย — หน้าจอสะอาด โฟกัสเฉพาะหน้าหลัก สมอง AI โมเดล และฝึกโมเดล'
+        : 'Easy — clean workspace focused on Home, AI Brain, Models & Train';
+    }
+    if (mode === 'guided') {
+      return isTh
+        ? 'โหมดแนะนำ — เพิ่มเครื่องมือเตรียมข้อมูล ประเมินคุณภาพ และนำโมเดลไปใช้งาน'
+        : 'Guided — adds data preparation, quality evaluation & deployment';
+    }
+    return isTh
+      ? 'โหมดโปร — แสดงทุกแท็บและเครื่องมือขั้นสูงครบทั้งหมด'
+      : 'Pro — all tabs, pipelines & advanced controls visible';
+  }
+
+  function updateUxModeUI() {
+    document.querySelectorAll('#ux-mode-switcher button[data-ux-mode]').forEach((btn) => {
+      const isActive = btn.dataset.uxMode === currentUxMode;
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    });
+    const hint = document.getElementById('ux-mode-hint');
+    if (hint) {
+      hint.textContent = uxModeHintText(currentUxMode);
+    }
+  }
+
+  function isTabHiddenForUxMode(tabId, mode) {
+    if (!tabId || tabId === 'tab-factory') return false;
+    const btn =
+      document.querySelector(`.tab-btn[data-tab="${tabId}"]`) ||
+      document.getElementById(`tab-btn-${tabId.replace(/^tab-/, '')}`);
+    if (btn) {
+      if (btn.hidden) return true;
+      const minMode = btn.dataset && (btn.dataset.uxMin || btn.dataset.uxTier || btn.dataset.uxMode);
+      if (minMode === 'pro' && mode !== 'pro') return true;
+      if (minMode === 'guided' && mode === 'easy') return true;
+      if (btn.classList.contains('ux-pro-only') && mode !== 'pro') return true;
+      if (btn.classList.contains('ux-guided-only') && mode === 'easy') return true;
+      if (typeof global.getComputedStyle === 'function') {
+        try {
+          if (global.getComputedStyle(btn).display === 'none') return true;
+        } catch (_err) {
+          // Ignore computed style failures in headless harnesses.
+        }
+      }
+    }
+    if (mode === 'easy' && EASY_HIDDEN_TABS.has(tabId)) return true;
+    return false;
+  }
+
+  function setUxMode(mode) {
+    const normalized = UX_MODES.includes(mode) ? mode : 'easy';
+    currentUxMode = normalized;
+    if (document.documentElement) {
+      document.documentElement.dataset.uxMode = normalized;
+    }
+    try {
+      if (global.localStorage) {
+        global.localStorage.setItem(UX_MODE_STORAGE_KEY, normalized);
+      }
+    } catch (_err) {
+      // Ignore storage errors.
+    }
+    updateUxModeUI();
+    if (isTabHiddenForUxMode(activeTabId, normalized)) {
+      switchTab('tab-factory');
+    } else if (activeTabId === 'tab-factory' && typeof PF.updateHeroFlow === 'function') {
+      if (typeof global.requestAnimationFrame === 'function') {
+        global.requestAnimationFrame(() => PF.updateHeroFlow());
+      } else {
+        PF.updateHeroFlow();
+      }
+    }
+    dispatchEvent('pf:uxmodechange', { mode: normalized });
+    return normalized;
+  }
+
+  function initUxModeSwitcher() {
+    const switcher = document.getElementById('ux-mode-switcher');
+    if (switcher && !switcher.dataset.pfUxBound) {
+      switcher.dataset.pfUxBound = '1';
+      switcher.addEventListener('click', (e) => {
+        const target =
+          e.target && typeof e.target.closest === 'function'
+            ? e.target.closest('button[data-ux-mode]')
+            : null;
+        if (!target || !switcher.contains(target)) return;
+        const nextMode = target.dataset.uxMode;
+        if (nextMode) setUxMode(nextMode);
+      });
+    }
+    setUxMode(readSavedUxMode());
+  }
+
   // --- 3. Language Toggle (#btn-lang-toggle) -------------------------------
 
   function updateLangButton() {
@@ -623,10 +742,14 @@
   function handleLanguageChanged() {
     updateLangButton();
     updateThemeButton();
+    updateUxModeUI();
     updateConnBadge();
     formatRelativeTimes(document);
     if (lastOverview) {
       renderOverview(lastOverview);
+    }
+    if (typeof PF.refreshHeroBrainLabels === 'function') {
+      PF.refreshHeroBrainLabels();
     }
   }
 
@@ -780,13 +903,18 @@
       btn.addEventListener('keydown', (e) => {
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
         e.preventDefault();
-        const idx = tabBtns.indexOf(btn);
-        let nextIdx = idx;
-        if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabBtns.length;
-        else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabBtns.length) % tabBtns.length;
+        const visibleBtns = tabBtns.filter((b) => {
+          const tid = resolveTabId(b.dataset.tab || b.getAttribute('aria-controls'));
+          return !isTabHiddenForUxMode(tid, currentUxMode);
+        });
+        const navBtns = visibleBtns.length ? visibleBtns : tabBtns;
+        const idx = navBtns.indexOf(btn);
+        let nextIdx = idx >= 0 ? idx : 0;
+        if (e.key === 'ArrowRight') nextIdx = (nextIdx + 1) % navBtns.length;
+        else if (e.key === 'ArrowLeft') nextIdx = (nextIdx - 1 + navBtns.length) % navBtns.length;
         else if (e.key === 'Home') nextIdx = 0;
-        else if (e.key === 'End') nextIdx = tabBtns.length - 1;
-        const nextBtn = tabBtns[nextIdx];
+        else if (e.key === 'End') nextIdx = navBtns.length - 1;
+        const nextBtn = navBtns[nextIdx];
         if (nextBtn) {
           nextBtn.focus();
           const target = nextBtn.dataset.tab || nextBtn.getAttribute('aria-controls');
@@ -1390,6 +1518,1404 @@
     });
   }
 
+  // --- 7. Interactive 3D WebGL Neural Brain Hero & SVG Flow Bridge ---------
+
+  function initHeroBrain() {
+    const cv = document.getElementById('hero-brain-canvas');
+    const namesEl = document.getElementById('hero-brain-names');
+    const cardEl = document.getElementById('hero-brain-card');
+    const selectEl = document.getElementById('hero-brain-select');
+    const spinBtn = document.getElementById('hero-brain-spin');
+    const zoomInBtn = document.getElementById('hero-brain-zoom-in');
+    const zoomOutBtn = document.getElementById('hero-brain-zoom-out');
+    const resetBtn = document.getElementById('hero-brain-reset');
+    const closeBtn = document.getElementById('hero-brain-card-close');
+    const openFullBtn = document.getElementById('hero-open-brain-btn');
+    const countEl = document.getElementById('hero-brain-count');
+    const heroWrap = document.getElementById('hero-both');
+    if (!cv || !namesEl) return;
+
+    const stillMq =
+      typeof global.matchMedia === 'function'
+        ? global.matchMedia('(prefers-reduced-motion: reduce)')
+        : { matches: false };
+
+    const STARTER_NODES = [
+      { id: 'n0', title: 'Dual-Graph PPR', type: 'architecture', desc: 'Bipartite Phrase + Passage + Triple + Synonymy dual-graph with deterministic Recognition Memory.' },
+      { id: 'n1', title: 'Wave-2 Inhibitory', type: 'retrieval', desc: 'Iterative evidence-sufficiency second wave suppressing saturated top hits to uncover hop-2 bridges.' },
+      { id: 'n2', title: 'Hebbian Plasticity', type: 'memory', desc: 'Soft-bounded BCM/Oja LTP (<=2.20x) and LTD (>=0.25x) with Ebbinghaus homeostatic decay.' },
+      { id: 'n3', title: 'Prospective Prefetch', type: 'memory', desc: 'Anticipatory next-hop context brief combining Wave-2, ADRs, standing rules, and blast radius.' },
+      { id: 'n4', title: 'CA3 Link Prediction', type: 'graphrag', desc: 'Structural Adamic-Adar, Resource Allocation & Synonym-Triangle latent bridge completion.' },
+      { id: 'n5', title: 'Bi-Temporal as_of', type: 'temporal', desc: 'Point-in-time belief rewind inside PPR conductance with supersession restoration.' },
+      { id: 'n6', title: 'MCP Hub (62 Tools)', type: 'mcp', desc: 'Universal stdio + Streamable HTTP MCP server for 12 local & 10 remote VPS AI clients.' },
+      { id: 'n7', title: 'Claude Code', type: 'agent', desc: 'Connected AI coding agent sharing rules, memories, and transcripts in real time.' },
+      { id: 'n8', title: 'Codex', type: 'agent', desc: 'Connected AI engineering agent recalling standing rules and code impact.' },
+      { id: 'n9', title: 'Gemini CLI', type: 'agent', desc: 'Connected multimodal AI agent querying Neuro-Hippocampal RAG via MCP.' },
+      { id: 'n10', title: 'Standing Rules', type: 'decision', desc: 'Pinned cross-client preferences and architecture decisions enforced automatically.' },
+      { id: 'n11', title: 'Fine-Tuning Foundry', type: 'training', desc: '15 paradigms x 9 backends transforming Second Brain data into local specialized models.' },
+    ];
+    const STARTER_LINKS = [
+      [0, 1], [0, 2], [0, 4], [0, 5], [1, 3], [1, 4], [2, 10], [3, 6],
+      [6, 7], [6, 8], [6, 9], [7, 10], [8, 10], [9, 5], [10, 11], [0, 11],
+    ];
+
+    // Deterministic anatomical 6-lobe cortical fold cloud (exact spirit of web.py)
+    let rngSeed = 20261223;
+    const rand = () => {
+      rngSeed = (rngSeed + 0x6d2b79f5) | 0;
+      let t = Math.imul(rngSeed ^ (rngSeed >>> 15), 1 | rngSeed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+
+    const PARTS = [
+      { c: [0, 0.1, 0.02], r: [0.6, 0.47, 0.76], n: 980, lobe: 1 },
+      { c: [0, 0.03, 0.42], r: [0.5, 0.39, 0.42], n: 380, lobe: 0 },
+      { c: [0, 0.05, -0.5], r: [0.47, 0.37, 0.36], n: 300, lobe: 2 },
+      { c: [0.4, -0.2, 0.14], r: [0.22, 0.19, 0.44], n: 185, lobe: 3 },
+      { c: [-0.4, -0.2, 0.14], r: [0.22, 0.19, 0.44], n: 185, lobe: 3 },
+      { c: [0, -0.33, -0.5], r: [0.4, 0.19, 0.26], n: 280, lobe: 4 },
+      { c: [0, -0.54, -0.2], r: [0.1, 0.24, 0.1], n: 70, lobe: 5 },
+    ];
+    const LOBE_COLORS = [
+      [1.0, 0.48, 0.1],
+      [0.33, 0.6, 1.0],
+      [0.22, 0.86, 0.8],
+      [0.72, 0.55, 1.0],
+      [1.0, 0.8, 0.35],
+      [0.85, 0.9, 1.0],
+    ];
+    const fold = (p) =>
+      Math.sin(13 * p[2] + 2.6 * Math.sin(6.5 * p[1] + 3 * p[0]) + 1.8 * Math.sin(9 * p[0] - 4 * p[1]));
+    const inside = (p, q) => {
+      let s = 0;
+      for (let k = 0; k < 3; k++) s += ((p[k] - q.c[k]) / (q.r[k] * 0.97)) ** 2;
+      return s < 1;
+    };
+    const dist2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
+
+    const cells = [];
+    for (const part of PARTS) {
+      for (let made = 0, guard = 0; made < part.n && guard < part.n * 60; guard++) {
+        const u = rand() * 2 - 1;
+        const th = rand() * 6.2832;
+        const sr = Math.sqrt(Math.max(0, 1 - u * u));
+        const shell = rand() < 0.8 ? 1 : 0.35 + 0.6 * Math.cbrt(rand());
+        const p = [
+          part.c[0] + part.r[0] * sr * Math.cos(th) * shell,
+          part.c[1] + part.r[1] * u * shell,
+          part.c[2] + part.r[2] * sr * Math.sin(th) * shell,
+        ];
+        if (shell === 1 && PARTS.some((q) => q !== part && inside(p, q))) continue;
+        if (part.lobe <= 2) {
+          if (p[1] > -0.02 && Math.abs(p[0]) < 0.036) continue;
+          p[1] -= 0.17 * Math.exp((-p[0] * p[0]) / 0.0072) * Math.max(0, p[1] + 0.1);
+          if (p[1] < -0.22) p[1] = -0.22 + (p[1] + 0.22) * 0.4;
+        }
+        if (shell === 1 && part.lobe <= 3 && Math.abs(fold(p)) < 0.36) continue;
+        cells.push({
+          p,
+          surf: shell === 1,
+          lobe: part.lobe > 2 ? part.lobe : p[2] > 0.24 ? 0 : p[2] < -0.36 ? 2 : 1,
+        });
+        made++;
+      }
+    }
+
+    // Fast 3D spatial bucket hash (cellSize = 0.17, 27-neighbor lookup -> <2ms)
+    const web = [];
+    {
+      const seen = new Set();
+      const N = cells.length;
+      const cellSize = 0.17;
+      const invCell = 1 / cellSize;
+      const buckets = new Map();
+      const bucketKey = (gx, gy, gz) => ((gx + 64) << 14) | ((gy + 64) << 7) | (gz + 64);
+
+      for (let i = 0; i < N; i += 2) {
+        const p = cells[i].p;
+        const bk = bucketKey(
+          Math.floor(p[0] * invCell),
+          Math.floor(p[1] * invCell),
+          Math.floor(p[2] * invCell)
+        );
+        let list = buckets.get(bk);
+        if (!list) {
+          list = [];
+          buckets.set(bk, list);
+        }
+        list.push(i);
+      }
+
+      for (let i = 0; i < N; i += 2) {
+        const p = cells[i].p;
+        const gx = Math.floor(p[0] * invCell);
+        const gy = Math.floor(p[1] * invCell);
+        const gz = Math.floor(p[2] * invCell);
+        const best = [];
+        for (let dx = -1; dx <= 1; dx++) {
+          for (let dy = -1; dy <= 1; dy++) {
+            for (let dz = -1; dz <= 1; dz++) {
+              const list = buckets.get(bucketKey(gx + dx, gy + dy, gz + dz));
+              if (!list) continue;
+              for (let m = 0; m < list.length; m++) {
+                const j = list[m];
+                if (j === i) continue;
+                const d = dist2(p, cells[j].p);
+                if (d < 0.028) best.push([d, j]);
+              }
+            }
+          }
+        }
+        best.sort((a, b) => a[0] - b[0]);
+        const limit = Math.min(4, best.length);
+        for (let k = 0; k < limit; k++) {
+          const j = best[k][1];
+          const key = (i < j ? i : j) * N + (i < j ? j : i);
+          if (!seen.has(key)) {
+            seen.add(key);
+            web.push([i, j]);
+          }
+        }
+      }
+    }
+
+    const surfCells = cells.filter((c) => c.surf && c.lobe < 5);
+
+    let nodes = [];
+    let links = [];
+    let near = [];
+    let deg = [];
+    let at = [];
+    let nodeLobe = [];
+    let lines = [];
+    let busyOrder = [];
+    let tags = [];
+    let sel = -1;
+    let over = -1;
+    let isLiveGraph = false;
+
+    const VIEW = { yaw: -1.18, pitch: 0.2, dist: 3.35 };
+    let yaw = VIEW.yaw;
+    let pitch = VIEW.pitch;
+    let dist = VIEW.dist;
+    let goal = null;
+    let spin = !stillMq.matches;
+    let W = 1;
+    let H = 1;
+    let px = 1;
+    let F = [1, 1];
+    let M = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    let clock = 0;
+    let lastTs = 0;
+    let queued = false;
+
+    let gl = null;
+    let ctx2d = null;
+    let P1 = null;
+    let P2 = null;
+    let buffers = {};
+    let isSoftwareGl = false;
+    let slowFrames = 0;
+    let frameTimer = null;
+    let flowBeads = [];
+    const FLOW_SAMPLES = 24;
+    const flowCache = {
+      toBrainLen: 0,
+      toAgentsLen: 0,
+      toBrainPts: [],
+      toAgentsPts: [],
+    };
+    let lastBeadAnimateMs = 0;
+
+    const tint = (c, k) => [c[0] * k, c[1] * k, c[2] * k];
+    const HOT = [1.0, 0.56, 0.1];
+    const WHITE = [0.92, 0.96, 1.0];
+
+    function updateSpinLabel() {
+      if (!spinBtn) return;
+      const isTh = getLang() === 'th';
+      spinBtn.textContent = spin
+        ? isTh
+          ? 'หยุดหมุน'
+          : 'Pause spin'
+        : isTh
+          ? 'หมุนต่อ'
+          : 'Spin';
+    }
+
+    function updateHeroCountText(totalEntities, totalEdges, totalCommunities) {
+      if (!countEl) return;
+      if (!isLiveGraph || !totalEntities) {
+        countEl.textContent = '';
+        return;
+      }
+      const isTh = getLang() === 'th';
+      countEl.textContent = isTh
+        ? ` เชื่อมกับสมองที่มี ${fmtInt(totalEntities)} โหนด, ${fmtInt(totalEdges)} ลิงก์, ${fmtInt(totalCommunities)} กลุ่มความรู้`
+        : ` Connected to your AI brain with ${fmtInt(totalEntities)} nodes, ${fmtInt(totalEdges)} links, and ${fmtInt(totalCommunities)} communities.`;
+    }
+
+    let lastGraphStats = { entities: 0, edges: 0, communities: 0 };
+
+    function setGraphData(rawNodes, rawLinks, stats) {
+      nodes = rawNodes.slice(0, 80);
+      links = rawLinks.filter(([a, b]) => a >= 0 && b >= 0 && a < nodes.length && b < nodes.length && a !== b);
+      const n = nodes.length;
+      near = nodes.map(() => new Map());
+      deg = nodes.map(() => 0);
+      for (const [a, b, rel] of links) {
+        if (!near[a].has(b)) near[a].set(b, rel || '');
+        if (!near[b].has(a)) near[b].set(a, rel || '');
+        deg[a]++;
+        deg[b]++;
+      }
+
+      // Spread nodes evenly over outer cortical surface, linked neighbors close together
+      at = [];
+      nodeLobe = [];
+      if (n > 0 && surfCells.length > 0) {
+        const want = Math.min(surfCells.length, Math.ceil(n * 1.15) + 6);
+        const far = surfCells.map(() => 9);
+        const spots = [];
+        let startIdx = surfCells.findIndex((c) => c.lobe === 1 && c.p[0] > 0.4);
+        if (startIdx < 0) startIdx = 0;
+        let idx = startIdx;
+        while (spots.length < want) {
+          spots.push(surfCells[idx]);
+          let top = 0;
+          for (let j = 0; j < surfCells.length; j++) {
+            const d = dist2(surfCells[j].p, surfCells[idx].p);
+            if (d < far[j]) far[j] = d;
+            if (far[j] > far[top]) top = j;
+          }
+          idx = top;
+        }
+        let free = spots.slice();
+        const order = nodes.map((_, i) => i).sort((a, b) => deg[b] - deg[a] || a - b);
+        for (const i of order) {
+          if (!free.length) free = spots.slice();
+          const placedNeighbors = [...near[i].keys()].filter((j) => at[j]);
+          let pickIdx = 0;
+          if (placedNeighbors.length > 0) {
+            const q = [0, 0, 0];
+            for (const j of placedNeighbors) {
+              q[0] += at[j][0] / placedNeighbors.length;
+              q[1] += at[j][1] / placedNeighbors.length;
+              q[2] += at[j][2] / placedNeighbors.length;
+            }
+            for (let j = 1; j < free.length; j++) {
+              if (dist2(free[j].p, q) < dist2(free[pickIdx].p, q)) pickIdx = j;
+            }
+          }
+          const chosen = free.splice(pickIdx, 1)[0];
+          at[i] = chosen.p.map((v) => v * 1.03);
+          nodeLobe[i] = chosen.lobe;
+        }
+      }
+
+      lines = links.map(([a, b]) => [at[a], at[b], a, b]).filter((l) => l[0] && l[1]);
+      busyOrder = nodes
+        .map((_, i) => i)
+        .sort((a, b) => deg[b] - deg[a] || a - b)
+        .slice(0, 48);
+
+      if (selectEl) {
+        const isTh = getLang() === 'th';
+        selectEl.replaceChildren();
+        const defOpt = document.createElement('option');
+        defOpt.value = '';
+        defOpt.textContent = isTh ? 'เลือกโน้ต' : 'Pick a node';
+        selectEl.appendChild(defOpt);
+        nodes
+          .map((o, i) => [o.title, i])
+          .sort((a, b) => String(a[0]).localeCompare(String(b[0]), isTh ? 'th' : 'en'))
+          .forEach(([title, i]) => {
+            const opt = document.createElement('option');
+            opt.value = String(i);
+            opt.textContent = title;
+            selectEl.appendChild(opt);
+          });
+      }
+
+      sel = -1;
+      over = -1;
+      if (cardEl) cardEl.hidden = true;
+      lastGraphStats = stats || { entities: n, edges: links.length, communities: 0 };
+      updateHeroCountText(lastGraphStats.entities, lastGraphStats.edges, lastGraphStats.communities);
+      paintBuffers();
+      rebuildLabels();
+      wake();
+    }
+
+    function initWebGL() {
+      try {
+        gl = cv.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: true });
+      } catch (_err) {
+        gl = null;
+      }
+      if (!gl) {
+        try {
+          ctx2d = cv.getContext('2d');
+        } catch (_err) {
+          ctx2d = null;
+        }
+        return;
+      }
+      // Detect software WebGL (SwiftShader / llvmpipe / headless) so we drop DPR & throttle FPS
+      // instead of saturating the main thread and starving clicks/compositor.
+      try {
+        const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+        const rStr = dbg
+          ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '')
+          : String(gl.getParameter(gl.RENDERER) || '');
+        isSoftwareGl = /swiftshader|llvmpipe|softpipe|software|mesa offscreen|basic render/i.test(rStr);
+      } catch (_err) {
+        isSoftwareGl = false;
+      }
+      const VERT =
+        'attribute vec3 p;attribute vec3 c;attribute float s;uniform mat3 r;uniform vec2 f;uniform float d,px,t;varying vec3 v;' +
+        'void main(){vec3 e=r*p;float z=d-e.z;gl_Position=vec4(e.xy*f,0.,z);' +
+        'v=c*clamp(.52+e.z*.42,.15,1.)*(.88+.12*sin(t*2.2+p.x*90.+p.y*50.));gl_PointSize=min(s*px*3.2/z,84.*px);}';
+      const DOT =
+        'precision mediump float;varying vec3 v;void main(){vec2 q=gl_PointCoord*2.-1.;float d=dot(q,q);if(d>1.)discard;' +
+        'vec3 c=v*(.85*exp(-d*4.5)+1.15*exp(-d*36.));gl_FragColor=vec4(c,max(c.r,max(c.g,c.b)));}';
+      const LINE =
+        'precision mediump float;varying vec3 v;void main(){gl_FragColor=vec4(v,max(v.r,max(v.g,v.b)));}';
+
+      const makeProg = (fs) => {
+        const prog = gl.createProgram();
+        for (const [type, src] of [
+          [gl.VERTEX_SHADER, VERT],
+          [gl.FRAGMENT_SHADER, fs],
+        ]) {
+          const sh = gl.createShader(type);
+          gl.shaderSource(sh, src);
+          gl.compileShader(sh);
+          gl.attachShader(prog, sh);
+        }
+        gl.bindAttribLocation(prog, 0, 'p');
+        gl.bindAttribLocation(prog, 1, 'c');
+        gl.bindAttribLocation(prog, 2, 's');
+        gl.linkProgram(prog);
+        if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+          throw new Error(gl.getProgramInfoLog(prog) || 'shader link error');
+        }
+        prog.u = {};
+        for (const u of ['r', 'f', 'd', 'px', 't']) prog.u[u] = gl.getUniformLocation(prog, u);
+        return prog;
+      };
+
+      try {
+        buffers = {};
+        P1 = makeProg(DOT);
+        P2 = makeProg(LINE);
+        gl.disable(gl.DEPTH_TEST);
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ONE);
+        gl.clearColor(0, 0, 0, 0);
+        fillBuf(
+          'cells',
+          cells.flatMap((c) => [...c.p, ...tint(LOBE_COLORS[c.lobe], 0.34), 7.5])
+        );
+        fillBuf(
+          'web',
+          web.flatMap(([i, j]) => [
+            ...cells[i].p,
+            ...tint(LOBE_COLORS[cells[i].lobe], 0.095),
+            0,
+            ...cells[j].p,
+            ...tint(LOBE_COLORS[cells[j].lobe], 0.095),
+            0,
+          ])
+        );
+      } catch (_err) {
+        gl = null;
+        try {
+          ctx2d = cv.getContext('2d');
+        } catch (_e2) {
+          ctx2d = null;
+        }
+      }
+    }
+
+    function fillBuf(name, data) {
+      if (!gl) return;
+      const b = buffers[name] || (buffers[name] = { id: gl.createBuffer(), n: 0 });
+      b.n = data.length / 7;
+      gl.bindBuffer(gl.ARRAY_BUFFER, b.id);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.DYNAMIC_DRAW);
+    }
+
+    function drawBuf(prog, name, mode) {
+      const b = buffers[name];
+      if (!gl || !b || !b.n) return;
+      gl.bindBuffer(gl.ARRAY_BUFFER, b.id);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 28, 12);
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 28, 24);
+      gl.drawArrays(mode, 0, b.n);
+    }
+
+    function paintBuffers() {
+      if (!gl) return;
+      const n = nodes.length;
+      const crowd = Math.min(1, Math.sqrt(70 / Math.max(n, 1)));
+      const thin = Math.min(1, Math.sqrt(90 / Math.max(lines.length, 1)));
+      const pts = [];
+      const ls = [];
+      const mine = sel >= 0 ? near[sel] : null;
+      const isLit = (i) => !mine || i === sel || mine.has(i);
+
+      for (let i = 0; i < n; i++) {
+        if (!at[i]) continue;
+        const base = LOBE_COLORS[nodeLobe[i] || 1];
+        const col = i === sel ? HOT : base.map((x, k) => x * 0.62 + WHITE[k] * 0.38);
+        const sz = (17 + 7 * Math.sqrt(Math.min(deg[i], 16))) * (0.48 + 0.52 * crowd) * (i === sel ? 1.4 : 1);
+        pts.push(...at[i], ...tint(col, isLit(i) ? 1.25 : 0.28), sz);
+      }
+      for (const [a, b, i, j] of lines) {
+        const lit = mine && (i === sel || j === sel);
+        const col = tint(lit ? HOT : [0.36, 0.62, 1.0], lit ? 0.98 : mine ? 0.1 : 0.9 * thin);
+        ls.push(...a, ...col, 0, ...b, ...col, 0);
+      }
+      fillBuf('notes', pts);
+      fillBuf('links', ls);
+    }
+
+    function project(p) {
+      const x = M[0] * p[0] + M[1] * p[1] + M[2] * p[2];
+      const y = M[3] * p[0] + M[4] * p[1] + M[5] * p[2];
+      const z = M[6] * p[0] + M[7] * p[1] + M[8] * p[2];
+      const d = dist - z;
+      return [(x * F[0] / d + 1) * W * 0.5, (1 - y * F[1] / d) * H * 0.5, z];
+    }
+
+    function rebuildLabels() {
+      const ids = [];
+      const seen = new Set();
+      const push = (i) => {
+        if (i >= 0 && i < nodes.length && !seen.has(i)) {
+          seen.add(i);
+          ids.push(i);
+        }
+      };
+      push(sel);
+      push(over);
+      if (sel >= 0 && near[sel]) {
+        let count = 0;
+        for (const j of near[sel].keys()) {
+          push(j);
+          if (++count >= 8) break;
+        }
+      } else {
+        for (const i of busyOrder) push(i);
+      }
+      namesEl.replaceChildren();
+      tags = ids.map((i) => {
+        const el = document.createElement('span');
+        el.textContent = nodes[i].title;
+        if (i === sel || i === over) el.className = 'on';
+        namesEl.appendChild(el);
+        return { i, el, w: el.offsetWidth || 90, h: el.offsetHeight || 24 };
+      });
+    }
+
+    function placeLabels() {
+      const used = [];
+      let room = sel >= 0 ? 12 : 9;
+      for (const t of tags) {
+        if (!at[t.i]) continue;
+        const [x, y, z] = project(at[t.i]);
+        const l = Math.max(6, Math.min(W - t.w - 6, x + 12));
+        const top = y - t.h * 0.5;
+        const must = t.i === sel || t.i === over;
+        const ok =
+          must ||
+          (room > 0 &&
+            z > 0.02 &&
+            top > 6 &&
+            top + t.h < H - 6 &&
+            !used.some(
+              (u) => l < u[0] + u[2] + 6 && u[0] < l + t.w + 6 && top < u[1] + u[3] + 4 && u[1] < top + t.h + 4
+            ));
+        t.el.style.visibility = ok ? 'visible' : 'hidden';
+        if (ok) {
+          room--;
+          used.push([l, top, t.w, t.h]);
+          t.el.style.transform = `translate(${l.toFixed(1)}px,${top.toFixed(1)}px)`;
+        }
+      }
+    }
+
+    function chooseNode(idx) {
+      sel = idx >= 0 && idx < nodes.length ? idx : -1;
+      if (selectEl) selectEl.value = sel >= 0 ? String(sel) : '';
+      if (cardEl) {
+        if (sel < 0) {
+          cardEl.hidden = true;
+        } else {
+          const node = nodes[sel];
+          const titleEl = document.getElementById('hero-brain-card-title');
+          const metaEl = document.getElementById('hero-brain-card-meta');
+          const descEl = document.getElementById('hero-brain-card-desc');
+          const linksEl = document.getElementById('hero-brain-card-links');
+          if (titleEl) titleEl.textContent = node.title;
+          if (metaEl) metaEl.textContent = node.type ? `${node.type} · ${deg[sel]} links` : `${deg[sel]} links`;
+          if (descEl) descEl.textContent = node.desc || '';
+          if (linksEl) {
+            linksEl.replaceChildren();
+            for (const [j, rel] of near[sel].entries()) {
+              const li = document.createElement('li');
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.textContent = rel ? `${nodes[j].title} (${rel})` : nodes[j].title;
+              btn.addEventListener('click', () => chooseNode(j));
+              li.appendChild(btn);
+              linksEl.appendChild(li);
+            }
+          }
+          cardEl.hidden = false;
+          if (at[sel]) {
+            const p = at[sel];
+            goal = {
+              yaw: -Math.atan2(p[0], p[2]),
+              pitch: Math.max(-1.0, Math.min(1.0, Math.asin(Math.max(-0.95, Math.min(0.95, p[1] / (Math.hypot(p[0], p[1], p[2]) || 1)))))),
+              dist: 2.55,
+            };
+          }
+        }
+      }
+      paintBuffers();
+      rebuildLabels();
+      wake();
+    }
+
+    function sampleFlowPath(pathEl, p1, mx, my, p2, count) {
+      let totalLen = 0;
+      const pts = [];
+      try {
+        if (
+          pathEl &&
+          typeof pathEl.getTotalLength === 'function' &&
+          typeof pathEl.getPointAtLength === 'function'
+        ) {
+          totalLen = pathEl.getTotalLength();
+          if (totalLen > 1) {
+            for (let s = 0; s < count; s++) {
+              const frac = count > 1 ? s / (count - 1) : 0;
+              const pt = pathEl.getPointAtLength(frac * totalLen);
+              pts.push([pt.x, pt.y]);
+            }
+            return { len: totalLen, pts };
+          }
+        }
+      } catch (_err) {
+        // Fallback to analytical quadratic Bezier sampling in non-browser harnesses.
+      }
+      for (let s = 0; s < count; s++) {
+        const t = count > 1 ? s / (count - 1) : 0;
+        const u = 1 - t;
+        pts.push([
+          u * u * p1[0] + 2 * u * t * mx + t * t * p2[0],
+          u * u * p1[1] + 2 * u * t * my + t * t * p2[1],
+        ]);
+      }
+      totalLen = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+      return { len: totalLen, pts };
+    }
+
+    // Geometry layout only — called on init, resize, tab switch, and applyView() (never per rAF frame)
+    function layoutFlowPaths() {
+      const svg = document.getElementById('hero-flow-svg');
+      const toBrain = document.getElementById('hero-flow-to-brain');
+      const toAgents = document.getElementById('hero-flow-to-agents');
+      const keepEl = document.getElementById('hero-say-keep');
+      const recallEl = document.getElementById('hero-say-recall');
+      if (!svg || !heroWrap || !toBrain || !toAgents || !keepEl || !recallEl) return;
+
+      const wrapRect = heroWrap.getBoundingClientRect();
+      if (!wrapRect.width || !wrapRect.height) return;
+      const cvRect = cv.getBoundingClientRect();
+      if (!cvRect.width || !cvRect.height) return;
+
+      const stacked = cvRect.left - wrapRect.left < 40;
+      const midOf = (selector, fallbackX, fallbackY) => {
+        const el = heroWrap.querySelector(selector);
+        if (!el) return [fallbackX, fallbackY];
+        const r = el.getBoundingClientRect();
+        if (!r.width && !r.height) return [fallbackX, fallbackY];
+        return [(r.left + r.right) * 0.5 - wrapRect.left, (r.top + r.bottom) * 0.5 - wrapRect.top];
+      };
+
+      const cx = cvRect.left - wrapRect.left + cvRect.width * 0.5;
+      const cy = cvRect.top - wrapRect.top + cvRect.height * 0.5;
+      const span = Math.min(cvRect.width, cvRect.height) * 0.34;
+
+      const aBase = midOf('.brain-vault, .zone', wrapRect.width * 0.38, wrapRect.height * 0.72);
+      const a = stacked
+        ? [wrapRect.width * 0.45, Math.min(wrapRect.height * 0.46, aBase[1])]
+        : [Math.max(aBase[0] + 64, wrapRect.width * 0.43), Math.min(wrapRect.height - 96, aBase[1] + 22)];
+      const b = stacked ? [cx - span * 0.25, cy - span * 0.9] : [cx - span * 0.85, cy + span * 0.35];
+      const c = stacked ? [cx + span * 0.55, cy - span * 0.8] : [cx - span * 0.55, cy - span * 0.85];
+      const d = midOf('.stage .tag', wrapRect.width * 0.16, wrapRect.height * 0.26);
+      d[1] = Math.max(26, d[1] - 18);
+
+      const bend = (p1, p2, sag) => {
+        const mx = (p1[0] + p2[0]) * 0.5;
+        const my = (p1[1] + p2[1]) * 0.5 + sag;
+        return {
+          mx,
+          my,
+          d: `M${p1[0].toFixed(1)} ${p1[1].toFixed(1)} Q${mx.toFixed(1)} ${my.toFixed(1)} ${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`,
+          mid: [0.25 * p1[0] + 0.5 * mx + 0.25 * p2[0], 0.25 * p1[1] + 0.5 * my + 0.25 * p2[1]],
+        };
+      };
+
+      const lowerArc = bend(a, b, stacked ? 18 : 34);
+      const upperArc = bend(c, d, stacked ? -22 : -46);
+      toBrain.setAttribute('d', lowerArc.d);
+      toAgents.setAttribute('d', upperArc.d);
+
+      const brainSample = sampleFlowPath(toBrain, a, lowerArc.mx, lowerArc.my, b, FLOW_SAMPLES);
+      const agentsSample = sampleFlowPath(toAgents, c, upperArc.mx, upperArc.my, d, FLOW_SAMPLES);
+      flowCache.toBrainLen = brainSample.len;
+      flowCache.toBrainPts = brainSample.pts;
+      flowCache.toAgentsLen = agentsSample.len;
+      flowCache.toAgentsPts = agentsSample.pts;
+
+      const placePill = (el, pt) => {
+        const w = el.offsetWidth || 180;
+        const h = el.offsetHeight || 32;
+        const left = Math.max(12, Math.min(wrapRect.width - w - 12, pt[0] - w * 0.5));
+        const top = Math.max(10, Math.min(wrapRect.height - h - 54, pt[1] - h * 0.5));
+        el.style.transform = `translate(${left.toFixed(1)}px,${top.toFixed(1)}px)`;
+      };
+      placePill(keepEl, lowerArc.mid);
+      placePill(recallEl, upperArc.mid);
+
+      if (!stillMq.matches && !flowBeads.length) {
+        const ns = 'http://www.w3.org/2000/svg';
+        for (const [track, color] of [
+          ['toBrain', '#ffb020'],
+          ['toAgents', '#7fb0ff'],
+        ]) {
+          for (let k = 0; k < 3; k++) {
+            const dot = document.createElementNS(ns, 'circle');
+            dot.setAttribute('r', '3.5');
+            dot.setAttribute('fill', color);
+            svg.appendChild(dot);
+            flowBeads.push({ dot, track, phase: k / 3 });
+          }
+        }
+      }
+      animateFlowBeads(0, true);
+    }
+
+    // Zero DOM geometry reads — cheap linear interpolation over cached path samples (~30fps)
+    function animateFlowBeads(now, force) {
+      if (stillMq.matches || !flowBeads.length) return;
+      if (!force && now && now - lastBeadAnimateMs < 33) return;
+      if (now) lastBeadAnimateMs = now;
+      for (let i = 0; i < flowBeads.length; i++) {
+        const bead = flowBeads[i];
+        const pts = bead.track === 'toBrain' ? flowCache.toBrainPts : flowCache.toAgentsPts;
+        const len = bead.track === 'toBrain' ? flowCache.toBrainLen : flowCache.toAgentsLen;
+        if (len <= 1 || pts.length < 2) continue;
+        const raw = (clock * 0.14 + bead.phase) % 1;
+        const frac = raw < 0 ? raw + 1 : raw;
+        const scaled = frac * (pts.length - 1);
+        const idx = Math.floor(scaled);
+        const next = idx + 1 < pts.length ? idx + 1 : idx;
+        const alpha = scaled - idx;
+        const x = pts[idx][0] + (pts[next][0] - pts[idx][0]) * alpha;
+        const y = pts[idx][1] + (pts[next][1] - pts[idx][1]) * alpha;
+        bead.dot.setAttribute('cx', x.toFixed(1));
+        bead.dot.setAttribute('cy', y.toFixed(1));
+      }
+    }
+
+    function draw2DFallback() {
+      if (!ctx2d) return;
+      ctx2d.clearRect(0, 0, cv.width, cv.height);
+      ctx2d.save();
+      ctx2d.scale(px, px);
+      for (const c of cells) {
+        const [x, y, z] = project(c.p);
+        const alpha = Math.max(0.12, Math.min(0.65, 0.32 + z * 0.28));
+        const col = LOBE_COLORS[c.lobe];
+        ctx2d.fillStyle = `rgba(${Math.round(col[0] * 255)},${Math.round(col[1] * 255)},${Math.round(col[2] * 255)},${alpha.toFixed(2)})`;
+        ctx2d.fillRect(x, y, 1.8, 1.8);
+      }
+      ctx2d.lineWidth = 1;
+      ctx2d.strokeStyle = 'rgba(127, 176, 255, 0.35)';
+      for (const [a, b] of lines) {
+        const p1 = project(a);
+        const p2 = project(b);
+        ctx2d.beginPath();
+        ctx2d.moveTo(p1[0], p1[1]);
+        ctx2d.lineTo(p2[0], p2[1]);
+        ctx2d.stroke();
+      }
+      for (let i = 0; i < nodes.length; i++) {
+        if (!at[i]) continue;
+        const [x, y] = project(at[i]);
+        ctx2d.beginPath();
+        ctx2d.arc(x, y, i === sel ? 6 : 4, 0, Math.PI * 2);
+        ctx2d.fillStyle = i === sel ? '#ffb020' : '#dbeafe';
+        ctx2d.fill();
+      }
+      ctx2d.restore();
+    }
+
+    function sizeCanvas() {
+      W = cv.clientWidth || 1;
+      H = cv.clientHeight || 1;
+      px = isSoftwareGl ? 1 : Math.min(global.devicePixelRatio || 1, 2);
+      cv.width = Math.round(W * px);
+      cv.height = Math.round(H * px);
+      const fit = 3.6 * Math.min(1, (W / H) * 0.95);
+      F = [fit * (H / W), fit];
+      wake();
+    }
+
+    function cancelPendingFrame() {
+      if (frameTimer !== null && typeof clearTimeout === 'function') {
+        clearTimeout(frameTimer);
+        frameTimer = null;
+      }
+    }
+
+    function wake() {
+      cancelPendingFrame();
+      if (!queued && typeof global.requestAnimationFrame === 'function') {
+        queued = true;
+        global.requestAnimationFrame(frame);
+      }
+    }
+
+    function frame(now) {
+      queued = false;
+      if (activeTabId !== 'tab-factory' || (typeof document !== 'undefined' && document.hidden)) {
+        return;
+      }
+      const frameStart = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : 0;
+      const dt = Math.min(0.05, (now - lastTs) / 1000 || 0);
+      lastTs = now;
+      if (goal) {
+        const k = stillMq.matches ? 1 : 1 - Math.exp(-dt * 6);
+        let turn = (goal.yaw - yaw) % 6.2832;
+        turn -= 6.2832 * Math.round(turn / 6.2832);
+        yaw += turn * k;
+        pitch += (goal.pitch - pitch) * k;
+        dist += (goal.dist - dist) * k;
+        if (Math.abs(turn) + Math.abs(goal.pitch - pitch) + Math.abs(goal.dist - dist) < 0.002) {
+          goal = null;
+        }
+      } else if (spin && sel < 0) {
+        yaw += dt * 0.14;
+      }
+      if (!stillMq.matches) clock += dt;
+
+      const cy = Math.cos(yaw);
+      const sy = Math.sin(yaw);
+      const cp = Math.cos(pitch);
+      const sp = Math.sin(pitch);
+      M = [cy, sp * sy, -cp * sy, 0, cp, sp, sy, -sp * cy, cp * cy];
+
+      if (gl && !gl.isContextLost()) {
+        gl.viewport(0, 0, cv.width, cv.height);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        const run = [];
+        if (!stillMq.matches && lines.length > 0) {
+          const sparkCount = Math.min(lines.length, 90);
+          for (let i = 0; i < sparkCount; i++) {
+            const l = lines[Math.floor((i * lines.length) / sparkCount)];
+            const k = (clock * (0.16 + (i % 7) * 0.03) + i * 0.618) % 1;
+            if (sel < 0 || l[2] === sel || l[3] === sel) {
+              run.push(
+                l[0][0] + (l[1][0] - l[0][0]) * k,
+                l[0][1] + (l[1][1] - l[0][1]) * k,
+                l[0][2] + (l[1][2] - l[0][2]) * k,
+                ...tint([1.0, 0.68, 0.3], Math.sin(k * 3.1416)),
+                8
+              );
+            }
+          }
+        }
+        fillBuf('sparks', run);
+        for (const [prog, list, mode] of [
+          [P2, ['web', 'links'], gl.LINES],
+          [P1, ['cells', 'sparks', 'notes'], gl.POINTS],
+        ]) {
+          gl.useProgram(prog);
+          gl.uniformMatrix3fv(prog.u.r, false, M);
+          gl.uniform2fv(prog.u.f, F);
+          gl.uniform1f(prog.u.d, dist);
+          gl.uniform1f(prog.u.px, px);
+          gl.uniform1f(prog.u.t, clock);
+          for (const bName of list) drawBuf(prog, bName, mode);
+        }
+      } else {
+        draw2DFallback();
+      }
+
+      placeLabels();
+      animateFlowBeads(now);
+      const frameElapsed =
+        frameStart && typeof performance !== 'undefined' && typeof performance.now === 'function'
+          ? performance.now() - frameStart
+          : 0;
+      if (frameElapsed > 26) {
+        slowFrames = Math.min(10, slowFrames + 1);
+      } else if (slowFrames > 0) {
+        slowFrames--;
+      }
+      const keepAnimating =
+        activeTabId === 'tab-factory' &&
+        !(typeof document !== 'undefined' && document.hidden) &&
+        (goal || (!stillMq.matches && (!isSoftwareGl || spin)));
+      if (keepAnimating) {
+        if (isSoftwareGl || slowFrames >= 2) {
+          cancelPendingFrame();
+          frameTimer = setTimeout(() => {
+            frameTimer = null;
+            wake();
+          }, isSoftwareGl ? 140 : 65);
+        } else {
+          wake();
+        }
+      }
+    }
+
+    function pickAtClient(clientX, clientY) {
+      const rect = cv.getBoundingClientRect();
+      const mx = clientX - rect.left;
+      const my = clientY - rect.top;
+      let best = -1;
+      let bestDist = 26 * 26;
+      for (let i = 0; i < nodes.length; i++) {
+        if (!at[i]) continue;
+        const [x, y] = project(at[i]);
+        const d = (x - mx) ** 2 + (y - my) ** 2;
+        if (d < bestDist) {
+          bestDist = d;
+          best = i;
+        }
+      }
+      return best;
+    }
+
+    // Pointer orbit & click-to-inspect
+    let drag = null;
+    cv.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      goal = null;
+      drag = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY };
+      try {
+        cv.setPointerCapture(e.pointerId);
+      } catch (_err) {
+        // Ignore capture failure.
+      }
+    });
+    cv.addEventListener('pointermove', (e) => {
+      if (drag) {
+        yaw -= (e.clientX - drag.x) * 0.007;
+        pitch = Math.max(-1.2, Math.min(1.2, pitch + (e.clientY - drag.y) * 0.007));
+        drag.x = e.clientX;
+        drag.y = e.clientY;
+        wake();
+      } else {
+        const hit = pickAtClient(e.clientX, e.clientY);
+        if (hit !== over) {
+          over = hit;
+          cv.style.cursor = hit >= 0 ? 'pointer' : 'grab';
+          rebuildLabels();
+          wake();
+        }
+      }
+    });
+    cv.addEventListener('pointerup', (e) => {
+      if (!drag) return;
+      const moved = Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy);
+      drag = null;
+      if (moved < 6) {
+        const hit = pickAtClient(e.clientX, e.clientY);
+        chooseNode(hit === sel ? -1 : hit);
+      }
+    });
+    cv.addEventListener('pointercancel', () => {
+      drag = null;
+    });
+    cv.addEventListener(
+      'wheel',
+      (e) => {
+        if (Math.abs(e.deltaY) < 1) return;
+        e.preventDefault();
+        goal = null;
+        dist = Math.max(1.8, Math.min(5.8, dist + Math.sign(e.deltaY) * 0.22));
+        wake();
+      },
+      { passive: false }
+    );
+    cv.addEventListener('keydown', (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      let handled = true;
+      if (e.key === 'ArrowLeft') yaw -= 0.2;
+      else if (e.key === 'ArrowRight') yaw += 0.2;
+      else if (e.key === 'ArrowUp') pitch = Math.min(1.2, pitch + 0.14);
+      else if (e.key === 'ArrowDown') pitch = Math.max(-1.2, pitch - 0.14);
+      else if (e.key === '+' || e.key === '=') dist = Math.max(1.8, dist - 0.28);
+      else if (e.key === '-') dist = Math.min(5.8, dist + 0.28);
+      else if (e.key === '0' || e.key === 'r' || e.key === 'R') {
+        goal = Object.assign({}, VIEW);
+        chooseNode(-1);
+      } else {
+        handled = false;
+      }
+      if (handled) {
+        e.preventDefault();
+        wake();
+      }
+    });
+
+    if (selectEl) {
+      selectEl.addEventListener('change', () => {
+        chooseNode(selectEl.value === '' ? -1 : Number(selectEl.value));
+      });
+    }
+    if (spinBtn) {
+      spinBtn.addEventListener('click', () => {
+        spin = !spin;
+        updateSpinLabel();
+        wake();
+      });
+    }
+    if (zoomInBtn) {
+      zoomInBtn.addEventListener('click', () => {
+        goal = null;
+        dist = Math.max(1.8, dist - 0.35);
+        wake();
+      });
+    }
+    if (zoomOutBtn) {
+      zoomOutBtn.addEventListener('click', () => {
+        goal = null;
+        dist = Math.min(5.8, dist + 0.35);
+        wake();
+      });
+    }
+    if (resetBtn) {
+      resetBtn.addEventListener('click', () => {
+        goal = Object.assign({}, VIEW);
+        chooseNode(-1);
+      });
+    }
+    if (closeBtn) {
+      closeBtn.addEventListener('click', () => chooseNode(-1));
+    }
+    if (openFullBtn) {
+      openFullBtn.addEventListener('click', () => switchTab('tab-brain'));
+    }
+
+    initWebGL();
+    updateSpinLabel();
+    setGraphData(STARTER_NODES, STARTER_LINKS, { entities: 0, edges: 0, communities: 0 });
+    sizeCanvas();
+    layoutFlowPaths();
+
+    global.addEventListener('resize', () => {
+      sizeCanvas();
+      layoutFlowPaths();
+    });
+    global.addEventListener('pf:tabchange', (ev) => {
+      if (ev && ev.detail && ev.detail.tabId === 'tab-factory') {
+        fitStage();
+        sizeCanvas();
+        layoutFlowPaths();
+      } else {
+        cancelPendingFrame();
+      }
+    });
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+          cancelPendingFrame();
+        } else if (activeTabId === 'tab-factory') {
+          lastTs = 0;
+          wake();
+        }
+      });
+    }
+
+    // Hydrate with live Second Brain Knowledge Graph when server is running
+    if (PF.liveMode) {
+      requestJson('/api/graph/snapshot?max_nodes=80', { method: 'GET' })
+        .then((snap) => {
+          if (!snap || !Array.isArray(snap.nodes) || snap.nodes.length === 0) return;
+          isLiveGraph = true;
+          const idxById = new Map();
+          const mappedNodes = snap.nodes.slice(0, 80).map((nd, idx) => {
+            idxById.set(nd.id, idx);
+            return {
+              id: nd.id,
+              title: nd.label || nd.id,
+              type: nd.entity_type || 'concept',
+              desc: nd.description || '',
+            };
+          });
+          const mappedLinks = [];
+          if (Array.isArray(snap.edges)) {
+            for (const ed of snap.edges) {
+              const a = idxById.get(ed.source);
+              const b = idxById.get(ed.target);
+              if (a !== undefined && b !== undefined && a !== b) {
+                mappedLinks.push([a, b, ed.relation || '']);
+              }
+            }
+          }
+          setGraphData(mappedNodes, mappedLinks, {
+            entities: snap.total_entities || mappedNodes.length,
+            edges: snap.total_edges || mappedLinks.length,
+            communities: snap.total_communities || (Array.isArray(snap.communities) ? snap.communities.length : 0),
+          });
+        })
+        .catch(() => {
+          // Keep luminous starter constellation when graph has not been built yet.
+        });
+    }
+
+    PF.updateHeroFlow = layoutFlowPaths;
+    PF.refreshHeroBrainLabels = () => {
+      updateSpinLabel();
+      updateHeroCountText(lastGraphStats.entities, lastGraphStats.edges, lastGraphStats.communities);
+    };
+  }
+
+  // --- 8. Home Quick-Start Bar ("เริ่มใช้งานใน 1 คลิก") --------------------
+
+  function formatQuickScore(rawScore) {
+    const score = Number(rawScore);
+    if (!Number.isFinite(score) || score <= 0) return '';
+    if (score >= 0.05 && score <= 1) return `${Math.round(score * 100)}%`;
+    return score.toFixed(3);
+  }
+
+  function initHomeQuickStart() {
+    // 1) Connect AI button -> switch to Second Brain tab & scroll to MCP setup card
+    const connectBtn = document.getElementById('qs-connect-ai-btn');
+    if (connectBtn && !connectBtn.dataset.pfQsBound) {
+      connectBtn.dataset.pfQsBound = '1';
+      connectBtn.addEventListener('click', () => {
+        switchTab('tab-brain');
+        const scrollToMcp = () => {
+          const target =
+            document.getElementById('brain-mcp-card') ||
+            document.querySelector('.brain-mcp-grid') ||
+            document.getElementById('mcp-client-select') ||
+            document.querySelector('#tab-brain .brain-mcp-toolbar');
+          if (target && typeof target.scrollIntoView === 'function') {
+            target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+        };
+        if (typeof global.requestAnimationFrame === 'function') {
+          global.requestAnimationFrame(() => setTimeout(scrollToMcp, 40));
+        } else {
+          scrollToMcp();
+        }
+      });
+    }
+
+    // 2) Ask AI Brain quick search form -> POST /api/rag/query
+    const askForm = document.getElementById('qs-ask-form');
+    if (askForm && !askForm.dataset.pfQsBound) {
+      askForm.dataset.pfQsBound = '1';
+      const askInput = document.getElementById('qs-ask-input');
+      const askBtn = document.getElementById('qs-ask-btn');
+      const askAnswer = document.getElementById('qs-ask-answer');
+      let lastQuery = '';
+
+      if (askAnswer && !askAnswer.dataset.pfQsAnswerBound) {
+        askAnswer.dataset.pfQsAnswerBound = '1';
+        askAnswer.addEventListener('click', (e) => {
+          const openBtn =
+            e.target && typeof e.target.closest === 'function'
+              ? e.target.closest('[data-qs-open-brain]')
+              : null;
+          if (!openBtn) return;
+          switchTab('tab-brain');
+          const brainQueryInput =
+            document.getElementById('brain-rag-query') ||
+            document.getElementById('brain-query-input');
+          if (brainQueryInput && lastQuery) {
+            brainQueryInput.value = lastQuery;
+          }
+        });
+      }
+
+      const renderEmptyGuide = () => {
+        if (!askAnswer) return;
+        const isTh = getLang() === 'th';
+        const guide = isTh
+          ? 'ยังไม่มีโน้ตในสมอง — กดดึงแชตเก่าหรือเพิ่มกฎด้านข้างได้เลย!'
+          : 'No notes in your brain yet — pull past chats or add a rule beside!';
+        askAnswer.hidden = false;
+        askAnswer.innerHTML = `<div class="qs-answer-empty">${esc(guide)}</div>`;
+      };
+
+      askForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const isTh = getLang() === 'th';
+        const query = (askInput && askInput.value ? askInput.value : '').trim();
+        if (!query) {
+          if (askInput && typeof askInput.focus === 'function') askInput.focus();
+          return;
+        }
+        lastQuery = query;
+
+        if (PF.liveMode !== true) {
+          renderEmptyGuide();
+          return;
+        }
+
+        const originalLabel = askBtn ? askBtn.textContent : '';
+        if (askBtn) {
+          askBtn.disabled = true;
+          askBtn.textContent = isTh ? 'กำลังค้นหา...' : 'Searching...';
+        }
+        if (askAnswer) {
+          askAnswer.hidden = false;
+          askAnswer.innerHTML = `<div class="qs-answer-loading">${esc(
+            isTh ? 'กำลังค้นหาในสมอง AI...' : 'Searching your AI brain...'
+          )}</div>`;
+        }
+
+        try {
+          const resp = await requestJson('/api/rag/query', {
+            method: 'POST',
+            body: { query, mode: 'hybrid', top_k: 4 },
+          });
+          const hits = Array.isArray(resp && resp.hits)
+            ? resp.hits
+            : Array.isArray(resp && resp.results)
+              ? resp.results
+              : Array.isArray(resp && resp.supporting_chunks)
+                ? resp.supporting_chunks
+                : [];
+
+          if (!hits.length) {
+            renderEmptyGuide();
+            return;
+          }
+
+          if (askAnswer) {
+            const elapsed = Number(resp && resp.elapsed_ms);
+            const metaText = isTh
+              ? `พบ ${fmtInt(hits.length)} โน้ตที่เกี่ยวข้อง${Number.isFinite(elapsed) ? ` · ${fmtInt(elapsed)} ms` : ''}`
+              : `Found ${fmtInt(hits.length)} matching notes${Number.isFinite(elapsed) ? ` · ${fmtInt(elapsed)} ms` : ''}`;
+            const cardsHtml = hits
+              .slice(0, 4)
+              .map((h) => {
+                const chunk = (h && h.chunk) || h || {};
+                const title =
+                  chunk.doc_title ||
+                  chunk.title ||
+                  chunk.doc_id ||
+                  (isTh ? 'โน้ตความจำ' : 'Memory Note');
+                const rawText = String(chunk.text || chunk.content || chunk.snippet || '').trim();
+                const snippet = rawText.length > 220 ? `${rawText.slice(0, 220)}…` : rawText;
+                const scoreText = formatQuickScore(h && h.score);
+                const sourceChip = chunk.source || chunk.kind || '';
+                return (
+                  `<article class="qs-hit-card">` +
+                  `<div class="qs-hit-head">` +
+                  `<strong class="qs-hit-title">${esc(title)}</strong>` +
+                  `<span class="qs-hit-badges">` +
+                  (sourceChip ? `<span class="qs-hit-tag">${esc(sourceChip)}</span>` : '') +
+                  (scoreText ? `<span class="qs-hit-score">${esc(scoreText)}</span>` : '') +
+                  `</span>` +
+                  `</div>` +
+                  (snippet ? `<p class="qs-hit-snippet">${esc(snippet)}</p>` : '') +
+                  `</article>`
+                );
+              })
+              .join('');
+
+            const openAllLabel = isTh ? 'เปิดดูทั้งหมดในสมอง AI' : 'Open all in AI Brain';
+            askAnswer.hidden = false;
+            askAnswer.innerHTML =
+              `<div class="qs-answer-card">` +
+              `<div class="qs-answer-meta">${esc(metaText)}</div>` +
+              `<div class="qs-hit-list">${cardsHtml}</div>` +
+              `<div class="qs-answer-actions">` +
+              `<button type="button" class="btn btn-sm" data-qs-open-brain="1">${esc(openAllLabel)}</button>` +
+              `</div>` +
+              `</div>`;
+          }
+        } catch (_err) {
+          renderEmptyGuide();
+        } finally {
+          if (askBtn) {
+            askBtn.disabled = false;
+            askBtn.textContent = originalLabel;
+          }
+        }
+      });
+    }
+
+    // 3) Quick Remember standing rule form -> POST /api/brain/remember
+    const rememberForm = document.getElementById('qs-remember-form');
+    if (rememberForm && !rememberForm.dataset.pfQsBound) {
+      rememberForm.dataset.pfQsBound = '1';
+      const remInput = document.getElementById('qs-remember-input');
+      const remBtn = document.getElementById('qs-remember-btn');
+      const remStatus = document.getElementById('qs-remember-status');
+
+      rememberForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const isTh = getLang() === 'th';
+        const trimmed = (remInput && remInput.value ? remInput.value : '').trim();
+        if (!trimmed) {
+          if (remInput && typeof remInput.focus === 'function') remInput.focus();
+          return;
+        }
+        if (PF.liveMode !== true) {
+          const msg = isTh
+            ? 'โหมดภาพนิ่งไม่สามารถบันทึกกฎได้ กรุณารัน panyaforge serve'
+            : 'Static snapshot mode: run panyaforge serve to save rules.';
+          if (remStatus) {
+            remStatus.hidden = false;
+            remStatus.className = 'qs-status qs-status-warn';
+            remStatus.textContent = msg;
+          }
+          notify(msg, 'warn');
+          return;
+        }
+
+        const originalLabel = remBtn ? remBtn.textContent : '';
+        if (remBtn) {
+          remBtn.disabled = true;
+          remBtn.textContent = isTh ? 'กำลังบันทึก...' : 'Saving...';
+        }
+        try {
+          await requestJson('/api/brain/remember', {
+            method: 'POST',
+            body: {
+              title: trimmed.slice(0, 72),
+              content: trimmed,
+              kind: 'decision',
+              namespace: 'default',
+              pinned: true,
+              tags: ['standing-rule'],
+            },
+          });
+          if (remInput) remInput.value = '';
+          const okMsg = isTh
+            ? 'จำไว้แล้ว! AI ทุกตัวที่ต่อ MCP จะรู้กฎนี้ทันที'
+            : 'Saved! Every AI connected via MCP now knows this rule.';
+          if (remStatus) {
+            remStatus.hidden = false;
+            remStatus.className = 'qs-status qs-status-ok';
+            remStatus.innerHTML = `<span class="badge badge-live">${esc(okMsg)}</span>`;
+          }
+          notify(okMsg, 'success');
+          refreshOverview().catch(() => {
+            // Keep current overview if refresh fails.
+          });
+        } catch (err) {
+          const detail = err && err.message ? err.message : String(err);
+          const errMsg = isTh ? `บันทึกไม่สำเร็จ: ${detail}` : `Save failed: ${detail}`;
+          if (remStatus) {
+            remStatus.hidden = false;
+            remStatus.className = 'qs-status qs-status-err';
+            remStatus.textContent = errMsg;
+          }
+          notify(errMsg, 'error');
+        } finally {
+          if (remBtn) {
+            remBtn.disabled = false;
+            remBtn.textContent = originalLabel;
+          }
+        }
+      });
+    }
+
+    // 4) Quick Collect chats button -> click #btn-collect-now or run POST /api/collect
+    const qsCollectBtn = document.getElementById('qs-collect-btn');
+    if (qsCollectBtn && !qsCollectBtn.dataset.pfQsBound) {
+      qsCollectBtn.dataset.pfQsBound = '1';
+      qsCollectBtn.addEventListener('click', async () => {
+        const isTh = getLang() === 'th';
+        const statusEl = document.getElementById('qs-collect-status');
+        if (PF.liveMode !== true) {
+          const msg = isTh
+            ? 'โหมดภาพนิ่งไม่สามารถดึงแชตได้ กรุณารัน panyaforge serve'
+            : 'Static snapshot mode: run panyaforge serve to collect live chats.';
+          if (statusEl) {
+            statusEl.hidden = false;
+            statusEl.textContent = msg;
+          }
+          notify(msg, 'warn');
+          return;
+        }
+        const mainBtn = document.getElementById('btn-collect-now');
+        if (mainBtn && !mainBtn.disabled && !statusEl) {
+          mainBtn.click();
+          return;
+        }
+        if (isCollecting) return;
+
+        isCollecting = true;
+        const originalLabel = qsCollectBtn.textContent;
+        qsCollectBtn.disabled = true;
+        qsCollectBtn.classList.add('loading');
+        qsCollectBtn.textContent = isTh ? 'กำลังดึงแชตเก่า...' : 'Collecting chats...';
+        if (statusEl) {
+          statusEl.hidden = false;
+          statusEl.textContent = isTh ? 'กำลังสแกนและดึงประวัติแชต...' : 'Scanning and collecting chats...';
+        }
+        try {
+          const res = await requestJson('/api/collect', { method: 'POST', body: {} });
+          const totals = extractCollectTotals(res);
+          const msg = isTh
+            ? `ดึงแชตสำเร็จ: ${fmtInt(totals.messages)} ข้อความใหม่ (${fmtInt(totals.sessions)} เซสชัน)`
+            : `Collected ${fmtInt(totals.messages)} new messages (${fmtInt(totals.sessions)} sessions)`;
+          if (statusEl) {
+            statusEl.hidden = false;
+            statusEl.textContent = msg;
+          }
+          notify(msg, 'success');
+          await refreshOverview();
+        } catch (err) {
+          const detail = err && err.message ? err.message : String(err);
+          const errMsg = isTh ? `ดึงแชตไม่สำเร็จ: ${detail}` : `Collection failed: ${detail}`;
+          if (statusEl) {
+            statusEl.hidden = false;
+            statusEl.textContent = errMsg;
+          }
+          notify(errMsg, 'error');
+        } finally {
+          isCollecting = false;
+          qsCollectBtn.classList.remove('loading');
+          qsCollectBtn.textContent = originalLabel;
+          qsCollectBtn.disabled = false;
+        }
+      });
+    }
+
+    // 5) Open HuggingFace Hub button -> switch to tab-hf
+    const openHfBtn = document.getElementById('qs-open-hf-btn');
+    if (openHfBtn && !openHfBtn.dataset.pfQsBound) {
+      openHfBtn.dataset.pfQsBound = '1';
+      openHfBtn.addEventListener('click', () => {
+        switchTab('tab-hf');
+      });
+    }
+  }
+
   // --- Bootstrap -----------------------------------------------------------
 
   function init() {
@@ -1399,10 +2925,13 @@
     initThemeSwitcher();
     initLangToggle();
     initTabs();
+    initUxModeSwitcher();
     initFactory3D();
+    initHeroBrain();
     formatRelativeTimes(document);
     initRecDelegation();
     initCollectButton();
+    initHomeQuickStart();
     try {
       if (PF.brain && typeof PF.brain.init === 'function') PF.brain.init();
     } catch (_err) {
@@ -1416,10 +2945,12 @@
     detectLiveServer();
   }
 
-  // Apply persisted theme immediately to minimize flash before DOMContentLoaded
+  // Apply persisted theme & UX mode immediately to minimize flash before DOMContentLoaded
   if (typeof document !== 'undefined' && document.documentElement) {
     currentTheme = readSavedTheme();
     document.documentElement.dataset.theme = currentTheme;
+    currentUxMode = readSavedUxMode();
+    document.documentElement.dataset.uxMode = currentUxMode;
   }
 
   // Expose public PF controller APIs immediately
@@ -1439,6 +2970,8 @@
   PF.getTheme = () => currentTheme;
   PF.setTheme = setTheme;
   PF.cycleTheme = cycleTheme;
+  PF.getUxMode = () => currentUxMode;
+  PF.setUxMode = setUxMode;
   PF.detectLiveServer = detectLiveServer;
 
   if (typeof document !== 'undefined') {

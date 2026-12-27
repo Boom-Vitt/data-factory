@@ -1061,11 +1061,42 @@
           /\bthai\b|typhoon/.test(descEn) ||
           /ภาษาไทย|ไต้ฝุ่น|typhoon/.test(descTh)
         );
+      case 'thai_preset':
+        return (
+          hasTag(['thai', 'typhoon', 'qwen', 'gemma']) ||
+          /typhoon|scb10x|openthaigpt|wangchan|qwen|gemma|\bthai\b/.test(id) ||
+          /\b(thai|typhoon|qwen|gemma)\b/.test(descEn) ||
+          /ภาษาไทย|ไต้ฝุ่น|typhoon|qwen|gemma/.test(descTh)
+        );
+      case 'mac16': {
+        const haystack = `${id} ${sizeHint} ${descEn} ${descTh}`;
+        const paramMatches = haystack.match(/\b(\d+(?:\.\d+)?)\s*b\b/gi) || [];
+        const paramSizes = paramMatches
+          .map((tok) => parseFloat(tok))
+          .filter((n) => Number.isFinite(n) && n > 0);
+        const maxParam = paramSizes.length ? Math.max.apply(null, paramSizes) : null;
+        if (maxParam !== null && maxParam > 9) return false;
+        const isMlxFriendly =
+          hasEngine(['mlx', 'llama_cpp', 'llama-cpp', 'gguf', 'ollama']) ||
+          hasTag(['mlx', 'apple-silicon', 'apple_silicon', 'gguf', '4bit', 'q4']) ||
+          /\b(mlx|mlx-community|gguf|4bit|q4_k_m)\b/.test(haystack);
+        return (maxParam !== null && maxParam <= 9) || isMlxFriendly;
+      }
       case 'rtx':
         return (
           hasEngine(['vllm', 'sglang', 'tensorrt_llm', 'tensorrt-llm', 'trt']) ||
-          hasTag(['rtx', 'awq', 'vllm', 'sglang', 'tensorrt_llm', 'tensorrt-llm', 'cuda']) ||
-          /\b(awq|rtx|vllm|sglang|tensorrt)\b/.test(`${id} ${sizeHint} ${descEn}`)
+          hasTag([
+            'rtx',
+            'awq',
+            'bnb',
+            'bitsandbytes',
+            'vllm',
+            'sglang',
+            'tensorrt_llm',
+            'tensorrt-llm',
+            'cuda',
+          ]) ||
+          /\b(awq|bnb|bitsandbytes|rtx|vllm|sglang|tensorrt)\b/.test(`${id} ${sizeHint} ${descEn}`)
         );
       case 'mlx':
         return (
@@ -1202,9 +1233,140 @@
     });
   }
 
-  function setCatalogFilter(category) {
+  function clearQuickPresetChips() {
+    const bar = document.getElementById('hf-quick-presets');
+    if (!bar) return;
+    bar.querySelectorAll('button[data-hf-preset]').forEach((btn) => {
+      btn.classList.remove('active');
+      btn.setAttribute('aria-pressed', 'false');
+    });
+  }
+
+  function setSearchFilterOptionIfPresent(val) {
+    const filterSel = document.getElementById('hf-filter-select');
+    if (!filterSel || !filterSel.options) return;
+    const target = String(val || '').trim().toLowerCase();
+    const matched = Array.from(filterSel.options).find(
+      (opt) => String(opt.value || '').trim().toLowerCase() === target
+    );
+    if (matched) filterSel.value = matched.value;
+  }
+
+  function clearPresetManagedSearchInput() {
+    const searchInput = document.getElementById('hf-search-input');
+    if (searchInput && searchInput.dataset && searchInput.dataset.hfPresetManaged === '1') {
+      searchInput.value = '';
+      delete searchInput.dataset.hfPresetManaged;
+    }
+  }
+
+  function applyHfQuickPreset(presetKey, clickedBtn) {
+    const bar = document.getElementById('hf-quick-presets');
+    const key = String(presetKey || '').trim().toLowerCase();
+    if (!key) return;
+
+    const wasActive = Boolean(clickedBtn && clickedBtn.classList.contains('active'));
+    if (bar) {
+      bar.querySelectorAll('button[data-hf-preset]').forEach((btn) => {
+        const isTarget = btn === clickedBtn && !wasActive;
+        btn.classList.toggle('active', isTarget);
+        btn.setAttribute('aria-pressed', isTarget ? 'true' : 'false');
+      });
+    } else if (clickedBtn) {
+      clickedBtn.classList.toggle('active', !wasActive);
+      clickedBtn.setAttribute('aria-pressed', !wasActive ? 'true' : 'false');
+    }
+
+    if (wasActive) {
+      clearPresetManagedSearchInput();
+      setSearchFilterOptionIfPresent('');
+      setCatalogFilter('all', { fromQuickPreset: true });
+      toast(tr('แสดงโมเดลทั้งหมดแล้ว', 'Showing all curated models'), 'info');
+      return;
+    }
+
+    const searchInput = document.getElementById('hf-search-input');
+    const catalogFilters = document.getElementById('hf-catalog-filters');
+
+    switch (key) {
+      case 'thai': {
+        if (
+          searchInput &&
+          (!String(searchInput.value || '').trim() ||
+            (searchInput.dataset && searchInput.dataset.hfPresetManaged === '1'))
+        ) {
+          searchInput.value = 'typhoon';
+          if (searchInput.dataset) searchInput.dataset.hfPresetManaged = '1';
+        }
+        setSearchFilterOptionIfPresent('thai');
+        setCatalogFilter('thai_preset', { fromQuickPreset: true });
+        toast(
+          tr(
+            'กรองโมเดลภาษาไทยแนะนำแล้ว',
+            'Filtered recommended Thai-capable models (Qwen / Typhoon / Gemma)'
+          ),
+          'info'
+        );
+        break;
+      }
+      case 'mac16': {
+        clearPresetManagedSearchInput();
+        setSearchFilterOptionIfPresent('mlx');
+        setCatalogFilter('mac16', { fromQuickPreset: true });
+        toast(
+          tr(
+            'กรองโมเดลที่รันลื่นบน Mac 16GB แล้ว',
+            'Filtered lightweight <= 9B & Apple Silicon MLX models for Mac 16GB'
+          ),
+          'info'
+        );
+        break;
+      }
+      case 'rtx': {
+        clearPresetManagedSearchInput();
+        setSearchFilterOptionIfPresent('');
+        setCatalogFilter('rtx', { fromQuickPreset: true });
+        toast(
+          tr(
+            'กรองโมเดลสำหรับการ์ดจอ RTX (vLLM / BnB / AWQ) แล้ว',
+            'Filtered RTX GPU models (vLLM / BnB / AWQ)'
+          ),
+          'info'
+        );
+        break;
+      }
+      case 'ocr_asr': {
+        clearPresetManagedSearchInput();
+        const ocrChip = catalogFilters
+          ? catalogFilters.querySelector(
+              '[data-hf-cat="multimodal"], [data-hf-cat="ocr_asr"], [data-hf-cat="ocr"], [data-hf-cat="asr"]'
+            )
+          : null;
+        const targetCat =
+          (ocrChip && ocrChip.getAttribute('data-hf-cat')) || 'multimodal';
+        setSearchFilterOptionIfPresent('image-text-to-text');
+        setCatalogFilter(targetCat, { fromQuickPreset: true });
+        toast(
+          tr(
+            'กรองโมเดล OCR และ ASR (อ่านภาพ/ถอดเสียง) แล้ว',
+            'Filtered OCR & ASR multimodal models'
+          ),
+          'info'
+        );
+        break;
+      }
+      default:
+        setCatalogFilter(key, { fromQuickPreset: true });
+        break;
+    }
+  }
+
+  function setCatalogFilter(category, opts) {
     const nextCat = String(category || 'all').trim().toLowerCase() || 'all';
     state.catalogFilter = nextCat;
+    if (!opts || !opts.fromQuickPreset) {
+      clearQuickPresetChips();
+    }
     syncCatalogFilterPills();
     renderCatalog(true);
   }
@@ -2057,6 +2219,11 @@
 
     const searchInput = document.getElementById('hf-search-input');
     if (searchInput) {
+      searchInput.addEventListener('input', () => {
+        if (searchInput.dataset && searchInput.dataset.hfPresetManaged) {
+          delete searchInput.dataset.hfPresetManaged;
+        }
+      });
       searchInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
           e.preventDefault();
@@ -2095,6 +2262,19 @@
             refreshLocalBtn.hasAttribute('data-live-only');
           refreshLocalBtn.disabled = liveOnly ? !isLiveMode() : false;
         }
+      });
+    }
+
+    const quickPresets = document.getElementById('hf-quick-presets');
+    if (quickPresets) {
+      quickPresets.addEventListener('click', (evt) => {
+        const chip =
+          evt.target && evt.target.closest
+            ? evt.target.closest('button[data-hf-preset]')
+            : null;
+        if (!chip || !quickPresets.contains(chip)) return;
+        evt.preventDefault();
+        applyHfQuickPreset(chip.getAttribute('data-hf-preset') || '', chip);
       });
     }
 

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="dark" data-ux-mode="easy">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -10,18 +10,48 @@
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
-        <div class="brand-mark" aria-hidden="true">PF</div>
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 40 40" width="32" height="32" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="pf-orb-grad" x1="4" y1="6" x2="36" y2="34" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#ffb020"/>
+                <stop offset="52%" stop-color="#7fb0ff"/>
+                <stop offset="100%" stop-color="#a78bfa"/>
+              </linearGradient>
+            </defs>
+            <g stroke="url(#pf-orb-grad)" stroke-width="1.35" stroke-linecap="round" opacity="0.88">
+              <path d="M12 14 L20 9 L28 13 L31 21 L26 29 L18 31 L10 25 Z"/>
+              <path d="M12 14 L20 20 L28 13"/>
+              <path d="M10 25 L20 20 L26 29"/>
+              <path d="M20 9 L20 20 L18 31"/>
+              <path d="M20 20 L31 21"/>
+            </g>
+            <circle cx="12" cy="14" r="2.6" fill="#ffb020"/>
+            <circle cx="10" cy="25" r="2.2" fill="#ffc35c"/>
+            <circle cx="20" cy="9" r="2.2" fill="#7fb0ff"/>
+            <circle cx="20" cy="20" r="3.1" fill="#ffd98a"/>
+            <circle cx="28" cy="13" r="2.4" fill="#38dbcc"/>
+            <circle cx="31" cy="21" r="2.3" fill="#7fb0ff"/>
+            <circle cx="26" cy="29" r="2.2" fill="#a78bfa"/>
+            <circle cx="18" cy="31" r="2.1" fill="#ffb020"/>
+          </svg>
+        </div>
         <div class="brand-copy">
           <div class="brand-title-row">
             <h1 class="brand-name">PanyaForge</h1>
-            <span class="brand-badge">ปัญญาฟอร์จ · โรงงานปัญญา</span>
+            <span class="brand-badge" data-i18n="hero.badge_sub">ปัญญาฟอร์จ · สมอง AI</span>
             <span id="conn-badge" class="conn-badge" role="status" aria-live="polite" data-i18n="header.mode_static">Static Snapshot</span>
           </div>
-          <p class="brand-tagline" data-i18n="header.tagline">Local AI Data, Fine-Tuning &amp; Multi-Platform Serving Foundry</p>
+          <p class="brand-tagline" data-i18n="header.tagline">Shared Local AI Second Brain, Neuro-Hippocampal RAG &amp; Model Foundry</p>
         </div>
       </div>
 
       <div class="topbar-actions">
+        <div id="ux-mode-switcher" class="ux-mode-switcher" role="group" aria-label="Experience mode">
+          <button type="button" class="ux-mode-btn active" data-ux-mode="easy" aria-pressed="true" data-i18n="ux.easy">Easy</button>
+          <button type="button" class="ux-mode-btn" data-ux-mode="guided" aria-pressed="false" data-i18n="ux.guided">Guided</button>
+          <button type="button" class="ux-mode-btn" data-ux-mode="pro" aria-pressed="false" data-i18n="ux.pro">Pro</button>
+        </div>
         <button type="button" id="btn-collect-now" class="btn btn-primary" data-live-only data-i18n="header.collect_now">Collect Now</button>
         <button type="button" id="btn-lang-toggle" class="btn btn-ghost" aria-label="Switch language" data-i18n="header.lang_toggle">TH / EN</button>
         <button type="button" id="btn-theme-toggle" class="btn btn-ghost" aria-label="Toggle color theme" data-i18n="header.theme_toggle">Theme</button>
@@ -38,60 +68,141 @@
     <button type="button" class="tab-btn active" role="tab" id="tab-btn-factory" data-tab="tab-factory" aria-controls="tab-factory" aria-selected="true" data-i18n="tabs.factory">Factory Floor</button>
     <button type="button" class="tab-btn" role="tab" id="tab-btn-brain" data-tab="tab-brain" aria-controls="tab-brain" aria-selected="false"><span data-i18n="tabs.brain">Second Brain &amp; GraphRAG</span><span class="tab-badge hidden" id="badge-brain-nodes">0</span></button>
     <button type="button" class="tab-btn" role="tab" id="tab-btn-hf" data-tab="tab-hf" aria-controls="tab-hf" aria-selected="false"><span data-i18n="tabs.hf">HuggingFace Hub</span><span class="tab-badge hidden" id="badge-hf-active">0</span></button>
-    <button type="button" class="tab-btn" role="tab" id="tab-btn-preprocess" data-tab="tab-preprocess" aria-controls="tab-preprocess" aria-selected="false" data-i18n="tabs.preprocess">Pre-Processing</button>
+    <button type="button" class="tab-btn" role="tab" id="tab-btn-preprocess" data-tab="tab-preprocess" aria-controls="tab-preprocess" aria-selected="false" data-ux-min="guided" data-i18n="tabs.preprocess">Pre-Processing</button>
     <button type="button" class="tab-btn" role="tab" id="tab-btn-finetune" data-tab="tab-finetune" aria-controls="tab-finetune" aria-selected="false"><span data-i18n="tabs.finetune">Fine-Tuning</span><span class="tab-badge hidden" id="badge-ft-jobs">0</span></button>
-    <button type="button" class="tab-btn" role="tab" id="tab-btn-postprocess" data-tab="tab-postprocess" aria-controls="tab-postprocess" aria-selected="false" data-i18n="tabs.postprocess">Post-Process &amp; Eval</button>
-    <button type="button" class="tab-btn" role="tab" id="tab-btn-deploy" data-tab="tab-deploy" aria-controls="tab-deploy" aria-selected="false"><span data-i18n="tabs.deploy">Deploy &amp; Serve</span><span class="tab-badge hidden" id="badge-deploy-serves">0</span></button>
-    <button type="button" class="tab-btn" role="tab" id="tab-btn-explore" data-tab="tab-explore" aria-controls="tab-explore" aria-selected="false" data-i18n="tabs.explore">Explorer</button>
+    <button type="button" class="tab-btn" role="tab" id="tab-btn-postprocess" data-tab="tab-postprocess" aria-controls="tab-postprocess" aria-selected="false" data-ux-min="pro" data-i18n="tabs.postprocess">Post-Process &amp; Eval</button>
+    <button type="button" class="tab-btn" role="tab" id="tab-btn-deploy" data-tab="tab-deploy" aria-controls="tab-deploy" aria-selected="false" data-ux-min="guided"><span data-i18n="tabs.deploy">Deploy &amp; Serve</span><span class="tab-badge hidden" id="badge-deploy-serves">0</span></button>
+    <button type="button" class="tab-btn" role="tab" id="tab-btn-explore" data-tab="tab-explore" aria-controls="tab-explore" aria-selected="false" data-ux-min="guided" data-i18n="tabs.explore">Explorer</button>
   </nav>
 
   <main class="shell">
     <!-- =================================================================== -->
-    <!-- TAB 1: FACTORY FLOOR (3D ISOMETRIC DATA FACTORY)                    -->
+    <!-- TAB 1: FACTORY × 3D NEURAL BRAIN HERO STAGE                         -->
     <!-- =================================================================== -->
     <section id="tab-factory" class="tab-panel active" role="tabpanel" aria-labelledby="tab-btn-factory">
-      <div class="section-head">
-        <h2 data-i18n="factory.title">Factory Floor</h2>
-        <p class="sub">
-          <span data-i18n="factory.kpi_prefix">Your factory holds</span>
-          <strong>__SESSIONS__</strong> <span data-i18n="factory.kpi_sessions">conversations</span>
-          (<strong>__MESSAGES__</strong> <span data-i18n="factory.kpi_messages">messages</span>)
-          <span data-i18n="factory.kpi_from">from</span> <strong>__NSOURCES__</strong>,
-          <span data-i18n="factory.kpi_packed">and has packed</span>
-          <strong>__PAIRS__</strong> <span data-i18n="factory.kpi_pairs">question-and-answer pairs for training.</span>__OCRLINE__
-        </p>
-        <p class="note">
-          <span data-i18n="factory.updated">Updated</span> __NOW__.
-          <span data-i18n="factory.local_only">Everything on this page stays on your computer.</span>
-        </p>
-      </div>
-
-      <div class="stage" tabindex="0" style="--sh: __SH__px; --gw: __GW__px; --gd: __GD__px;" data-fit="__FIT__" role="img" aria-label="3D factory floor: each AI agent is a machine sending crates of conversations into the factory, which ships training pairs. The same numbers are in the tables below." aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown 0 R">
-        <div class="world"><div class="ground"></div>__SCENE__</div>
-      </div>
-
-      <div class="ctl">
-        <span data-i18n="factory.stage_hint">Each machine is one AI agent: taller means more messages, a faster belt means a busier agent. Drag the floor to look around.</span>
-        <div class="ctl-buttons">
-          <button type="button" class="btn btn-sm btn-secondary" data-d="-30" data-i18n="factory.turn_left">Turn left</button>
-          <button type="button" class="btn btn-sm btn-secondary" data-d="30" data-i18n="factory.turn_right">Turn right</button>
-          <button type="button" class="btn btn-sm btn-secondary" data-d="0" data-i18n="factory.reset_view">Reset view</button>
+      <div class="section-head hero-head">
+        <div>
+          <h2 class="hero-title" data-i18n="factory.title">PanyaForge × AI Brain</h2>
+          <p class="sub">
+            <span data-i18n="factory.kpi_prefix">Your factory holds</span>
+            <strong>__SESSIONS__</strong> <span data-i18n="factory.kpi_sessions">conversations</span>
+            (<strong>__MESSAGES__</strong> <span data-i18n="factory.kpi_messages">messages</span>)
+            <span data-i18n="factory.kpi_from">from</span> <strong>__NSOURCES__</strong>,
+            <span data-i18n="factory.kpi_packed">and has packed</span>
+            <strong>__PAIRS__</strong> <span data-i18n="factory.kpi_pairs">question-and-answer pairs for training.</span>__OCRLINE__
+            <span id="hero-brain-count" class="hero-brain-count"></span>
+          </p>
+          <p class="note">
+            <span data-i18n="factory.updated">Updated</span> __NOW__.
+            <span data-i18n="factory.local_only">Everything on this page stays on your computer.</span>
+          </p>
         </div>
       </div>
 
-      <div class="section-block">
+      <div class="hero-both" id="hero-both">
+        <div class="hero-both-grid">
+          <div class="hero-floor">
+            <div class="hero-floor-room">
+              <div class="stage" tabindex="0" style="--sh: __SH__px; --gw: __GW__px; --gd: __GD__px;" data-fit="__FIT__" role="img" aria-label="3D factory floor: each AI agent is a machine sending crates of conversations into the factory, which ships training pairs. The same numbers are in the tables below." aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown 0 R">
+                <div class="world"><div class="ground"></div>__SCENE__</div>
+              </div>
+            </div>
+            <div class="ctl hero-bar">
+              <a href="#factory-details" class="hero-link" data-i18n="hero.details_link">Factory details</a>
+              <span class="sr-only" data-i18n="factory.stage_hint">Each machine is one AI agent: taller means more messages, a faster belt means a busier agent. Drag the floor to look around.</span>
+              <div class="ctl-buttons">
+                <button type="button" class="btn btn-sm btn-secondary" data-d="-30" data-i18n="factory.turn_left">Turn left</button>
+                <button type="button" class="btn btn-sm btn-secondary" data-d="30" data-i18n="factory.turn_right">Turn right</button>
+                <button type="button" class="btn btn-sm btn-secondary" data-d="0" data-i18n="factory.reset_view">Reset view</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="hero-brain" aria-label="Interactive 3D AI Brain">
+            <div class="hero-brain-view">
+              <canvas id="hero-brain-canvas" tabindex="0" role="application" aria-label="Interactive 3D neural brain: glowing points represent notes and concepts in your Second Brain. Drag to orbit, use plus and minus to zoom, or pick a node below."></canvas>
+              <div id="hero-brain-names" class="hero-brain-names" aria-hidden="true"></div>
+              <div id="hero-brain-card" class="hero-brain-card" role="region" aria-label="Selected brain node" aria-live="polite" hidden>
+                <button id="hero-brain-card-close" type="button" class="btn btn-sm btn-secondary hero-card-close" aria-label="Close">✕</button>
+                <h4 id="hero-brain-card-title"></h4>
+                <p id="hero-brain-card-meta" class="hero-card-meta"></p>
+                <p id="hero-brain-card-desc" class="hero-card-desc"></p>
+                <ul id="hero-brain-card-links" class="hero-card-links"></ul>
+              </div>
+            </div>
+            <div class="hero-bar hero-brain-bar">
+              <button type="button" id="hero-open-brain-btn" class="hero-link hero-link-btn" data-i18n="hero.open_brain">Open full brain</button>
+              <select id="hero-brain-select" aria-label="Select brain node">
+                <option value="" data-i18n="hero.pick_note">Pick a node</option>
+              </select>
+              <button type="button" id="hero-brain-spin" class="btn btn-sm btn-secondary" data-i18n="hero.spin_pause">Pause spin</button>
+              <button type="button" id="hero-brain-zoom-in" class="btn btn-sm btn-secondary" aria-label="Zoom in">+</button>
+              <button type="button" id="hero-brain-zoom-out" class="btn btn-sm btn-secondary" aria-label="Zoom out">−</button>
+              <button type="button" id="hero-brain-reset" class="btn btn-sm btn-secondary" data-i18n="hero.brain_reset">Reset view</button>
+            </div>
+          </div>
+        </div>
+
+        <svg id="hero-flow-svg" class="hero-flow-svg" aria-hidden="true">
+          <path id="hero-flow-to-brain"></path>
+          <path id="hero-flow-to-agents"></path>
+        </svg>
+        <span class="hero-say hero-say-keep" id="hero-say-keep" data-i18n="hero.flow_keep">You or AI choose what to remember</span>
+        <span class="hero-say hero-say-recall" id="hero-say-recall" data-i18n="hero.flow_recall">AI recalls knowledge back into work</span>
+      </div>
+
+      <section class="qs-grid" id="home-quickstart" aria-label="Quick start actions">
+        <article class="card qs-card">
+          <h3 data-i18n="qs.connect_title">🔌 Connect All Your AI (1 Click)</h3>
+          <p class="lead" data-i18n="qs.connect_desc">Link Claude, ChatGPT, Cursor, and Windsurf to your shared local memory.</p>
+          <div class="btn-row">
+            <button type="button" id="qs-connect-ai-btn" class="btn btn-primary" data-i18n="qs.connect_btn">Connect AI Now</button>
+          </div>
+        </article>
+
+        <article class="card qs-card">
+          <h3 data-i18n="qs.ask_title">💬 Ask Your AI Brain</h3>
+          <p class="lead" data-i18n="qs.ask_desc">Search every chat, note, and project decision you saved locally.</p>
+          <form id="qs-ask-form" class="qs-inline-form">
+            <input type="search" id="qs-ask-input" aria-label="Ask your AI brain" data-i18n-placeholder="qs.ask_ph" placeholder="Ask anything you told any AI..." autocomplete="off">
+            <button type="submit" id="qs-ask-btn" class="btn btn-primary btn-sm" data-i18n="qs.ask_btn">Ask</button>
+          </form>
+          <div id="qs-ask-answer" class="qs-result" role="status" aria-live="polite"></div>
+        </article>
+
+        <article class="card qs-card">
+          <h3 data-i18n="qs.remember_title">🧠 Teach AI a Permanent Rule</h3>
+          <p class="lead" data-i18n="qs.remember_desc">Save a preference once so every connected AI remembers it automatically.</p>
+          <form id="qs-remember-form" class="qs-inline-form">
+            <input type="text" id="qs-remember-input" aria-label="Permanent rule to remember" data-i18n-placeholder="qs.remember_ph" placeholder="e.g. Always reply in Thai and use pnpm..." autocomplete="off">
+            <button type="submit" id="qs-remember-btn" class="btn btn-primary btn-sm" data-i18n="qs.remember_btn">Save Rule</button>
+          </form>
+          <div id="qs-remember-status" class="qs-result" role="status" aria-live="polite"></div>
+        </article>
+
+        <article class="card qs-card">
+          <h3 data-i18n="qs.sync_title">📦 Collect Chats &amp; Browse Models</h3>
+          <p class="lead" data-i18n="qs.sync_desc">Pull new conversations from your AI apps or pick a local AI model.</p>
+          <div class="btn-row">
+            <button type="button" id="qs-collect-btn" class="btn btn-secondary btn-sm" data-live-only data-i18n="qs.collect_btn">Collect Chats</button>
+            <button type="button" id="qs-open-hf-btn" class="btn btn-secondary btn-sm" data-i18n="qs.models_btn">Browse AI Models</button>
+          </div>
+        </article>
+      </section>
+
+      <div id="factory-details" class="section-block">
         <h3 data-i18n="factory.recs_title">What you can train with this data</h3>
         <p class="lead" data-i18n="factory.recs_lead">Counted from your own conversations. The bar shows how many examples you have against a sensible minimum. Fine-tuning needs a GPU or Apple Silicon; searching and testing run on CPU.</p>
         <ul class="recs" id="recs-list">__RECS__</ul>
       </div>
 
-      <div class="section-block">
+      <div class="section-block" data-ux-min="guided">
         <h3 data-i18n="factory.more_title">Add more conversations</h3>
         <p class="lead" data-i18n="factory.more_lead">More agents connected to the factory means richer training data above.</p>
         <ul class="more">__MORE__</ul>
       </div>
 
-      <div class="section-block">
+      <div class="section-block" data-ux-min="guided">
         <h3 data-i18n="factory.sources_title">What each agent sent in</h3>
         <div class="box table-wrap">
           <table>
@@ -108,7 +219,7 @@
         </div>
       </div>
 
-      <div class="section-block">
+      <div class="section-block" data-ux-min="guided">
         <h3 data-i18n="factory.recent_title">Latest conversations</h3>
         <div class="box table-wrap">
           <table>
@@ -188,7 +299,7 @@
       </article>
 
       <!-- Card 2: Interactive Knowledge Graph Explorer (GraphRAG) -->
-      <article class="card">
+      <article class="card" data-ux-min="guided">
         <div class="card-head">
           <h3 data-i18n="brain.graph_title">Interactive Knowledge Graph Explorer (GraphRAG)</h3>
         </div>
@@ -384,7 +495,7 @@
       </article>
 
       <!-- Card 5: Second Brain -> Fine-Tuning & RAGAS Eval Bridge -->
-      <article class="card">
+      <article class="card" data-ux-min="guided">
         <div class="card-head">
           <h3 data-i18n="brain.bridge_title">Second Brain &rarr; Fine-Tuning &amp; RAGAS Eval Bridge</h3>
         </div>
@@ -469,8 +580,12 @@
         <div id="mcp-clients-grid" class="mcp-clients-grid mt-sm" role="region" aria-label="Detected MCP AI clients"></div>
       </article>
 
+      <div class="ux-upgrade-strip" data-ux-only="easy">
+        <button type="button" class="btn btn-sm btn-secondary" data-switch-ux-mode="pro" data-i18n="ux.unlock_pro">Show Advanced GraphRAG, HippoRAG v5 &amp; Governance Tools</button>
+      </div>
+
       <!-- Card 7: Second Brain Governance, Self-Learning & Scoped Auth -->
-      <article id="card-brain-governance" class="card">
+      <article id="card-brain-governance" class="card" data-ux-min="guided">
         <div class="card-head">
           <h3 data-i18n="gov.title">Second Brain Governance, Self-Learning &amp; Scoped Auth</h3>
         </div>
@@ -575,7 +690,7 @@
       </article>
 
       <!-- Card 8: Zero-Taint Corpus Catalog & License Gate -->
-      <article id="card-corpus-governance" class="card">
+      <article id="card-corpus-governance" class="card" data-ux-min="guided">
         <div class="card-head">
           <h3 data-i18n="corpus.title">Zero-Taint Corpus Catalog &amp; License Gate</h3>
         </div>
@@ -632,7 +747,7 @@
       </article>
 
       <!-- Beyond-Paper Second Brain Workbench -->
-      <div id="bp-workbench" class="bp-workbench" role="region" aria-labelledby="bp-workbench-title">
+      <div id="bp-workbench" class="bp-workbench" role="region" aria-labelledby="bp-workbench-title" data-ux-min="pro">
         <div class="bp-workbench-head">
           <div class="card-head">
             <h3 id="bp-workbench-title" data-i18n="bp.title">Beyond-Paper Second Brain Workbench</h3>
@@ -904,6 +1019,12 @@
           <h3 data-i18n="hf.catalog_title">Curated Thai &amp; International Models</h3>
           <span class="badge" data-i18n="hf.catalog_badge">Typhoon · Qwen · Gemma · Llama · Whisper · BGE</span>
         </div>
+        <div id="hf-quick-presets" class="quick-presets-row" role="group" aria-label="Beginner model presets">
+          <button type="button" class="quick-preset-chip" data-hf-preset="thai" data-i18n="hf.preset_thai">🇹🇭 Best for Thai</button>
+          <button type="button" class="quick-preset-chip" data-hf-preset="mac16" data-i18n="hf.preset_mac16">🍎 Mac 16GB MLX</button>
+          <button type="button" class="quick-preset-chip" data-hf-preset="rtx" data-i18n="hf.preset_rtx">🎮 RTX GPU Fast</button>
+          <button type="button" class="quick-preset-chip" data-hf-preset="ocr_asr" data-i18n="hf.preset_ocr">🎙️ Voice &amp; OCR</button>
+        </div>
         <div id="hf-catalog-filters" class="filter-pills" role="group" aria-label="Filter curated models by category">
           <button type="button" class="filter-pill active" data-hf-cat="all" aria-pressed="true">All</button>
           <button type="button" class="filter-pill" data-hf-cat="thai" aria-pressed="false">Thai Typhoon</button>
@@ -1095,6 +1216,12 @@
       <div class="section-head">
         <h2 data-i18n="ft.title">Fine-Tuning Studio</h2>
         <p class="lead" data-i18n="ft.lead">Export datasets, generate runnable configs, and launch local training across all 15 paradigms, 4 adaptation methods, and 9 training backends.</p>
+      </div>
+
+      <div id="ft-quick-recipes" class="quick-presets-row" role="group" aria-label="Beginner fine-tuning recipes">
+        <button type="button" class="quick-preset-chip" data-ft-recipe="thai_assistant" data-i18n="ft.recipe_thai">🇹🇭 Personal Thai Assistant</button>
+        <button type="button" class="quick-preset-chip" data-ft-recipe="report_writer" data-i18n="ft.recipe_report">📝 Report &amp; Email Writer</button>
+        <button type="button" class="quick-preset-chip" data-ft-recipe="company_rules" data-i18n="ft.recipe_rules">🏢 Company Rules &amp; Q&amp;A</button>
       </div>
 
       <div id="ft-hw-banner" class="hw-banner" role="status" data-i18n="ft.hw_detecting">Detecting local GPUs, Apple Silicon, and installed Python training environments…</div>
@@ -1473,6 +1600,12 @@
       <div class="section-head">
         <h2 data-i18n="deploy.title">Multi-Platform Deploy &amp; Serving Hub</h2>
         <p class="lead" data-i18n="deploy.lead">Plan VRAM, quantize, generate Docker/compose/launch scripts, and serve OpenAI-compatible endpoints across RTX vLLM, SGLang, TensorRT-LLM, MLX, llama.cpp, Ollama, ExLlamaV2, ONNX, and OpenVINO.</p>
+      </div>
+
+      <div id="deploy-quick-assist" class="ux-assist-banner">
+        <span data-i18n="deploy.auto_desc">Not sure which engine fits your Mac or GPU?</span>
+        <button type="button" id="deploy-auto-recommend-btn" class="btn btn-primary btn-sm" data-live-only data-i18n="deploy.auto_btn">Auto-Pick Best Engine</button>
+        <span id="deploy-auto-status" class="muted" role="status" aria-live="polite"></span>
       </div>
 
       <div id="deploy-hw-banner" class="hw-banner" role="status" data-i18n="deploy.hw_detecting">Detecting local accelerators and recommended inference engines…</div>

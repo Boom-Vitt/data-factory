@@ -368,7 +368,7 @@ pub fn validate_serve_id(id: &str) -> Result<(), ApiError> {
 
 async fn get_deploy_engines(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
     let paths = state.paths.clone();
-    let hw = tokio::task::spawn_blocking(move || hardware::detect_hardware(&paths))
+    let hw = tokio::task::spawn_blocking(move || hardware::detect_hardware_cached(&paths))
         .await
         .map_err(|_| ApiError::internal("hardware detection failed"))?;
 
@@ -402,7 +402,7 @@ async fn post_deploy_plan(
     let save_files = req.save_files;
 
     let plan = tokio::task::spawn_blocking(move || {
-        let hw = hardware::detect_hardware(&paths);
+        let hw = hardware::detect_hardware_cached(&paths);
         deploy::plan_deployment(&paths, &config, &hw, save_files)
     })
     .await
@@ -433,7 +433,7 @@ async fn get_deploy_recommend_second_brain(
     let model_path = query.model_path.unwrap_or_default();
 
     let (cfg, plan) = tokio::task::spawn_blocking(move || {
-        let hw = hardware::detect_hardware(&paths);
+        let hw = hardware::detect_hardware_cached(&paths);
         let cfg = deploy::recommend_serving_for_second_brain(&hw, &model_path);
         let plan_res = deploy::plan_deployment(&paths, &cfg, &hw, false);
         plan_res.map(|plan| (cfg, plan))
