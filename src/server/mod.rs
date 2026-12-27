@@ -174,6 +174,7 @@ const READ_ONLY_POST_PATHS: &[&str] = &[
     "/api/graph/query",
     "/api/graph/time-travel",
     "/api/graph/explain-why",
+    "/api/graph/hippo/query",
     "/api/code/impact/blast-radius",
     "/api/code/impact/hotspots",
     "/api/code/impact/recommend-tests",
@@ -927,6 +928,7 @@ mod tests {
             .route("/api/rag/verify-answer", post(echo_auth_handler))
             .route("/api/graph/time-travel", post(echo_auth_handler))
             .route("/api/graph/explain-why", post(echo_auth_handler))
+            .route("/api/graph/hippo/query", post(echo_auth_handler))
             .route("/api/code/impact/blast-radius", post(echo_auth_handler))
             .route("/api/code/impact/hotspots", post(echo_auth_handler))
             .route("/api/code/impact/recommend-tests", post(echo_auth_handler))
@@ -1125,6 +1127,7 @@ mod tests {
             "/api/rag/raptor/query",
             "/api/graph/time-travel",
             "/api/graph/explain-why",
+            "/api/graph/hippo/query",
             "/api/code/impact/blast-radius",
         ] {
             let resp = client
@@ -2326,6 +2329,7 @@ mod tests {
             (Method::GET, "/api/hf/catalog"),
             (Method::GET, "/api/hf/embeddings-catalog"),
             (Method::GET, "/api/graph/hippo/stats"),
+            (Method::POST, "/api/graph/hippo/query"),
             (Method::POST, "/api/code/impact/blast-radius"),
             (Method::POST, "/api/code/impact/hotspots"),
             (Method::POST, "/api/code/impact/recommend-tests"),

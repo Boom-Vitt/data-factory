@@ -24,11 +24,16 @@ pub use code_impact::{
 };
 pub use hippo::{
     build_and_save_hippo_dual_graph, build_hippo_dual_graph, filter_hippo_dual_graph_by_scopes,
-    hippo_dual_graph_path, hippo_dual_graph_stats_scoped, load_hippo_dual_graph,
-    load_or_build_hippo_dual_graph_scoped, load_or_build_hippo_dual_graph_with_persist,
-    patch_hippo_dual_graph_for_docs, save_hippo_dual_graph, HippoAdjEntry, HippoAdjacency,
-    HippoContainmentEdge, HippoDualGraph, HippoDualGraphStats, HippoEdgeKind, HippoNodeKind,
-    HippoPassageNode, HippoPatchReport, HippoPhraseNode, HippoSynonymEdge, HippoTriple,
+    filter_recognition_memory, format_hippo_trace, hippo_dual_graph_path,
+    hippo_dual_graph_stats_scoped, load_hippo_dual_graph, load_or_build_hippo_dual_graph_scoped,
+    load_or_build_hippo_dual_graph_with_persist, patch_hippo_dual_graph_for_docs,
+    query_hippo_dual_graph, query_hippo_scoped, run_dual_seeded_ppr,
+    run_dual_seeded_ppr_with_edge_weight, save_hippo_dual_graph, score_passages_for_query,
+    score_triples_for_query, HippoAdjEntry, HippoAdjacency, HippoContainmentEdge, HippoDualGraph,
+    HippoDualGraphStats, HippoEdgeKind, HippoNodeKind, HippoPassageNode, HippoPatchReport,
+    HippoPhraseNode, HippoPprConfig, HippoPprResult, HippoQueryRequest, HippoQueryResponse,
+    HippoRetrievalHit, HippoRetrievalMode, HippoSynonymBridge, HippoSynonymEdge, HippoTriple,
+    RecognitionResult, ScoredHippoTriple,
 };
 pub use lineage::{
     build_decision_timeline_scoped, explain_why_scoped, DecisionRecord, LineageLink,

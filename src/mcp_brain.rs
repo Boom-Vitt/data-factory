@@ -2093,19 +2093,43 @@ pub fn brain_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "panyaforge_hippo_graph",
-            "description": "Build or inspect PanyaForge's Bipartite Phrase+Passage+Synonymy Dual-Graph (HippoRAG v2/v3-grade). Actions: 'stats' (read-only, scoped, zero disk writes) or 'build' (admin-only full build & persist).",
+            "description": "Build, inspect, or query PanyaForge's Bipartite Phrase+Passage+Synonymy Dual-Graph (HippoRAG v2/v3-grade). Actions: 'stats' (read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), or 'build' (admin-only full build & persist).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["stats", "build"],
+                        "enum": ["stats", "query", "build"],
                         "default": "stats",
-                        "description": "Hippo dual-graph operation: 'stats' (default; read-only, scoped, zero disk writes) or 'build' (admin-only; full build and persist to graph/hippo_dual_graph.json)"
+                        "description": "Hippo dual-graph operation: 'stats' (default; read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), or 'build' (admin-only; full build and persist to graph/hippo_dual_graph.json)"
                     },
                     "namespace": {
                         "type": "string",
-                        "description": "Optional namespace/scope filter for action='stats' (max 128 chars; fail-closed against guest token allowed_scopes)"
+                        "description": "Optional namespace/scope filter for action='stats' or action='query' (max 128 chars; fail-closed against guest token allowed_scopes)"
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "Query text required when action='query' (non-empty; max 4096 bytes)"
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["enhanced", "v2"],
+                        "default": "enhanced",
+                        "description": "Retrieval mode for action='query': 'enhanced' (default; PanyaForge bi-temporal + hub-damped dual-graph) or 'v2' (faithful HippoRAG v2)"
+                    },
+                    "top_k": {
+                        "type": "integer",
+                        "default": 8,
+                        "minimum": 1,
+                        "maximum": crate::graphrag::hippo::MAX_HIPPO_TOP_K,
+                        "description": "Maximum ranked passages to return for action='query' (1..=50, default 8)"
+                    },
+                    "passage_weight": {
+                        "type": "number",
+                        "default": 0.22,
+                        "minimum": 0.0,
+                        "maximum": 1.0,
+                        "description": "Direct query-to-passage seed weight relative to phrase/triple seeds for action='query' (0.0..=1.0, default 0.22)"
                     }
                 }
             }
@@ -5791,6 +5815,55 @@ fn handle_hippo_graph(
                 "stats": stats_value,
             }))
         }
+        "query" => {
+            let effective_scopes =
+                crate::brain::tokens::narrow_scopes(namespace, auth.allowed_scopes())
+                    .map_err(|e| format!("hippo dual-graph query failed: {e}"))?;
+            let query = require_non_empty_string(args, "query")?;
+            if query.len() > crate::graphrag::hippo::MAX_HIPPO_QUERY_BYTES {
+                return Err(format!(
+                    "argument 'query' exceeds maximum length of {} bytes",
+                    crate::graphrag::hippo::MAX_HIPPO_QUERY_BYTES
+                ));
+            }
+            let mode = match optional_string(args, "mode")? {
+                Some(raw) => parse_hippo_retrieval_mode(raw)?,
+                None => crate::graphrag::hippo::HippoRetrievalMode::PanyaForgeEnhanced,
+            };
+            let top_k = optional_usize_clamped(
+                args,
+                "top_k",
+                8,
+                1,
+                crate::graphrag::hippo::MAX_HIPPO_TOP_K,
+            )?;
+            let passage_node_weight =
+                optional_f64_clamped(args, "passage_weight", 0.22, 0.0, 1.0)?;
+
+            let req = crate::graphrag::hippo::HippoQueryRequest {
+                query: query.to_string(),
+                mode,
+                top_k,
+                namespace: namespace.map(str::to_string),
+                passage_node_weight,
+                ..Default::default()
+            };
+            let resp =
+                crate::graphrag::hippo::query_hippo_scoped(paths, &req, auth.allowed_scopes())
+                    .map_err(|e| format!("hippo dual-graph query failed: {e}"))?;
+            let mut value = serde_json::to_value(&resp)
+                .map_err(|e| format!("serialize hippo dual-graph query failed: {e}"))?;
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("action".to_string(), json!("query"));
+                obj.insert("namespace".to_string(), json!(namespace));
+                obj.insert("scopes".to_string(), json!(effective_scopes));
+                obj.insert(
+                    "persisted".to_string(),
+                    json!(crate::graphrag::hippo::hippo_dual_graph_path(paths).is_file()),
+                );
+            }
+            tool_structured_result(value)
+        }
         "stats" => {
             let effective_scopes =
                 crate::brain::tokens::narrow_scopes(namespace, auth.allowed_scopes())
@@ -6630,9 +6703,27 @@ fn parse_budget_profile(raw: &str) -> Result<&'static str, String> {
 fn parse_hippo_graph_action(raw: &str) -> Result<&'static str, String> {
     match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
         "stats" => Ok("stats"),
+        "query" => Ok("query"),
         "build" => Ok("build"),
         _ => Err(format!(
-            "unknown hippo graph action '{}'; valid values: stats, build",
+            "unknown hippo graph action '{}'; valid values: stats, query, build",
+            crate::redact::redact(raw.trim())
+        )),
+    }
+}
+
+fn parse_hippo_retrieval_mode(
+    raw: &str,
+) -> Result<crate::graphrag::hippo::HippoRetrievalMode, String> {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "enhanced" | "panyaforge_enhanced" | "panya_forge_enhanced" => {
+            Ok(crate::graphrag::hippo::HippoRetrievalMode::PanyaForgeEnhanced)
+        }
+        "v2" | "hippo_v2" | "hipporag_v2" | "hippo_v2_faithful" | "faithful" => {
+            Ok(crate::graphrag::hippo::HippoRetrievalMode::HippoV2Faithful)
+        }
+        _ => Err(format!(
+            "unknown hippo retrieval mode '{}'; valid values: enhanced, v2",
             crate::redact::redact(raw.trim())
         )),
     }
@@ -14789,20 +14880,22 @@ mod tests {
             .expect("panyaforge_hippo_graph definition must exist");
         assert_eq!(
             hippo_def["description"],
-            json!("Build or inspect PanyaForge's Bipartite Phrase+Passage+Synonymy Dual-Graph (HippoRAG v2/v3-grade). Actions: 'stats' (read-only, scoped, zero disk writes) or 'build' (admin-only full build & persist).")
+            json!("Build, inspect, or query PanyaForge's Bipartite Phrase+Passage+Synonymy Dual-Graph (HippoRAG v2/v3-grade). Actions: 'stats' (read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), or 'build' (admin-only full build & persist).")
         );
+        let hippo_props = &hippo_def["inputSchema"]["properties"];
         assert_eq!(
-            hippo_def["inputSchema"]["properties"]["action"]["enum"],
-            json!(["stats", "build"])
+            hippo_props["action"]["enum"],
+            json!(["stats", "query", "build"])
         );
-        assert_eq!(
-            hippo_def["inputSchema"]["properties"]["action"]["default"],
-            json!("stats")
-        );
-        assert_eq!(
-            hippo_def["inputSchema"]["properties"]["namespace"]["type"],
-            json!("string")
-        );
+        assert_eq!(hippo_props["action"]["default"], json!("stats"));
+        assert_eq!(hippo_props["namespace"]["type"], json!("string"));
+        assert_eq!(hippo_props["query"]["type"], json!("string"));
+        assert_eq!(hippo_props["mode"]["enum"], json!(["enhanced", "v2"]));
+        assert_eq!(hippo_props["mode"]["default"], json!("enhanced"));
+        assert_eq!(hippo_props["top_k"]["type"], json!("integer"));
+        assert_eq!(hippo_props["top_k"]["default"], json!(8));
+        assert_eq!(hippo_props["passage_weight"]["type"], json!("number"));
+        assert_eq!(hippo_props["passage_weight"]["default"], json!(0.22));
 
         let dir = tempdir().unwrap();
         let paths = StorePaths::from_root(dir.path().to_path_buf());
@@ -14995,5 +15088,241 @@ mod tests {
             json!({ "action": "drop" }),
         );
         assert!(bad_action.contains("unknown hippo graph action"));
+    }
+
+    #[test]
+    fn test_phase42_hippo_graph_tool_query_scoped_zero_writes_and_modes() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Acme Payment Gateway",
+                "content": "AcmeGateway connects PaymentLedger to SettlementEngine using mTLS.",
+                "kind": "decision",
+                "namespace": "work"
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Weekend Garden Plan",
+                "content": "WeekendGarden grows ThaiBasil and CherryTomatoes on the balcony.",
+                "kind": "semantic",
+                "namespace": "personal"
+            }),
+        );
+
+        assert!(
+            !crate::graphrag::hippo::hippo_dual_graph_path(&paths).exists(),
+            "hippo dual-graph file must not exist before query"
+        );
+        assert!(
+            !crate::graphrag::graph::graph_file_path(&paths).exists(),
+            "kg file must not exist before query"
+        );
+
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-p42-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-p42-rw".to_string(),
+            label: "work-rw".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+        let empty_guest = AuthContext::Guest {
+            token_id: "tok-p42-empty".to_string(),
+            label: "empty".to_string(),
+            scopes: vec![],
+            permission: TokenPermission::ReadOnly,
+        };
+
+        // 1. Validation: non-empty query required; unknown mode rejected.
+        let missing_query = call_scoped_err(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "query" }),
+            &guest_ro,
+        );
+        assert!(
+            missing_query.contains("query"),
+            "missing query must fail: {missing_query}"
+        );
+
+        let empty_query = call_scoped_err(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "query", "query": "   " }),
+            &guest_ro,
+        );
+        assert!(
+            empty_query.contains("empty"),
+            "blank query must fail: {empty_query}"
+        );
+
+        let bad_mode = call_scoped_err(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "query", "query": "AcmeGateway", "mode": "legacy" }),
+            &guest_ro,
+        );
+        assert!(
+            bad_mode.contains("unknown hippo retrieval mode"),
+            "invalid mode must fail: {bad_mode}"
+        );
+
+        // 2. Scoped ReadOnly and ReadWrite guests can run `action: "query"` with ZERO cross-scope leak and ZERO disk writes.
+        for guest in [&guest_ro, &guest_rw] {
+            let res = call_scoped_ok(
+                &paths,
+                "panyaforge_hippo_graph",
+                json!({
+                    "action": "query",
+                    "query": "AcmeGateway SettlementEngine",
+                    "mode": "enhanced",
+                    "top_k": 4,
+                    "passage_weight": 0.22
+                }),
+                guest,
+            );
+            let sc = &res["structuredContent"];
+            assert_eq!(sc["action"], json!("query"));
+            assert_eq!(sc["mode"], json!("panya_forge_enhanced"));
+            assert_eq!(sc["scopes"], json!(["work"]));
+            assert_eq!(sc["persisted"], json!(false));
+
+            let hits = sc["hits"].as_array().expect("hits must be array");
+            assert!(
+                !hits.is_empty(),
+                "scoped work query should return at least one work hit"
+            );
+            for hit in hits {
+                assert_eq!(
+                    hit["namespace"],
+                    json!("work"),
+                    "guest hit must never leak outside allowed scope"
+                );
+            }
+            assert!(sc["recognition"].is_object(), "recognition must be object");
+            assert!(sc["top_phrases"].is_array(), "top_phrases must be array");
+            assert!(sc["trace_en"].is_string(), "trace_en must be string");
+            assert!(sc["trace_th"].is_string(), "trace_th must be string");
+            assert!(
+                sc["ppr_iterations"].is_u64(),
+                "ppr_iterations must be integer"
+            );
+            assert!(sc["ppr_entropy"].is_f64(), "ppr_entropy must be number");
+
+            let text = res["content"][0]["text"].as_str().unwrap_or("");
+            assert!(
+                !text.contains("WeekendGarden") && !text.contains("ThaiBasil"),
+                "response text must never leak personal namespace data"
+            );
+
+            // Querying terms from an unauthorized namespace must not leak cross-scope content.
+            let cross = call_scoped_ok(
+                &paths,
+                "panyaforge_hippo_graph",
+                json!({
+                    "action": "query",
+                    "query": "WeekendGarden ThaiBasil CherryTomatoes",
+                    "mode": "v2",
+                    "top_k": 4
+                }),
+                guest,
+            );
+            assert_eq!(
+                cross["structuredContent"]["mode"],
+                json!("hippo_v2_faithful")
+            );
+            let cross_hits = cross["structuredContent"]["hits"]
+                .as_array()
+                .expect("cross hits must be array");
+            for hit in cross_hits {
+                assert_eq!(
+                    hit["namespace"],
+                    json!("work"),
+                    "cross-scope query must never return personal hits"
+                );
+            }
+            let cross_text = cross["content"][0]["text"].as_str().unwrap_or("");
+            assert!(
+                !cross_text.contains("balcony") && !cross_text.contains("Weekend Garden Plan"),
+                "cross-scope query must never leak personal passage text or title"
+            );
+
+            // Out-of-scope explicit namespace fails closed.
+            let oos_err = call_scoped_err(
+                &paths,
+                "panyaforge_hippo_graph",
+                json!({
+                    "action": "query",
+                    "query": "WeekendGarden",
+                    "namespace": "personal"
+                }),
+                guest,
+            );
+            assert!(
+                oos_err.contains("forbidden"),
+                "out-of-scope namespace must fail closed for guest query: {oos_err}"
+            );
+
+            assert!(
+                !crate::graphrag::hippo::hippo_dual_graph_path(&paths).exists(),
+                "guest query must NEVER write hippo_dual_graph.json to disk"
+            );
+            assert!(
+                !crate::graphrag::graph::graph_file_path(&paths).exists(),
+                "guest query must NEVER write graph.json to disk"
+            );
+        }
+
+        // Empty-scope guest fails closed on query.
+        let empty_err = call_scoped_err(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "query", "query": "AcmeGateway" }),
+            &empty_guest,
+        );
+        assert!(
+            empty_err.contains("forbidden"),
+            "empty-scope guest must fail closed on hippo query: {empty_err}"
+        );
+        assert!(
+            !crate::graphrag::hippo::hippo_dual_graph_path(&paths).exists(),
+            "denied empty-scope query must NEVER write hippo_dual_graph.json"
+        );
+
+        // 3. Master/LocalOpen query works across both modes and namespaces.
+        let master_v2 = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({
+                "action": "query",
+                "query": "WeekendGarden ThaiBasil",
+                "mode": "v2",
+                "top_k": 5,
+                "passage_weight": 0.3
+            }),
+            &AuthContext::Master,
+        );
+        assert_eq!(master_v2["structuredContent"]["action"], json!("query"));
+        assert_eq!(
+            master_v2["structuredContent"]["mode"],
+            json!("hippo_v2_faithful")
+        );
+        assert!(
+            master_v2["structuredContent"]["hits"]
+                .as_array()
+                .is_some_and(|hits| hits.iter().any(|h| h["namespace"] == json!("personal"))),
+            "master query should retrieve personal namespace hit"
+        );
     }
 }
