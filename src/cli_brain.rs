@@ -959,6 +959,21 @@ pub enum GraphCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Inspect, train (LTP/LTD + Ebbinghaus decay), or reset Hebbian Synaptic Plasticity weights
+    Plasticity {
+        /// Action: stats (default, read-only), train (apply feedback LTP/LTD + decay), or reset
+        #[arg(long, default_value = "stats")]
+        action: String,
+        /// Optional namespace scope
+        #[arg(long)]
+        namespace: Option<String>,
+        /// When action=train, apply Ebbinghaus homeostatic decay only without re-reading feedback
+        #[arg(long)]
+        decay_only: bool,
+        /// Output machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -4228,6 +4243,113 @@ pub fn run_graph_command(paths: &StorePaths, cmd: GraphCommand) -> Result<()> {
                 println!("Trace: {}", resp.trace_en);
             }
             Ok(())
+        }
+        GraphCommand::Plasticity {
+            action,
+            namespace,
+            decay_only,
+            json,
+        } => {
+            let namespace = namespace
+                .map(|ns| ns.trim().to_string())
+                .filter(|ns| !ns.is_empty());
+            match action.trim().to_ascii_lowercase().as_str() {
+                "stats" | "status" => {
+                    let scope_vec = namespace.as_deref().map(|ns| vec![ns.to_string()]);
+                    let stats = crate::graphrag::hippo::get_plasticity_stats_scoped(
+                        paths,
+                        scope_vec.as_deref(),
+                    )?;
+                    if json {
+                        return print_json(&stats);
+                    }
+                    let ns_label = namespace.as_deref().unwrap_or("all");
+                    println!(
+                        "Hebbian Synaptic Plasticity [namespace={ns_label}]: tracked={}, potentiated={}, depressed={}, mean_multiplier={:.4}",
+                        stats.total_tracked_edges,
+                        stats.potentiated_edges,
+                        stats.depressed_edges,
+                        stats.mean_multiplier
+                    );
+                    if !stats.trace_en.trim().is_empty() {
+                        println!("Trace: {}", stats.trace_en);
+                    }
+                    Ok(())
+                }
+                "train" | "consolidate" => {
+                    let req = crate::graphrag::hippo::PlasticityTrainRequest {
+                        namespace,
+                        decay_only,
+                        signals: Vec::new(),
+                        config: None,
+                    };
+                    let summary = crate::graphrag::hippo::train_plasticity_from_store(paths, &req)?;
+                    if json {
+                        return print_json(&summary);
+                    }
+                    println!(
+                        "Hebbian Synaptic Plasticity Train: signals_applied={}, ltp_updates={}, ltd_updates={}, edges_decayed={}, total_tracked_edges={}",
+                        summary.signals_applied,
+                        summary.ltp_updates,
+                        summary.ltd_updates,
+                        summary.edges_decayed,
+                        summary.total_tracked_edges
+                    );
+                    if !summary.trace_en.trim().is_empty() {
+                        println!("Trace: {}", summary.trace_en);
+                    }
+                    Ok(())
+                }
+                "reset" | "clear" => {
+                    let res =
+                        crate::graphrag::hippo::reset_synaptic_store(paths, namespace.as_deref())?;
+                    let res_json = serde_json::to_value(res)?;
+                    if json {
+                        if res_json.is_object() {
+                            return print_json(&res_json);
+                        }
+                        return print_json(&json!({
+                            "action": "reset",
+                            "namespace": namespace,
+                            "removed": res_json,
+                        }));
+                    }
+                    let ns_label = namespace.as_deref().unwrap_or("all");
+                    if let Some(removed) = res_json.as_u64() {
+                        println!(
+                            "Hebbian Synaptic Plasticity Reset [namespace={ns_label}]: removed={removed} edge(s)"
+                        );
+                    } else if let Some(obj) = res_json.as_object() {
+                        let removed = obj
+                            .get("edges_pruned")
+                            .or_else(|| obj.get("removed"))
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0);
+                        let remaining = obj
+                            .get("total_tracked_edges")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0);
+                        println!(
+                            "Hebbian Synaptic Plasticity Reset [namespace={ns_label}]: removed={removed}, remaining={remaining}"
+                        );
+                        if let Some(trace) = obj
+                            .get("trace_en")
+                            .and_then(serde_json::Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                        {
+                            println!("Trace: {trace}");
+                        }
+                    } else {
+                        println!(
+                            "Hebbian Synaptic Plasticity Reset [namespace={ns_label}]: {res_json}"
+                        );
+                    }
+                    Ok(())
+                }
+                _ => bail!(
+                    "unsupported plasticity action: {action:?} (expected stats, train, or reset)"
+                ),
+            }
         }
     }
 }

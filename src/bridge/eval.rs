@@ -641,8 +641,9 @@ pub fn evaluate_hippo_multires_mode_scoped(
 /// `hybrid`, `graph_local`, `graph_global`, `graph_hybrid`),
 /// `agentic_maxsim`, Phase 42 Neuro-Hippocampal dual-graph modes
 /// (`hippo_v2`, `hippo_enhanced`), Phase 43 relation-typed conductance
-/// (`hippo_conductance`), and Phase 44 multi-resolution community supernodes
-/// + CA3 pattern completion (`hippo_multires`).
+/// (`hippo_conductance`), Phase 44 multi-resolution community supernodes and
+/// CA3 pattern completion (`hippo_multires`), and Phase 45 Hebbian
+/// synaptic plasticity (`hippo_plasticity`).
 pub fn evaluate_mode_by_name_scoped(
     paths: &StorePaths,
     cases: &[RagEvalCase],
@@ -706,7 +707,7 @@ pub fn evaluate_mode_by_name_scoped(
         "hippo_conductance" | "conductance" => {
             evaluate_hippo_conductance_mode_scoped(paths, cases, top_k, allowed_scopes)
         }
-        "hippo_multires" | "multires" => {
+        "hippo_multires" | "multires" | "hippo_plasticity" | "plasticity" => {
             evaluate_hippo_multires_mode_scoped(paths, cases, top_k, allowed_scopes)
         }
         other => anyhow::bail!("unsupported evaluation retrieval mode: {other}"),
@@ -4772,12 +4773,14 @@ mod tests {
         let empty_scopes: [String; 0] = [];
         let hippo_graph_path = crate::graphrag::hippo::hippo_dual_graph_path(&paths);
         assert!(!hippo_graph_path.exists());
+        let graph_entries_before = fs::read_dir(&paths.graph).unwrap().count();
 
         for mode_name in [
             "hippo_v2",
             "hippo_enhanced",
             "hippo_conductance",
             "hippo_multires",
+            "hippo_plasticity",
         ] {
             let scoped = evaluate_mode_by_name_scoped(
                 &paths,
@@ -4818,6 +4821,10 @@ mod tests {
 
         // Scoped evaluation must perform zero disk writes for graph or eval artifacts.
         assert!(!hippo_graph_path.exists());
+        assert_eq!(
+            fs::read_dir(&paths.graph).unwrap().count(),
+            graph_entries_before
+        );
         assert!(!paths.evals.join(LATEST_RAG_EVAL_FILE).exists());
         assert!(evaluate_mode_by_name_scoped(&paths, &cases, "unknown_mode", 5, None).is_err());
     }

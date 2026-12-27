@@ -19,6 +19,9 @@ pub mod patch;
 pub mod pattern_separation;
 pub mod persistence;
 pub mod phrase_index;
+pub mod plasticity;
+pub mod plasticity_store;
+pub mod plasticity_types;
 pub mod ppr;
 pub mod query;
 pub mod query_types;
@@ -35,13 +38,19 @@ pub use adjacency::{build_hippo_adjacency, degree_of, directed_edge_count};
 pub use builder::{build_hippo_dual_graph, compute_dual_graph_stats};
 pub use completion::{predict_latent_bridges, predict_links_for_phrase, predict_links_scoped};
 pub use completion_types::*;
-pub use conductance::{query_hippo_conductance_scoped, query_hippo_with_conductance};
+pub use conductance::{
+    query_hippo_conductance_scoped, query_hippo_with_conductance,
+    query_hippo_with_conductance_and_plasticity,
+};
 pub use conductance_types::*;
-pub use explain::{format_conductance_trace, format_hippo_trace, format_multiresolution_trace};
+pub use explain::{
+    format_conductance_trace, format_hippo_trace, format_multiresolution_trace,
+    format_plasticity_trace,
+};
 pub use intent::classify_hippo_query_intent;
 pub use multires::{
     attach_multiresolution_overlay, query_hippo_multiresolution,
-    query_hippo_multiresolution_scoped,
+    query_hippo_multiresolution_scoped, query_hippo_multiresolution_with_plasticity,
 };
 pub use passage_nodes::passage_node_id;
 pub use passage_seeder::score_passages_for_query;
@@ -52,6 +61,16 @@ pub use persistence::{
     save_hippo_dual_graph,
 };
 pub use phrase_index::{canonicalize_phrase, compute_idf, phrase_node_id};
+pub use plasticity::{
+    apply_homeostatic_decay, apply_plasticity_signals, compute_plasticity_stats_scoped,
+    extract_feedback_plasticity_signals, extract_verification_plasticity_signals,
+    synaptic_edge_multiplier,
+};
+pub use plasticity_store::{
+    get_plasticity_stats_scoped, load_synaptic_store, purge_synaptic_edges_for_passages,
+    reset_synaptic_store, save_synaptic_store, synaptic_weights_path, train_plasticity_from_store,
+};
+pub use plasticity_types::*;
 pub use ppr::{run_dual_seeded_ppr, run_dual_seeded_ppr_with_edge_weight};
 pub use query::{query_hippo_dual_graph, query_hippo_scoped};
 pub use query_types::*;

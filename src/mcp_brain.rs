@@ -2093,19 +2093,23 @@ pub fn brain_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "panyaforge_hippo_graph",
-            "description": "Build, inspect, or query PanyaForge's Bipartite Phrase+Passage+Synonymy Dual-Graph (HippoRAG v2/v3-grade). Actions: 'stats' (read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), 'conductance' (read-only, scoped, zero disk writes; Relation-Typed Bi-Temporal Conductance + Pattern Separation PPR), 'predict_links' (read-only, scoped, zero disk writes; CA3 Pattern Completion latent link prediction), 'supernodes' (read-only, scoped, zero disk writes; Multi-Resolution Community Supernodes), or 'build' (admin-only full build & persist).",
+            "description": "Build, inspect, or query PanyaForge's Bipartite Phrase+Passage+Synonymy Dual-Graph (HippoRAG v2/v3-grade). Actions: 'stats' (read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), 'conductance' (read-only, scoped, zero disk writes; Relation-Typed Bi-Temporal Conductance + Pattern Separation PPR), 'predict_links' (read-only, scoped, zero disk writes; CA3 Pattern Completion latent link prediction), 'supernodes' (read-only, scoped, zero disk writes; Multi-Resolution Community Supernodes), 'plasticity' (read-only, scoped, zero disk writes; Hebbian Synaptic Plasticity LTP/LTD weights & stats), 'plasticity_train' (admin-only; apply Hebbian LTP/LTD training or Ebbinghaus homeostatic decay and persist), 'plasticity_reset' (admin-only; reset synaptic edge weights globally or for a namespace), or 'build' (admin-only full build & persist).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["stats", "query", "conductance", "predict_links", "supernodes", "build"],
+                        "enum": ["stats", "query", "conductance", "predict_links", "supernodes", "plasticity", "plasticity_train", "plasticity_reset", "build"],
                         "default": "stats",
-                        "description": "Hippo dual-graph operation: 'stats' (default; read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), 'conductance' (read-only, scoped, zero disk writes; Relation-Typed Bi-Temporal Conductance + Dentate-Gyrus Pattern Separation PPR), 'predict_links' (read-only, scoped, zero disk writes; CA3 Pattern Completion latent link prediction), 'supernodes' (read-only, scoped, zero disk writes; Multi-Resolution Community Supernodes), or 'build' (admin-only; full build and persist to graph/hippo_dual_graph.json)"
+                        "description": "Hippo dual-graph operation: 'stats' (default; read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), 'conductance' (read-only, scoped, zero disk writes; Relation-Typed Bi-Temporal Conductance + Dentate-Gyrus Pattern Separation PPR), 'predict_links' (read-only, scoped, zero disk writes; CA3 Pattern Completion latent link prediction), 'supernodes' (read-only, scoped, zero disk writes; Multi-Resolution Community Supernodes), 'plasticity' (read-only, scoped, zero disk writes; Hebbian Synaptic Plasticity LTP/LTD weights & stats), 'plasticity_train' (admin-only; apply Hebbian LTP/LTD training or Ebbinghaus homeostatic decay and persist to graph/synaptic_weights.json), 'plasticity_reset' (admin-only; reset synaptic edge weights globally or for a namespace), or 'build' (admin-only; full build and persist to graph/hippo_dual_graph.json)"
                     },
                     "namespace": {
                         "type": "string",
-                        "description": "Optional namespace/scope filter for action='stats', action='query', action='conductance', action='predict_links', or action='supernodes' (max 128 chars; fail-closed against guest token allowed_scopes)"
+                        "description": "Optional namespace/scope filter for action='stats', action='query', action='conductance', action='predict_links', action='supernodes', action='plasticity', action='plasticity_train', or action='plasticity_reset' (max 128 chars; fail-closed against guest token allowed_scopes)"
+                    },
+                    "decay_only": {
+                        "type": "boolean",
+                        "description": "When action='plasticity_train', apply Ebbinghaus homeostatic decay only."
                     },
                     "query": {
                         "type": "string",
@@ -2319,13 +2323,18 @@ fn guest_admin_only_action_error(name: &str, args: &Map<String, Value>) -> Optio
                 None
             }
         }
-        "panyaforge_hippo_graph" => {
-            if normalized_action_arg(args, "stats").as_deref() == Some("build") {
-                Some("forbidden: action 'build' on panyaforge_hippo_graph requires master or local access")
-            } else {
-                None
-            }
-        }
+        "panyaforge_hippo_graph" => match normalized_action_arg(args, "stats").as_deref() {
+            Some("build") => Some(
+                "forbidden: action 'build' on panyaforge_hippo_graph requires master or local access",
+            ),
+            Some("plasticity_train") => Some(
+                "forbidden: action 'plasticity_train' on panyaforge_hippo_graph requires master or local access",
+            ),
+            Some("plasticity_reset") => Some(
+                "forbidden: action 'plasticity_reset' on panyaforge_hippo_graph requires master or local access",
+            ),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -6060,6 +6069,79 @@ fn handle_hippo_graph(
                 "supernodes": supernodes_value,
             }))
         }
+        "plasticity" => {
+            let effective_scopes =
+                crate::brain::tokens::narrow_scopes(namespace, auth.allowed_scopes())
+                    .map_err(|e| format!("hippo plasticity stats failed: {e}"))?;
+            let stats = crate::graphrag::hippo::get_plasticity_stats_scoped(
+                paths,
+                effective_scopes.as_deref(),
+            )
+            .map_err(|e| format!("hippo plasticity stats failed: {e}"))?;
+            let plasticity_value = serde_json::to_value(&stats)
+                .map_err(|e| format!("serialize hippo plasticity stats failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "plasticity",
+                "namespace": namespace,
+                "scopes": effective_scopes,
+                "persisted": false,
+                "plasticity": plasticity_value,
+            }))
+        }
+        "plasticity_train" => {
+            if matches!(auth, AuthContext::Guest { .. }) {
+                return Err(
+                    "forbidden: action 'plasticity_train' on panyaforge_hippo_graph requires master or local access"
+                        .to_string(),
+                );
+            }
+            let decay_only = optional_bool(args, "decay_only", false)?;
+            let req = crate::graphrag::hippo::PlasticityTrainRequest {
+                namespace: namespace.map(str::to_string),
+                decay_only,
+                signals: Vec::new(),
+                config: None,
+            };
+            let summary = crate::graphrag::hippo::train_plasticity_from_store(paths, &req)
+                .map_err(|e| format!("hippo plasticity train failed: {e}"))?;
+            let summary_value = serde_json::to_value(&summary)
+                .map_err(|e| format!("serialize hippo plasticity train summary failed: {e}"))?;
+            let persisted = summary_value
+                .get("persisted")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            tool_structured_result(json!({
+                "action": "plasticity_train",
+                "namespace": namespace,
+                "decay_only": decay_only,
+                "persisted": persisted,
+                "weights_path": crate::graphrag::hippo::synaptic_weights_path(paths)
+                    .to_string_lossy()
+                    .to_string(),
+                "summary": summary_value,
+            }))
+        }
+        "plasticity_reset" => {
+            if matches!(auth, AuthContext::Guest { .. }) {
+                return Err(
+                    "forbidden: action 'plasticity_reset' on panyaforge_hippo_graph requires master or local access"
+                        .to_string(),
+                );
+            }
+            let reset_result = crate::graphrag::hippo::reset_synaptic_store(paths, namespace)
+                .map_err(|e| format!("hippo plasticity reset failed: {e}"))?;
+            let reset_value = serde_json::to_value(&reset_result)
+                .map_err(|e| format!("serialize hippo plasticity reset result failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "plasticity_reset",
+                "namespace": namespace,
+                "persisted": true,
+                "weights_path": crate::graphrag::hippo::synaptic_weights_path(paths)
+                    .to_string_lossy()
+                    .to_string(),
+                "reset": reset_value,
+            }))
+        }
         "stats" => {
             let effective_scopes =
                 crate::brain::tokens::narrow_scopes(namespace, auth.allowed_scopes())
@@ -6903,9 +6985,12 @@ fn parse_hippo_graph_action(raw: &str) -> Result<&'static str, String> {
         "conductance" => Ok("conductance"),
         "predict_links" => Ok("predict_links"),
         "supernodes" => Ok("supernodes"),
+        "plasticity" => Ok("plasticity"),
+        "plasticity_train" => Ok("plasticity_train"),
+        "plasticity_reset" => Ok("plasticity_reset"),
         "build" => Ok("build"),
         _ => Err(format!(
-            "unknown hippo graph action '{}'; valid values: stats, query, conductance, predict_links, supernodes, build",
+            "unknown hippo graph action '{}'; valid values: stats, query, conductance, predict_links, supernodes, plasticity, plasticity_train, plasticity_reset, build",
             crate::redact::redact(raw.trim())
         )),
     }
@@ -15079,15 +15164,26 @@ mod tests {
             .expect("panyaforge_hippo_graph definition must exist");
         assert_eq!(
             hippo_def["description"],
-            json!("Build, inspect, or query PanyaForge's Bipartite Phrase+Passage+Synonymy Dual-Graph (HippoRAG v2/v3-grade). Actions: 'stats' (read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), 'conductance' (read-only, scoped, zero disk writes; Relation-Typed Bi-Temporal Conductance + Pattern Separation PPR), 'predict_links' (read-only, scoped, zero disk writes; CA3 Pattern Completion latent link prediction), 'supernodes' (read-only, scoped, zero disk writes; Multi-Resolution Community Supernodes), or 'build' (admin-only full build & persist).")
+            json!("Build, inspect, or query PanyaForge's Bipartite Phrase+Passage+Synonymy Dual-Graph (HippoRAG v2/v3-grade). Actions: 'stats' (read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), 'conductance' (read-only, scoped, zero disk writes; Relation-Typed Bi-Temporal Conductance + Pattern Separation PPR), 'predict_links' (read-only, scoped, zero disk writes; CA3 Pattern Completion latent link prediction), 'supernodes' (read-only, scoped, zero disk writes; Multi-Resolution Community Supernodes), 'plasticity' (read-only, scoped, zero disk writes; Hebbian Synaptic Plasticity LTP/LTD weights & stats), 'plasticity_train' (admin-only; apply Hebbian LTP/LTD training or Ebbinghaus homeostatic decay and persist), 'plasticity_reset' (admin-only; reset synaptic edge weights globally or for a namespace), or 'build' (admin-only full build & persist).")
         );
         let hippo_props = &hippo_def["inputSchema"]["properties"];
         assert_eq!(
             hippo_props["action"]["enum"],
-            json!(["stats", "query", "conductance", "predict_links", "supernodes", "build"])
+            json!([
+                "stats",
+                "query",
+                "conductance",
+                "predict_links",
+                "supernodes",
+                "plasticity",
+                "plasticity_train",
+                "plasticity_reset",
+                "build"
+            ])
         );
         assert_eq!(hippo_props["action"]["default"], json!("stats"));
         assert_eq!(hippo_props["namespace"]["type"], json!("string"));
+        assert_eq!(hippo_props["decay_only"]["type"], json!("boolean"));
         assert_eq!(hippo_props["query"]["type"], json!("string"));
         assert_eq!(hippo_props["mode"]["enum"], json!(["enhanced", "v2"]));
         assert_eq!(hippo_props["mode"]["default"], json!("enhanced"));
@@ -15848,5 +15944,275 @@ mod tests {
         // 4. Strict zero disk writes for ReadOnly guest.
         assert!(!crate::graphrag::hippo::hippo_dual_graph_path(&paths).exists());
         assert!(!crate::graphrag::graph::graph_file_path(&paths).exists());
+    }
+
+    #[test]
+    fn test_phase45_hippo_graph_tool_plasticity_scoped_zero_writes_and_admin_mutations() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-p45-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-p45-rw".to_string(),
+            label: "work-rw".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+        let empty_guest = AuthContext::Guest {
+            token_id: "tok-p45-empty".to_string(),
+            label: "empty".to_string(),
+            scopes: vec![],
+            permission: TokenPermission::ReadWrite,
+        };
+
+        let weights_path = crate::graphrag::hippo::synaptic_weights_path(&paths);
+        assert!(
+            !weights_path.exists(),
+            "synaptic_weights.json must not exist before training or seeding"
+        );
+
+        // 1. ReadOnly scoped guest calling `plasticity` on an empty store succeeds with ZERO disk writes.
+        let empty_res = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "plasticity" }),
+            &guest_ro,
+        );
+        let empty_sc = &empty_res["structuredContent"];
+        assert_eq!(empty_sc["action"], json!("plasticity"));
+        assert_eq!(empty_sc["persisted"], json!(false));
+        assert_eq!(empty_sc["scopes"], json!(["work"]));
+        assert_eq!(empty_sc["plasticity"]["total_tracked_edges"], json!(0));
+        assert!(
+            !weights_path.exists(),
+            "read-only plasticity stats must NEVER write synaptic_weights.json"
+        );
+        assert!(
+            !crate::graphrag::hippo::hippo_dual_graph_path(&paths).exists(),
+            "read-only plasticity stats must NEVER write hippo_dual_graph.json"
+        );
+
+        // 2. Seed synaptic edges across `work` and `personal` namespaces and verify strict scope isolation + zero writes.
+        let now = chrono::Utc::now().to_rfc3339();
+        let (work_key, work_a, work_b) = crate::graphrag::hippo::canonical_synaptic_edge_key(
+            "work",
+            "phrase:acme_gateway",
+            "passage:doc-work-1",
+        );
+        let (personal_key, personal_a, personal_b) =
+            crate::graphrag::hippo::canonical_synaptic_edge_key(
+                "personal",
+                "phrase:thai_basil",
+                "passage:doc-personal-1",
+            );
+        let mut edges = BTreeMap::new();
+        edges.insert(
+            work_key.clone(),
+            crate::graphrag::hippo::SynapticEdgeRecord {
+                edge_key: work_key,
+                node_a: work_a,
+                node_b: work_b,
+                namespace: "work".to_string(),
+                multiplier: 1.45,
+                ltp_count: 2,
+                ltd_count: 0,
+                last_updated: now.clone(),
+                last_reason: "work_verified_signal".to_string(),
+            },
+        );
+        edges.insert(
+            personal_key.clone(),
+            crate::graphrag::hippo::SynapticEdgeRecord {
+                edge_key: personal_key,
+                node_a: personal_a,
+                node_b: personal_b,
+                namespace: "personal".to_string(),
+                multiplier: 1.65,
+                ltp_count: 3,
+                ltd_count: 0,
+                last_updated: now.clone(),
+                last_reason: "personal_basil_signal".to_string(),
+            },
+        );
+        let seeded_store = crate::graphrag::hippo::SynapticWeightStore {
+            version: crate::graphrag::hippo::SYNAPTIC_WEIGHT_STORE_VERSION,
+            updated_at: now,
+            total_ltp_events: 5,
+            total_ltd_events: 0,
+            total_decay_runs: 0,
+            edges,
+        };
+        crate::graphrag::hippo::save_synaptic_store(&paths, &seeded_store)
+            .expect("seeding synaptic weight store must succeed");
+        let bytes_before_guest_read = fs::read(&weights_path).unwrap();
+
+        let scoped_res = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "plasticity" }),
+            &guest_ro,
+        );
+        let scoped_sc = &scoped_res["structuredContent"];
+        assert_eq!(scoped_sc["action"], json!("plasticity"));
+        assert_eq!(scoped_sc["persisted"], json!(false));
+        assert_eq!(scoped_sc["scopes"], json!(["work"]));
+        assert_eq!(scoped_sc["plasticity"]["total_tracked_edges"], json!(1));
+        assert_eq!(scoped_sc["plasticity"]["potentiated_edges"], json!(1));
+        let top_pot = scoped_sc["plasticity"]["top_potentiated"]
+            .as_array()
+            .expect("top_potentiated must be array");
+        assert_eq!(top_pot.len(), 1);
+        assert_eq!(top_pot[0]["namespace"], json!("work"));
+        let scoped_text = scoped_res["content"][0]["text"].as_str().unwrap_or("");
+        assert!(
+            !scoped_text.contains("thai_basil")
+                && !scoped_text.contains("doc-personal-1")
+                && !scoped_text.contains("personal_basil_signal"),
+            "guest plasticity stats leaked personal namespace edge data"
+        );
+        assert_eq!(
+            fs::read(&weights_path).unwrap(),
+            bytes_before_guest_read,
+            "guest plasticity stats must not modify synaptic_weights.json"
+        );
+
+        // Out-of-scope explicit namespace and empty-scope guest fail closed on `plasticity`.
+        for guest in [&guest_ro, &guest_rw] {
+            let oos_err = call_scoped_err(
+                &paths,
+                "panyaforge_hippo_graph",
+                json!({ "action": "plasticity", "namespace": "personal" }),
+                guest,
+            );
+            assert!(
+                oos_err.contains("forbidden"),
+                "out-of-scope plasticity read must fail closed: {oos_err}"
+            );
+        }
+        let empty_err = call_scoped_err(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "plasticity" }),
+            &empty_guest,
+        );
+        assert!(
+            empty_err.contains("forbidden"),
+            "empty-scope guest must fail closed on plasticity read: {empty_err}"
+        );
+
+        // 3. ReadOnly, ReadWrite, and empty-scope guests are strictly denied on `plasticity_train` and `plasticity_reset`.
+        for action in ["plasticity_train", "plasticity_reset"] {
+            let expected_err = format!(
+                "forbidden: action '{action}' on panyaforge_hippo_graph requires master or local access"
+            );
+            for guest in [&guest_ro, &guest_rw, &empty_guest] {
+                let err = call_scoped_err(
+                    &paths,
+                    "panyaforge_hippo_graph",
+                    json!({ "action": action }),
+                    guest,
+                );
+                assert_eq!(err, expected_err);
+            }
+        }
+        assert_eq!(
+            fs::read(&weights_path).unwrap(),
+            bytes_before_guest_read,
+            "denied guest plasticity mutations must not modify synaptic_weights.json"
+        );
+
+        // 4. Master (admin) can run `plasticity_train` (decay_only and standard) and `plasticity_reset`.
+        let train_decay = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "plasticity_train", "decay_only": true }),
+            &AuthContext::Master,
+        );
+        assert_eq!(
+            train_decay["structuredContent"]["action"],
+            json!("plasticity_train")
+        );
+        assert_eq!(train_decay["structuredContent"]["decay_only"], json!(true));
+        assert!(weights_path.is_file());
+
+        let train_work = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "plasticity_train", "namespace": "work" }),
+            &AuthContext::Master,
+        );
+        assert_eq!(
+            train_work["structuredContent"]["action"],
+            json!("plasticity_train")
+        );
+        assert_eq!(
+            train_work["structuredContent"]["namespace"],
+            json!("work")
+        );
+        assert_eq!(train_work["structuredContent"]["decay_only"], json!(false));
+
+        // Scoped reset removes only `personal`, leaving `work` intact.
+        let reset_personal = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "plasticity_reset", "namespace": "personal" }),
+            &AuthContext::Master,
+        );
+        assert_eq!(
+            reset_personal["structuredContent"]["action"],
+            json!("plasticity_reset")
+        );
+        assert_eq!(
+            reset_personal["structuredContent"]["namespace"],
+            json!("personal")
+        );
+
+        let after_personal_reset = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "plasticity", "namespace": "personal" }),
+            &AuthContext::Master,
+        );
+        assert_eq!(
+            after_personal_reset["structuredContent"]["plasticity"]["total_tracked_edges"],
+            json!(0)
+        );
+        let work_still_present = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "plasticity", "namespace": "work" }),
+            &AuthContext::Master,
+        );
+        assert_eq!(
+            work_still_present["structuredContent"]["plasticity"]["total_tracked_edges"],
+            json!(1)
+        );
+
+        // Global reset clears all remaining synaptic weights.
+        let reset_all = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "plasticity_reset" }),
+            &AuthContext::Master,
+        );
+        assert_eq!(
+            reset_all["structuredContent"]["action"],
+            json!("plasticity_reset")
+        );
+        let after_global_reset = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "plasticity" }),
+            &AuthContext::Master,
+        );
+        assert_eq!(
+            after_global_reset["structuredContent"]["plasticity"]["total_tracked_edges"],
+            json!(0)
+        );
     }
 }

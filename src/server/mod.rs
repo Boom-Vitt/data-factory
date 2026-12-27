@@ -205,6 +205,8 @@ const GUEST_ADMIN_PATH_PREFIXES: &[&str] = &[
     "/api/graph/patch",
     "/api/graph/build",
     "/api/graph/hippo/build",
+    "/api/graph/hippo/plasticity/train",
+    "/api/graph/hippo/plasticity/reset",
     "/api/rag/index",
     "/api/rag/raptor/build",
     "/api/code/impact/build",
@@ -524,6 +526,7 @@ async fn capabilities_handler() -> Json<serde_json::Value> {
             "hippo_pattern_separation": true,
             "hippo_pattern_completion": true,
             "hippo_multiresolution_supernodes": true,
+            "hippo_synaptic_plasticity": true,
         },
     }))
 }
@@ -916,6 +919,7 @@ mod tests {
             body["governance"]["hippo_multiresolution_supernodes"],
             true
         );
+        assert_eq!(body["governance"]["hippo_synaptic_plasticity"], true);
 
         server.abort();
     }
@@ -945,6 +949,9 @@ mod tests {
             .route("/api/graph/hippo/conductance", post(echo_auth_handler))
             .route("/api/graph/hippo/predict-links", post(echo_auth_handler))
             .route("/api/graph/hippo/supernodes", get(echo_auth_handler))
+            .route("/api/graph/hippo/plasticity", get(echo_auth_handler))
+            .route("/api/graph/hippo/plasticity/train", post(echo_auth_handler))
+            .route("/api/graph/hippo/plasticity/reset", post(echo_auth_handler))
             .route("/api/code/impact/blast-radius", post(echo_auth_handler))
             .route("/api/code/impact/hotspots", post(echo_auth_handler))
             .route("/api/code/impact/recommend-tests", post(echo_auth_handler))
@@ -1161,18 +1168,20 @@ mod tests {
             );
         }
 
-        // ReadOnly guest is allowed on GET /api/graph/hippo/supernodes
-        let resp = client
-            .get(format!("{base}/api/graph/hippo/supernodes"))
-            .header("Authorization", ro_auth.as_str())
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(
-            resp.status(),
-            reqwest::StatusCode::OK,
-            "read-only guest must be allowed on GET /api/graph/hippo/supernodes"
-        );
+        // ReadOnly guest is allowed on GET /api/graph/hippo/supernodes and /api/graph/hippo/plasticity
+        for ro_get_path in ["/api/graph/hippo/supernodes", "/api/graph/hippo/plasticity"] {
+            let resp = client
+                .get(format!("{base}{ro_get_path}"))
+                .header("Authorization", ro_auth.as_str())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::OK,
+                "read-only guest must be allowed on GET {ro_get_path}"
+            );
+        }
 
         // ReadOnly guest is blocked on mutating write endpoints like /api/brain/remember
         let resp = client
@@ -1253,6 +1262,8 @@ mod tests {
                 "/api/brain/watch",
                 "/api/brain/watch/sync",
                 "/api/graph/patch",
+                "/api/graph/hippo/plasticity/train",
+                "/api/graph/hippo/plasticity/reset",
                 "/api/brain/consolidate",
                 "/api/rag/raptor/build",
                 "/api/code/impact/build",
@@ -1271,6 +1282,23 @@ mod tests {
                     "guest must be blocked on {admin_path}"
                 );
             }
+        }
+
+        // Unrestricted/master requests are allowed on plasticity admin endpoints
+        for master_post_path in [
+            "/api/graph/hippo/plasticity/train",
+            "/api/graph/hippo/plasticity/reset",
+        ] {
+            let resp = client
+                .post(format!("{base}{master_post_path}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::OK,
+                "unrestricted/master request must be allowed on POST {master_post_path}"
+            );
         }
 
         // Usage timestamp was recorded for authenticated guest token
@@ -2330,6 +2358,8 @@ mod tests {
             (Method::POST, "/api/rag/index"),
             (Method::POST, "/api/graph/build"),
             (Method::POST, "/api/graph/hippo/build"),
+            (Method::POST, "/api/graph/hippo/plasticity/train"),
+            (Method::POST, "/api/graph/hippo/plasticity/reset"),
             (Method::POST, "/api/code/impact/build"),
             (Method::POST, "/api/bridge/export"),
             (Method::POST, "/api/bridge/export-dataset"),
@@ -2361,6 +2391,7 @@ mod tests {
             (Method::GET, "/api/hf/embeddings-catalog"),
             (Method::GET, "/api/graph/hippo/stats"),
             (Method::GET, "/api/graph/hippo/supernodes"),
+            (Method::GET, "/api/graph/hippo/plasticity"),
             (Method::POST, "/api/graph/hippo/query"),
             (Method::POST, "/api/graph/hippo/conductance"),
             (Method::POST, "/api/graph/hippo/predict-links"),
