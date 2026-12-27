@@ -288,7 +288,15 @@
     }
     init.headers = headers;
 
-    const res = await fetch(url, init);
+    let res;
+    try {
+      res = await fetch(url, init);
+    } catch (err) {
+      if (typeof PF.handleServerDisconnected === 'function' && PF.handleServerDisconnected(err)) {
+        err.isNetwork = true;
+      }
+      throw err;
+    }
     const text = res.status === 204 ? '' : await res.text();
     let data = null;
     if (text) {
@@ -651,6 +659,10 @@
       }
       return data;
     } catch (err) {
+      if (err && err.isNetwork) {
+        renderSummaryBar();
+        return null;
+      }
       if (!silent) {
         const bar = byId('bp-summary-bar');
         renderPanelError(bar, err, tr('Beyond-Paper Summary', 'สรุประบบ Beyond-Paper'));

@@ -408,7 +408,15 @@
       init.body = JSON.stringify(init.body);
     }
     init.headers = headers;
-    const res = await fetch(url, init);
+    let res;
+    try {
+      res = await fetch(url, init);
+    } catch (err) {
+      if (typeof PF.handleServerDisconnected === 'function' && PF.handleServerDisconnected(err)) {
+        err.isNetwork = true;
+      }
+      throw err;
+    }
     const text = res.status === 204 ? '' : await res.text();
     let data = null;
     if (text) {
@@ -2375,10 +2383,12 @@
       if (seq !== state.graph.snapshotSeq || isAbortError(err)) return null;
       state.graph.loading = false;
       renderGraphCanvas();
-      toast(
-        tr('Failed to load Knowledge Graph: ', 'โหลดกราฟความรู้ไม่สำเร็จ: ') + errMsg(err),
-        'error'
-      );
+      if (!(err && err.isNetwork)) {
+        toast(
+          tr('Failed to load Knowledge Graph: ', 'โหลดกราฟความรู้ไม่สำเร็จ: ') + errMsg(err),
+          'error'
+        );
+      }
       return null;
     }
   }
@@ -3766,7 +3776,9 @@
       renderMemoriesList();
     } catch (err) {
       if (seq !== state.memorySeq || isAbortError(err)) return;
-      toast(tr('Failed to load memories: ', 'โหลดความจำไม่สำเร็จ: ') + errMsg(err), 'error');
+      if (!(err && err.isNetwork)) {
+        toast(tr('Failed to load memories: ', 'โหลดความจำไม่สำเร็จ: ') + errMsg(err), 'error');
+      }
     }
   }
 
@@ -5348,6 +5360,15 @@
         renderMcpClients();
       } catch (err) {
         const grid = document.getElementById('mcp-clients-grid');
+        if (err && err.isNetwork) {
+          if (grid) {
+            grid.innerHTML =
+              '<p class="empty-state">' +
+              esc(tr('Server offline — run `panyaforge` in Terminal and this panel will reload automatically.', 'เซิร์ฟเวอร์ไม่ได้เปิดอยู่ — พิมพ์ `panyaforge` ใน Terminal แล้วหน้านี้จะโหลดให้อัตโนมัติ')) +
+              '</p>';
+          }
+          return;
+        }
         if (grid) grid.innerHTML = '<div class="pfb-err">' + esc(errMsg(err)) + '</div>';
         toast(tr('Failed to load MCP clients: ', 'โหลดรายการ MCP Clients ไม่สำเร็จ: ') + errMsg(err), 'error');
       }
@@ -6044,6 +6065,21 @@
     };
     global.addEventListener('pf:langchange', handleLangChange);
     document.addEventListener('pf:langchange', handleLangChange);
+
+    // Auto-reload Second Brain panels when live server reconnects
+    global.addEventListener('pf:livemode', (ev) => {
+      renderOfflineNotice();
+      if (ev && ev.detail && ev.detail.liveMode) {
+        state.loadedOnce = false;
+        const tab = document.getElementById('tab-brain');
+        if (tab && tab.classList.contains('active')) {
+          onBrainTabOpened();
+        } else {
+          loadOverview();
+          refreshGovernance();
+        }
+      }
+    });
 
     // Theme switch canvas redraw
     if (typeof MutationObserver === 'function' && document.documentElement) {
