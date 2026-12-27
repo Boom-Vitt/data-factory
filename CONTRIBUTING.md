@@ -16,6 +16,25 @@ python3 eval_brain.py
 
 Each ends in `ok`, and `eval_brain.py` must show `wrong note 0%`. Every pull request runs them on macOS, Linux and Windows, on the oldest supported Python (3.9, or 3.10 on macOS) and the newest.
 
+## Dual-Stack Verification Checklist (Rust + JS + Python)
+
+Before opening a pull request, run the full dual-stack verification commands and target impacted tests:
+
+```bash
+# JS syntax check
+for f in web/*.js; do node --check "$f"; done
+
+# Rust lint & test suite
+cargo clippy --all-targets -- -D warnings
+cargo test --all-targets -- --test-threads=4
+
+# Full Python suite + PanyaForge compatibility tests
+python3 test_factory.py && python3 test_brain.py && python3 test_web.py && python3 test_corpus_factory.py && python3 test_mega_factory.py && python3 eval_brain.py && python3 tests/test_panyaforge_compat.py
+
+# Recommend additional targeted tests for changed files before opening a PR
+panyaforge graph code-impact --action recommend-tests --files <changed>
+```
+
 ## What a change needs
 
 - Python standard library only, 3.9 and up. It has to work with Thai text.

@@ -1,0 +1,1695 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PanyaForge — ปัญญาฟอร์จ · โรงงานปัญญา</title>
+  <style>__STYLES__</style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">PF</div>
+        <div class="brand-copy">
+          <div class="brand-title-row">
+            <h1 class="brand-name">PanyaForge</h1>
+            <span class="brand-badge">ปัญญาฟอร์จ · โรงงานปัญญา</span>
+            <span id="conn-badge" class="conn-badge" role="status" aria-live="polite" data-i18n="header.mode_static">Static Snapshot</span>
+          </div>
+          <p class="brand-tagline" data-i18n="header.tagline">Local AI Data, Fine-Tuning &amp; Multi-Platform Serving Foundry</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" id="btn-collect-now" class="btn btn-primary" data-live-only data-i18n="header.collect_now">Collect Now</button>
+        <button type="button" id="btn-lang-toggle" class="btn btn-ghost" aria-label="Switch language" data-i18n="header.lang_toggle">TH / EN</button>
+        <button type="button" id="btn-theme-toggle" class="btn btn-ghost" aria-label="Toggle color theme" data-i18n="header.theme_toggle">Theme</button>
+      </div>
+    </div>
+  </header>
+
+  <div id="static-banner" class="static-banner" role="status">
+    <span class="static-banner-dot" aria-hidden="true"></span>
+    <span data-i18n="banner.static_hint">Static report mode — run <code>panyaforge serve</code> to unlock live downloads, pre-processing, fine-tuning, eval, and serving controls.</span>
+  </div>
+
+  <nav class="tabs" role="tablist" aria-label="PanyaForge Studio Sections">
+    <button type="button" class="tab-btn active" role="tab" id="tab-btn-factory" data-tab="tab-factory" aria-controls="tab-factory" aria-selected="true" data-i18n="tabs.factory">Factory Floor</button>
+    <button type="button" class="tab-btn" role="tab" id="tab-btn-brain" data-tab="tab-brain" aria-controls="tab-brain" aria-selected="false"><span data-i18n="tabs.brain">Second Brain &amp; GraphRAG</span><span class="tab-badge hidden" id="badge-brain-nodes">0</span></button>
+    <button type="button" class="tab-btn" role="tab" id="tab-btn-hf" data-tab="tab-hf" aria-controls="tab-hf" aria-selected="false"><span data-i18n="tabs.hf">HuggingFace Hub</span><span class="tab-badge hidden" id="badge-hf-active">0</span></button>
+    <button type="button" class="tab-btn" role="tab" id="tab-btn-preprocess" data-tab="tab-preprocess" aria-controls="tab-preprocess" aria-selected="false" data-i18n="tabs.preprocess">Pre-Processing</button>
+    <button type="button" class="tab-btn" role="tab" id="tab-btn-finetune" data-tab="tab-finetune" aria-controls="tab-finetune" aria-selected="false"><span data-i18n="tabs.finetune">Fine-Tuning</span><span class="tab-badge hidden" id="badge-ft-jobs">0</span></button>
+    <button type="button" class="tab-btn" role="tab" id="tab-btn-postprocess" data-tab="tab-postprocess" aria-controls="tab-postprocess" aria-selected="false" data-i18n="tabs.postprocess">Post-Process &amp; Eval</button>
+    <button type="button" class="tab-btn" role="tab" id="tab-btn-deploy" data-tab="tab-deploy" aria-controls="tab-deploy" aria-selected="false"><span data-i18n="tabs.deploy">Deploy &amp; Serve</span><span class="tab-badge hidden" id="badge-deploy-serves">0</span></button>
+    <button type="button" class="tab-btn" role="tab" id="tab-btn-explore" data-tab="tab-explore" aria-controls="tab-explore" aria-selected="false" data-i18n="tabs.explore">Explorer</button>
+  </nav>
+
+  <main class="shell">
+    <!-- =================================================================== -->
+    <!-- TAB 1: FACTORY FLOOR (3D ISOMETRIC DATA FACTORY)                    -->
+    <!-- =================================================================== -->
+    <section id="tab-factory" class="tab-panel active" role="tabpanel" aria-labelledby="tab-btn-factory">
+      <div class="section-head">
+        <h2 data-i18n="factory.title">Factory Floor</h2>
+        <p class="sub">
+          <span data-i18n="factory.kpi_prefix">Your factory holds</span>
+          <strong>__SESSIONS__</strong> <span data-i18n="factory.kpi_sessions">conversations</span>
+          (<strong>__MESSAGES__</strong> <span data-i18n="factory.kpi_messages">messages</span>)
+          <span data-i18n="factory.kpi_from">from</span> <strong>__NSOURCES__</strong>,
+          <span data-i18n="factory.kpi_packed">and has packed</span>
+          <strong>__PAIRS__</strong> <span data-i18n="factory.kpi_pairs">question-and-answer pairs for training.</span>__OCRLINE__
+        </p>
+        <p class="note">
+          <span data-i18n="factory.updated">Updated</span> __NOW__.
+          <span data-i18n="factory.local_only">Everything on this page stays on your computer.</span>
+        </p>
+      </div>
+
+      <div class="stage" tabindex="0" style="--sh: __SH__px; --gw: __GW__px; --gd: __GD__px;" data-fit="__FIT__" role="img" aria-label="3D factory floor: each AI agent is a machine sending crates of conversations into the factory, which ships training pairs. The same numbers are in the tables below." aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown 0 R">
+        <div class="world"><div class="ground"></div>__SCENE__</div>
+      </div>
+
+      <div class="ctl">
+        <span data-i18n="factory.stage_hint">Each machine is one AI agent: taller means more messages, a faster belt means a busier agent. Drag the floor to look around.</span>
+        <div class="ctl-buttons">
+          <button type="button" class="btn btn-sm btn-secondary" data-d="-30" data-i18n="factory.turn_left">Turn left</button>
+          <button type="button" class="btn btn-sm btn-secondary" data-d="30" data-i18n="factory.turn_right">Turn right</button>
+          <button type="button" class="btn btn-sm btn-secondary" data-d="0" data-i18n="factory.reset_view">Reset view</button>
+        </div>
+      </div>
+
+      <div class="section-block">
+        <h3 data-i18n="factory.recs_title">What you can train with this data</h3>
+        <p class="lead" data-i18n="factory.recs_lead">Counted from your own conversations. The bar shows how many examples you have against a sensible minimum. Fine-tuning needs a GPU or Apple Silicon; searching and testing run on CPU.</p>
+        <ul class="recs" id="recs-list">__RECS__</ul>
+      </div>
+
+      <div class="section-block">
+        <h3 data-i18n="factory.more_title">Add more conversations</h3>
+        <p class="lead" data-i18n="factory.more_lead">More agents connected to the factory means richer training data above.</p>
+        <ul class="more">__MORE__</ul>
+      </div>
+
+      <div class="section-block">
+        <h3 data-i18n="factory.sources_title">What each agent sent in</h3>
+        <div class="box table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" data-i18n="factory.tbl_agent">Agent</th>
+                <th scope="col" class="n" data-i18n="factory.tbl_conversations">Conversations</th>
+                <th scope="col" class="n" data-i18n="factory.tbl_messages">Messages</th>
+                <th scope="col" aria-label="Share bar"></th>
+              </tr>
+            </thead>
+            <tbody id="sources-tbody">__SOURCES__</tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="section-block">
+        <h3 data-i18n="factory.recent_title">Latest conversations</h3>
+        <div class="box table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" data-i18n="factory.tbl_activity">Last activity</th>
+                <th scope="col" data-i18n="factory.tbl_agent">Agent</th>
+                <th scope="col" data-i18n="factory.tbl_started">It started with</th>
+              </tr>
+            </thead>
+            <tbody id="recent-tbody">__RECENT__</tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- TAB 2: SECOND BRAIN & GRAPHRAG STUDIO                               -->
+    <!-- =================================================================== -->
+    <section id="tab-brain" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-brain">
+      <div class="section-head">
+        <h2 data-i18n="brain.title">Second Brain &amp; GraphRAG Studio</h2>
+        <p class="lead" data-i18n="brain.subtitle">Unified local knowledge graph, hybrid RAG &amp; GraphRAG playground, cross-AI memory vault, fine-tuning/RAGAS bridge, and 1-click MCP connect wizard.</p>
+      </div>
+
+      <!-- 6-Metric KPI Strip -->
+      <div class="brain-kpi-grid" role="region" aria-label="Second Brain knowledge metrics">
+        <div class="brain-kpi-card">
+          <span class="brain-kpi-value" id="brain-kpi-memories">0</span>
+          <span class="brain-kpi-label" data-i18n="brain.kpi_memories">Memories</span>
+        </div>
+        <div class="brain-kpi-card">
+          <span class="brain-kpi-value" id="brain-kpi-docs">0</span>
+          <span class="brain-kpi-label" data-i18n="brain.kpi_docs">Documents</span>
+        </div>
+        <div class="brain-kpi-card">
+          <span class="brain-kpi-value" id="brain-kpi-chunks">0</span>
+          <span class="brain-kpi-label" data-i18n="brain.kpi_chunks">Chunks</span>
+        </div>
+        <div class="brain-kpi-card">
+          <span class="brain-kpi-value" id="brain-kpi-entities">0</span>
+          <span class="brain-kpi-label" data-i18n="brain.kpi_entities">Entities</span>
+        </div>
+        <div class="brain-kpi-card">
+          <span class="brain-kpi-value" id="brain-kpi-edges">0</span>
+          <span class="brain-kpi-label" data-i18n="brain.kpi_edges">Edges</span>
+        </div>
+        <div class="brain-kpi-card">
+          <span class="brain-kpi-value" id="brain-kpi-communities">0</span>
+          <span class="brain-kpi-label" data-i18n="brain.kpi_communities">Communities</span>
+        </div>
+      </div>
+
+      <div id="brain-readiness-strip" class="brain-readiness-strip" role="status" aria-live="polite" aria-label="Second Brain readiness status"></div>
+
+      <!-- Card 1: Ingest & Sync Second Brain -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="brain.ingest_title">Ingest &amp; Sync Second Brain</h3>
+        </div>
+        <div class="form-grid">
+          <div class="field field-wide">
+            <label for="brain-ingest-paths" data-i18n="brain.ingest_paths_label">Files or Folders to Ingest (comma-separated)</label>
+            <input type="text" id="brain-ingest-paths" placeholder="/path/to/notes, /path/to/repo/docs, /path/to/paper.pdf" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="brain-ingest-namespace" data-i18n="brain.ingest_namespace_label">Namespace</label>
+            <input type="text" id="brain-ingest-namespace" value="default" placeholder="default" autocomplete="off">
+          </div>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="btn-brain-ingest" class="btn btn-primary" data-live-only data-i18n="brain.btn_ingest">Ingest Paths</button>
+          <button type="button" id="btn-brain-sync-all" class="btn btn-secondary" data-live-only data-i18n="brain.btn_sync_all">Sync All Collected Conversations</button>
+          <button type="button" id="btn-brain-backup" class="btn btn-secondary" data-live-only data-i18n="brain.btn_backup">Backup Brain</button>
+        </div>
+        <div id="brain-ingest-status" class="report-panel" role="status" aria-live="polite"></div>
+      </article>
+
+      <!-- Card 2: Interactive Knowledge Graph Explorer (GraphRAG) -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="brain.graph_title">Interactive Knowledge Graph Explorer (GraphRAG)</h3>
+        </div>
+        <div class="form-grid brain-graph-toolbar">
+          <div class="field">
+            <label for="graph-filter-type" data-i18n="brain.graph_filter_type_label">Entity Type</label>
+            <select id="graph-filter-type">
+              <option value="" data-i18n="brain.graph_filter_type_all">All Types</option>
+              <option value="concept">concept</option>
+              <option value="project">project</option>
+              <option value="file">file</option>
+              <option value="symbol">symbol</option>
+              <option value="tool">tool</option>
+              <option value="model">model</option>
+              <option value="person">person</option>
+              <option value="decision">decision</option>
+              <option value="bug">bug</option>
+              <option value="tag">tag</option>
+              <option value="url">url</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="graph-filter-community" data-i18n="brain.graph_filter_community_label">Community</label>
+            <select id="graph-filter-community">
+              <option value="" data-i18n="brain.graph_filter_community_all">All Communities</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="graph-max-nodes" data-i18n="brain.graph_max_nodes_label">Max Nodes</label>
+            <select id="graph-max-nodes">
+              <option value="60">60</option>
+              <option value="100" selected>100</option>
+              <option value="200">200</option>
+              <option value="350">350</option>
+            </select>
+          </div>
+          <div class="field graph-search-field">
+            <label for="graph-entity-search" data-i18n="brain.graph_search_label">Find entity</label>
+            <input type="search" id="graph-entity-search" placeholder="Search entity, symbol, model..." autocomplete="off">
+            <div id="graph-entity-search-results" class="graph-search-dropdown" role="listbox" aria-label="Matching entities"></div>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="btn-graph-refresh" class="btn btn-primary btn-sm" data-live-only data-i18n="brain.btn_graph_refresh">Refresh Graph</button>
+          <button type="button" id="btn-graph-export-mermaid" class="btn btn-secondary btn-sm" data-live-only data-i18n="brain.btn_export_mermaid">Export Mermaid</button>
+          <button type="button" id="btn-graph-export-graphml" class="btn btn-secondary btn-sm" data-live-only data-i18n="brain.btn_export_graphml">Export GraphML</button>
+        </div>
+
+        <div id="graph-health-bar" class="graph-health-bar" role="status" aria-live="polite" aria-label="Knowledge graph health summary"></div>
+
+        <div class="brain-graph-layout">
+          <div class="brain-graph-canvas-wrap">
+            <canvas id="brain-graph-canvas" width="900" height="480" tabindex="0" role="img" aria-label="Interactive Knowledge Graph Explorer"></canvas>
+            <div class="btn-row brain-graph-zoom-bar" role="group" aria-label="Graph zoom controls">
+              <button type="button" id="btn-graph-zoom-in" class="btn btn-sm btn-secondary" aria-label="Zoom in" data-i18n="brain.btn_zoom_in">Zoom In (+)</button>
+              <button type="button" id="btn-graph-zoom-out" class="btn btn-sm btn-secondary" aria-label="Zoom out" data-i18n="brain.btn_zoom_out">Zoom Out (-)</button>
+              <button type="button" id="btn-graph-zoom-reset" class="btn btn-sm btn-secondary" aria-label="Reset zoom" data-i18n="brain.btn_zoom_reset">Reset</button>
+            </div>
+          </div>
+          <aside id="graph-node-inspector" class="graph-inspector" aria-label="Selected graph node inspector">
+            <p class="empty-state" data-i18n="brain.graph_inspector_empty">Select a node on the canvas to inspect its properties, edges, and community report.</p>
+          </aside>
+        </div>
+
+        <div class="form-grid mt-sm brain-path-bar">
+          <div class="field">
+            <label for="graph-path-from" data-i18n="brain.path_from_label">Path From Entity</label>
+            <input type="text" id="graph-path-from" placeholder="Entity A (e.g. PanyaForge)" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="graph-path-to" data-i18n="brain.path_to_label">Path To Entity</label>
+            <input type="text" id="graph-path-to" placeholder="Entity B (e.g. GraphRAG)" autocomplete="off">
+          </div>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="btn-graph-find-path" class="btn btn-secondary" data-live-only data-i18n="brain.btn_find_path">Find Multi-Hop Path</button>
+        </div>
+        <div id="graph-path-result" class="report-panel" role="status" aria-live="polite"></div>
+
+        <div class="section-block mt-sm">
+          <h4 data-i18n="brain.communities_title">Community Reports</h4>
+          <div id="graph-communities-list" class="communities-grid"></div>
+        </div>
+      </article>
+
+      <!-- Card 3: Hybrid RAG & GraphRAG Playground -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="brain.rag_title">Hybrid RAG &amp; GraphRAG Playground</h3>
+        </div>
+        <div class="form-grid">
+          <div class="field field-wide">
+            <label for="brain-rag-query" data-i18n="brain.rag_query_label">Query</label>
+            <input type="text" id="brain-rag-query" placeholder="Ask across memories, docs, code, and graph communities…" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="brain-rag-mode" data-i18n="brain.rag_mode_label">Retrieval Mode</label>
+            <select id="brain-rag-mode">
+              <option value="hybrid" selected>hybrid</option>
+              <option value="bm25">bm25</option>
+              <option value="vector">vector</option>
+              <option value="graph_local">graph_local</option>
+              <option value="graph_global">graph_global</option>
+              <option value="graph_hybrid">graph_hybrid</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="brain-rag-namespace" data-i18n="brain.rag_namespace_label">Namespace</label>
+            <input type="text" id="brain-rag-namespace" placeholder="default (blank = all)" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="brain-rag-topk" data-i18n="brain.rag_topk_label">Top K</label>
+            <input type="number" id="brain-rag-topk" value="6" min="1" max="50" step="1">
+          </div>
+          <div class="field">
+            <label for="brain-rag-budget" data-i18n="brain.rag_budget_label">Token Budget</label>
+            <input type="number" id="brain-rag-budget" value="2048" min="256" max="16000" step="128">
+          </div>
+        </div>
+        <div id="brain-rag-suggest-pills" class="rag-suggest-pills" role="group" aria-label="Suggested corpus terms"></div>
+        <div class="btn-row">
+          <button type="button" id="btn-brain-rag-run" class="btn btn-primary" data-live-only data-i18n="brain.btn_rag_run">Run Retrieval</button>
+          <button type="button" id="btn-brain-copy-context" class="btn btn-secondary" data-i18n="brain.btn_copy_context">Copy Packed Context</button>
+        </div>
+        <div id="brain-rag-meta" class="rag-meta" role="status" aria-live="polite"></div>
+        <div id="brain-rag-synthesis" class="report-panel"></div>
+        <div id="brain-rag-results" class="search-results"></div>
+        <details class="packed-context-details">
+          <summary data-i18n="brain.packed_context_label">Packed Cited Context (Ready for Any AI)</summary>
+          <pre id="brain-rag-packed" class="code-box"></pre>
+        </details>
+      </article>
+
+      <!-- Card 4: Cross-AI Memory Vault & Timeline -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="brain.memory_title">Cross-AI Memory Vault &amp; Timeline</h3>
+        </div>
+        <div class="form-grid">
+          <div class="field field-wide">
+            <label for="brain-mem-title" data-i18n="brain.mem_title_label">Memory Title</label>
+            <input type="text" id="brain-mem-title" placeholder="Short summary of the decision, preference, or fact" autocomplete="off">
+          </div>
+          <div class="field field-wide">
+            <label for="brain-mem-content" data-i18n="brain.mem_content_label">Memory Content</label>
+            <textarea id="brain-mem-content" rows="3" placeholder="Detailed knowledge to share across Claude, Codex, Cursor, Windsurf, and local models…"></textarea>
+          </div>
+          <div class="field">
+            <label for="brain-mem-kind" data-i18n="brain.mem_kind_label">Memory Kind</label>
+            <select id="brain-mem-kind">
+              <option value="semantic">semantic</option>
+              <option value="episodic">episodic</option>
+              <option value="procedural">procedural</option>
+              <option value="decision">decision</option>
+              <option value="preference">preference</option>
+              <option value="project_fact">project_fact</option>
+              <option value="bug_fix">bug_fix</option>
+              <option value="bookmark">bookmark</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="brain-mem-namespace" data-i18n="brain.mem_namespace_label">Namespace</label>
+            <input type="text" id="brain-mem-namespace" value="default" placeholder="default" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="brain-mem-tags" data-i18n="brain.mem_tags_label">Tags (comma-separated)</label>
+            <input type="text" id="brain-mem-tags" placeholder="rust, architecture, thai" autocomplete="off">
+          </div>
+          <div class="field">
+            <label class="check-item" for="brain-mem-pinned">
+              <input type="checkbox" id="brain-mem-pinned">
+              <span data-i18n="brain.mem_pinned_label">Pin Memory</span>
+            </label>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="btn-brain-remember" class="btn btn-primary" data-live-only data-i18n="brain.btn_remember">Save Memory</button>
+        </div>
+
+        <div class="search-bar mt-sm">
+          <label for="brain-mem-search" class="sr-only" data-i18n="brain.mem_search_label">Search memories</label>
+          <input type="search" id="brain-mem-search" placeholder="Recall memories by keyword, tag, or topic…" autocomplete="off">
+          <button type="button" id="btn-brain-mem-recall" class="btn btn-secondary" data-live-only data-i18n="brain.btn_recall">Recall</button>
+          <button type="button" id="btn-brain-conflicts" class="btn btn-sm btn-secondary" data-live-only data-i18n="brain.btn_conflicts">Check Conflicts</button>
+          <button type="button" id="btn-brain-export-md" class="btn btn-sm btn-secondary" data-live-only data-i18n="brain.btn_export_md">Export Markdown</button>
+        </div>
+        <div id="brain-conflicts-panel" class="report-panel" role="status" aria-live="polite"></div>
+
+        <div class="brain-memory-split mt-sm">
+          <div id="brain-mem-list" class="memory-list"></div>
+          <div id="brain-timeline-list" class="timeline-list"></div>
+        </div>
+      </article>
+
+      <!-- Card 5: Second Brain -> Fine-Tuning & RAGAS Eval Bridge -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="brain.bridge_title">Second Brain &rarr; Fine-Tuning &amp; RAGAS Eval Bridge</h3>
+        </div>
+        <fieldset class="fieldset">
+          <legend data-i18n="brain.bridge_synth_legend">Dataset Synthesizer</legend>
+          <div class="form-grid">
+            <div class="field">
+              <label for="bridge-export-format" data-i18n="brain.bridge_format_label">Export Format</label>
+              <select id="bridge-export-format">
+                <option value="rag_sft">rag_sft</option>
+                <option value="graph_sft">graph_sft</option>
+                <option value="embedding_triplets">embedding_triplets</option>
+                <option value="rag_dpo">rag_dpo</option>
+                <option value="memory_sft">memory_sft</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="bridge-export-namespace" data-i18n="brain.bridge_namespace_label">Namespace</label>
+              <input type="text" id="bridge-export-namespace" placeholder="default (blank = all)" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="bridge-export-max" data-i18n="brain.bridge_max_label">Max Examples</label>
+              <input type="number" id="bridge-export-max" value="500" min="1" step="50">
+            </div>
+            <div class="field">
+              <label class="check-item" for="bridge-export-abstention">
+                <input type="checkbox" id="bridge-export-abstention" checked>
+                <span data-i18n="brain.bridge_abstention_label">Include Abstention / Unanswerable Pairs</span>
+              </label>
+            </div>
+          </div>
+          <div class="btn-row">
+            <button type="button" id="btn-bridge-export" class="btn btn-primary" data-live-only data-i18n="brain.btn_bridge_export">Export Dataset</button>
+            <button type="button" id="btn-bridge-export-all" class="btn btn-secondary" data-live-only data-i18n="brain.btn_bridge_export_all">Export All Formats</button>
+            <button type="button" id="btn-bridge-export-mcp" class="btn btn-secondary" data-live-only data-i18n="brain.btn_bridge_export_mcp">Export MCP Tool-Calling SFT</button>
+          </div>
+          <div id="bridge-export-result" class="report-panel" role="status" aria-live="polite"></div>
+        </fieldset>
+
+        <fieldset class="fieldset mt-sm">
+          <legend data-i18n="brain.bridge_eval_legend">RAGAS Retrieval &amp; Faithfulness Eval</legend>
+          <div class="form-grid">
+            <div class="field">
+              <label for="bridge-eval-mode" data-i18n="brain.bridge_eval_mode_label">Eval Retrieval Mode</label>
+              <select id="bridge-eval-mode">
+                <option value="hybrid">hybrid</option>
+                <option value="bm25">bm25</option>
+                <option value="vector">vector</option>
+                <option value="graph_local">graph_local</option>
+                <option value="graph_global">graph_global</option>
+                <option value="graph_hybrid">graph_hybrid</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="bridge-eval-topk" data-i18n="brain.bridge_eval_topk_label">Eval Top K</label>
+              <input type="number" id="bridge-eval-topk" value="5" min="1" max="50" step="1">
+            </div>
+          </div>
+          <div class="btn-row">
+            <button type="button" id="btn-bridge-eval" class="btn btn-primary" data-live-only data-i18n="brain.btn_bridge_eval">Run RAGAS Eval</button>
+            <button type="button" id="btn-bridge-compare-modes" class="btn btn-secondary" data-live-only data-i18n="brain.btn_bridge_compare_modes">Compare All 6 Modes</button>
+          </div>
+          <div id="bridge-eval-result" class="report-panel" role="status" aria-live="polite"></div>
+        </fieldset>
+      </article>
+
+      <!-- Card 6: 1-Click Universal MCP Connect Wizard (Connect Any AI) -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="brain.mcp_title">1-Click Universal MCP Connect Wizard (Connect Any AI)</h3>
+          <span id="mcp-http-endpoint-badge" class="badge">http://127.0.0.1:7860/mcp</span>
+        </div>
+        <div class="form-grid brain-mcp-toolbar">
+          <div class="field">
+            <label for="mcp-wizard-port" data-i18n="brain.mcp_port_label">MCP HTTP Port</label>
+            <input type="number" id="mcp-wizard-port" value="7860" min="1" max="65535" step="1">
+          </div>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="btn-mcp-load-clients" class="btn btn-primary btn-sm" data-live-only data-i18n="brain.btn_mcp_refresh">Refresh Detected AI Clients</button>
+        </div>
+        <div id="mcp-clients-grid" class="mcp-clients-grid mt-sm" role="region" aria-label="Detected MCP AI clients"></div>
+      </article>
+
+      <!-- Card 7: Second Brain Governance, Self-Learning & Scoped Auth -->
+      <article id="card-brain-governance" class="card">
+        <div class="card-head">
+          <h3 data-i18n="gov.title">Second Brain Governance, Self-Learning &amp; Scoped Auth</h3>
+        </div>
+        <p class="lead" data-i18n="gov.subtitle">Preview session startup context, manage self-learning drafts, run quote-before-assert audits, exclude paths, issue scoped bearer tokens, and sync NoseKnows vaults.</p>
+
+        <fieldset class="fieldset">
+          <legend data-i18n="gov.start_legend">Session Startup &amp; System Prompt</legend>
+          <div class="form-grid">
+            <div class="field field-wide">
+              <label for="brain-start-task-input" data-i18n="gov.start_task_label">Task / Goal</label>
+              <input type="text" id="brain-start-task-input" placeholder="e.g. Inspect RAG pipeline or prepare Thai SFT split" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="brain-start-scope-input" data-i18n="gov.start_scope_label">Scope / Namespace</label>
+              <input type="text" id="brain-start-scope-input" placeholder="default" autocomplete="off">
+            </div>
+          </div>
+          <div class="btn-row">
+            <button type="button" id="btn-brain-start-preview" class="btn btn-primary" data-live-only data-i18n="gov.btn_start_preview">Preview Startup Context</button>
+            <button type="button" id="btn-brain-copy-sysprompt" class="btn btn-secondary" data-live-only data-i18n="gov.btn_copy_system_prompt">Copy System Prompt</button>
+          </div>
+          <div id="brain-gov-start-panel" class="report-panel mt-sm" role="status" aria-live="polite"></div>
+        </fieldset>
+
+        <fieldset class="fieldset mt-sm">
+          <legend data-i18n="gov.learn_legend">Self-Learning Drafts &amp; Commit</legend>
+          <div class="btn-row">
+            <button type="button" id="btn-brain-learn-scan" class="btn btn-primary" data-live-only data-i18n="gov.btn_learn_scan">Scan for Learnings</button>
+            <button type="button" id="btn-brain-learn-commit" class="btn btn-secondary" data-live-only data-i18n="gov.btn_learn_commit">Commit Approved Drafts</button>
+            <button type="button" id="btn-brain-drafts-refresh" class="btn btn-secondary" data-live-only data-i18n="gov.btn_drafts_refresh">Refresh Drafts</button>
+          </div>
+          <div id="brain-learn-status" class="report-panel mt-sm" role="status" aria-live="polite"></div>
+          <div id="brain-drafts-list" class="report-panel mt-sm" role="region" aria-live="polite"></div>
+        </fieldset>
+
+        <fieldset class="fieldset mt-sm">
+          <legend data-i18n="gov.quote_legend">Quote-Before-Assert Audit</legend>
+          <div class="btn-row">
+            <button type="button" id="btn-brain-quote-audit" class="btn btn-secondary" data-live-only data-i18n="gov.btn_quote_audit">Run Quote Audit</button>
+          </div>
+          <div id="brain-quote-audit-panel" class="report-panel mt-sm" role="status" aria-live="polite"></div>
+        </fieldset>
+
+        <fieldset class="fieldset mt-sm">
+          <legend data-i18n="gov.exclude_legend">Exclude Paths &amp; Purge</legend>
+          <div class="form-grid">
+            <div class="field field-wide">
+              <label for="brain-exclude-input" data-i18n="gov.exclude_path_label">Path or Folder to Exclude</label>
+              <input type="text" id="brain-exclude-input" placeholder="/path/to/private/folder" autocomplete="off">
+            </div>
+          </div>
+          <div class="btn-row">
+            <button type="button" id="btn-brain-exclude-add" class="btn btn-primary" data-live-only data-i18n="gov.btn_exclude_add">Add Exclusion</button>
+            <button type="button" id="btn-brain-exclude-purge" class="btn btn-secondary" data-live-only data-i18n="gov.btn_exclude_purge">Purge Excluded Data</button>
+          </div>
+          <div id="brain-exclude-list" class="report-panel mt-sm" role="region" aria-live="polite"></div>
+        </fieldset>
+
+        <fieldset class="fieldset mt-sm">
+          <legend data-i18n="gov.tokens_legend">Scoped Bearer Tokens</legend>
+          <div class="form-grid">
+            <div class="field">
+              <label for="brain-token-label" data-i18n="gov.token_label_lbl">Token Label</label>
+              <input type="text" id="brain-token-label" placeholder="guest-reader" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="brain-token-scopes" data-i18n="gov.token_scopes_lbl">Scopes (comma-separated)</label>
+              <input type="text" id="brain-token-scopes" placeholder="default, project:docs" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="brain-token-ttl" data-i18n="gov.token_ttl_lbl">TTL (hours)</label>
+              <input type="number" id="brain-token-ttl" value="24" min="0" step="1">
+            </div>
+            <div class="field field-check">
+              <label class="check-item" for="brain-token-rw">
+                <input type="checkbox" id="brain-token-rw">
+                <span data-i18n="gov.token_rw_lbl">Read / Write Access</span>
+              </label>
+            </div>
+          </div>
+          <div class="btn-row">
+            <button type="button" id="btn-brain-token-create" class="btn btn-primary" data-live-only data-i18n="gov.btn_token_create">Create Scoped Token</button>
+          </div>
+          <div id="brain-token-created-box" class="report-panel mt-sm" role="status" aria-live="polite"></div>
+          <div id="brain-tokens-list" class="report-panel mt-sm" role="region" aria-live="polite"></div>
+        </fieldset>
+
+        <fieldset class="fieldset mt-sm">
+          <legend data-i18n="gov.nk_legend">NoseKnows Vault Sync</legend>
+          <div class="form-grid">
+            <div class="field field-wide">
+              <label for="brain-noseknows-path" data-i18n="gov.nk_path_label">NoseKnows Vault Path</label>
+              <input type="text" id="brain-noseknows-path" placeholder="/path/to/noseknows-vault" autocomplete="off">
+            </div>
+          </div>
+          <div class="btn-row">
+            <button type="button" id="btn-brain-ingest-noseknows" class="btn btn-primary" data-live-only data-i18n="gov.btn_nk_ingest">Ingest from NoseKnows</button>
+            <button type="button" id="btn-brain-export-noseknows" class="btn btn-secondary" data-live-only data-i18n="gov.btn_nk_export">Export to NoseKnows</button>
+          </div>
+          <div id="brain-noseknows-status" class="report-panel mt-sm" role="status" aria-live="polite"></div>
+        </fieldset>
+      </article>
+
+      <!-- Card 8: Zero-Taint Corpus Catalog & License Gate -->
+      <article id="card-corpus-governance" class="card">
+        <div class="card-head">
+          <h3 data-i18n="corpus.title">Zero-Taint Corpus Catalog &amp; License Gate</h3>
+        </div>
+        <p class="lead" data-i18n="corpus.subtitle">Search approved zero-taint datasets by category and license tier, and run license gate checks before training or RAG ingestion.</p>
+
+        <div id="corpus-overview-strip" class="brain-readiness-strip" role="status" aria-live="polite"></div>
+
+        <div class="form-grid mt-sm">
+          <div class="field field-wide">
+            <label for="corpus-search-query" data-i18n="corpus.query_label">Search Query</label>
+            <input type="search" id="corpus-search-query" placeholder="Thai, code, legal, medical…" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="corpus-search-category" data-i18n="corpus.category_label">Category</label>
+            <input type="text" id="corpus-search-category" placeholder="All categories" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="corpus-search-tier" data-i18n="corpus.tier_label">License Tier</label>
+            <input type="text" id="corpus-search-tier" placeholder="free_commercial, share_alike, rag_only…" autocomplete="off">
+          </div>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="btn-corpus-search" class="btn btn-primary" data-live-only data-i18n="corpus.btn_search">Search Catalog</button>
+        </div>
+        <div id="corpus-results-list" class="report-panel mt-sm" role="region" aria-live="polite"></div>
+
+        <fieldset class="fieldset mt-sm">
+          <legend data-i18n="corpus.lic_legend">License Gate Pre-Check</legend>
+          <div class="form-grid">
+            <div class="field">
+              <label for="corpus-lic-dataset" data-i18n="corpus.lic_dataset_label">Dataset Name / Repo ID</label>
+              <input type="text" id="corpus-lic-dataset" placeholder="e.g. scb10x/typhoon-dataset" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="corpus-lic-license" data-i18n="corpus.lic_license_label">License Identifier</label>
+              <input type="text" id="corpus-lic-license" placeholder="apache-2.0, cc-by-sa-4.0, mit…" autocomplete="off">
+            </div>
+            <div class="field field-wide">
+              <label for="corpus-lic-notes" data-i18n="corpus.lic_notes_label">Provenance / Distillation Notes</label>
+              <input type="text" id="corpus-lic-notes" placeholder="Optional source or synthetic origin notes" autocomplete="off">
+            </div>
+            <div class="field field-check">
+              <label class="check-item" for="corpus-lic-rag-only">
+                <input type="checkbox" id="corpus-lic-rag-only">
+                <span data-i18n="corpus.lic_rag_only_label">RAG-Only Target (No Weight Fine-Tuning)</span>
+              </label>
+            </div>
+          </div>
+          <div class="btn-row">
+            <button type="button" id="btn-corpus-lic-check" class="btn btn-primary" data-live-only data-i18n="corpus.btn_lic_check">Check License Gate</button>
+          </div>
+          <div id="corpus-lic-result" class="report-panel mt-sm" role="status" aria-live="polite"></div>
+        </fieldset>
+      </article>
+
+      <!-- Beyond-Paper Second Brain Workbench -->
+      <div id="bp-workbench" class="bp-workbench" role="region" aria-labelledby="bp-workbench-title">
+        <div class="bp-workbench-head">
+          <div class="card-head">
+            <h3 id="bp-workbench-title" data-i18n="bp.title">Beyond-Paper Second Brain Workbench</h3>
+            <button type="button" id="bp-refresh-all-btn" class="btn-secondary" data-i18n="bp.refresh_all">Refresh Beyond-Paper</button>
+          </div>
+          <p class="lead" data-i18n="bp.subtitle">Bi-temporal time-travel, multi-agent blackboard, sleep consolidation, agentic GraphRAG, code impact, and benchmark flywheel.</p>
+          <div id="bp-summary-bar" class="bp-summary-bar" role="status" aria-live="polite"></div>
+        </div>
+
+        <div class="bp-grid">
+          <!-- Panel 1: Bi-Temporal Time-Travel & Audit -->
+          <article id="bp-bitemporal-panel" class="card bp-panel">
+            <div class="card-head">
+              <h4 data-i18n="bp.bitemporal_title">Bi-Temporal Time-Travel &amp; Audit</h4>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label for="bp-as-of-input" data-i18n="bp.as_of_label">As-of Timestamp</label>
+                <input type="text" id="bp-as-of-input" placeholder="2026-04-01T00:00:00Z" autocomplete="off">
+              </div>
+              <div class="field field-wide">
+                <input type="text" id="bp-time-travel-query" aria-label="Time-travel query" placeholder="Query…" autocomplete="off">
+              </div>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="bp-time-travel-btn" class="btn btn-primary" data-i18n="bp.btn_time_travel">Time Travel</button>
+              <button type="button" id="bp-bitemporal-audit-btn" class="btn btn-secondary" data-i18n="bp.btn_bitemporal_audit">Bi-Temporal Audit</button>
+              <button type="button" id="bp-belief-diff-btn" class="btn btn-secondary" data-i18n="bp.btn_belief_diff">Belief Diff</button>
+            </div>
+            <div id="bp-bitemporal-out" class="bp-output" role="region" aria-live="polite" data-i18n="bp.empty_state">No results yet.</div>
+          </article>
+
+          <!-- Panel 2: Multi-Agent Blackboard & Watch Sync -->
+          <article id="bp-blackboard-panel" class="card bp-panel">
+            <div class="card-head">
+              <h4 data-i18n="bp.blackboard_title">Multi-Agent Blackboard &amp; Watch Sync</h4>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <input type="text" id="bp-bb-topic" aria-label="Blackboard topic" data-i18n-placeholder="bp.bb_topic_placeholder" placeholder="Topic…" autocomplete="off">
+              </div>
+              <div class="field">
+                <input type="text" id="bp-bb-namespace" aria-label="Blackboard namespace" value="default" placeholder="default" autocomplete="off">
+              </div>
+              <div class="field field-wide">
+                <textarea id="bp-bb-body" rows="3" aria-label="Blackboard body" data-i18n-placeholder="bp.bb_body_placeholder" placeholder="Message body…"></textarea>
+              </div>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="bp-bb-post-btn" class="btn btn-primary" data-i18n="bp.btn_bb_post">Post to Blackboard</button>
+              <button type="button" id="bp-watch-sync-btn" class="btn btn-secondary" data-i18n="bp.btn_watch_sync">Watch &amp; Sync</button>
+            </div>
+            <div id="bp-blackboard-out" class="bp-output" role="region" aria-live="polite" data-i18n="bp.empty_state">No results yet.</div>
+          </article>
+
+          <!-- Panel 3: Sleep Consolidation & Procedural Skills -->
+          <article id="bp-consolidate-panel" class="card bp-panel">
+            <div class="card-head">
+              <h4 data-i18n="bp.consolidate_title">Sleep Consolidation &amp; Procedural Skills</h4>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="bp-consolidate-dry-btn" class="btn btn-secondary" data-i18n="bp.btn_consolidate_dry">Dry-Run Consolidate</button>
+              <button type="button" id="bp-consolidate-run-btn" class="btn btn-primary" data-i18n="bp.btn_consolidate_run">Run Consolidation</button>
+              <button type="button" id="bp-skills-load-btn" class="btn btn-secondary" data-i18n="bp.btn_load_skills">Load Skills</button>
+              <button type="button" id="bp-workflows-btn" class="btn-secondary" data-i18n="bp.btn_workflows">Mine Workflows</button>
+              <button type="button" id="bp-gaps-btn" class="btn-secondary" data-i18n="bp.btn_gaps">Knowledge Gaps</button>
+            </div>
+            <div id="bp-consolidate-out" class="bp-output" role="region" aria-live="polite" data-i18n="bp.empty_state">No results yet.</div>
+          </article>
+
+          <!-- Panel 4: Agentic Multi-Hop & RAPTOR Tree -->
+          <article id="bp-agentic-panel" class="card bp-panel">
+            <div class="card-head">
+              <h4 data-i18n="bp.agentic_title">Agentic Multi-Hop &amp; RAPTOR Tree</h4>
+            </div>
+            <div class="form-grid">
+              <div class="field field-wide">
+                <input type="text" id="bp-agentic-query" aria-label="Agentic query" data-i18n-placeholder="bp.agentic_query_placeholder" placeholder="Multi-hop query…" autocomplete="off">
+              </div>
+              <div class="field">
+                <select id="bp-agentic-hops" aria-label="Max hops">
+                  <option value="1">1</option>
+                  <option value="2" selected>2</option>
+                  <option value="3">3</option>
+                </select>
+              </div>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="bp-agentic-run-btn" class="btn btn-primary" data-i18n="bp.btn_agentic_run">Run Agentic Query</button>
+              <button type="button" id="bp-raptor-build-btn" class="btn btn-secondary" data-i18n="bp.btn_raptor_build">Build RAPTOR Tree</button>
+              <button type="button" id="bp-raptor-query-btn" class="btn btn-secondary" data-i18n="bp.btn_raptor_query">Query RAPTOR</button>
+              <button type="button" id="bp-verify-answer-btn" class="btn-secondary" data-i18n="bp.btn_verify_answer">Verify Citations</button>
+            </div>
+            <div id="bp-agentic-out" class="bp-output" role="region" aria-live="polite" data-i18n="bp.empty_state">No results yet.</div>
+          </article>
+
+          <!-- Panel 5: Code Impact, Blast Radius & Decisions -->
+          <article id="bp-code-impact-panel" class="card bp-panel">
+            <div class="card-head">
+              <h4 data-i18n="bp.code_impact_title">Code Impact, Blast Radius &amp; Decisions</h4>
+            </div>
+            <div class="form-grid">
+              <div class="field field-wide">
+                <input type="text" id="bp-code-target" aria-label="Code target" data-i18n-placeholder="bp.code_target_placeholder" placeholder="Target file or symbol…" autocomplete="off">
+              </div>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="bp-code-build-btn" class="btn btn-secondary" data-i18n="bp.btn_code_build">Build Code Graph</button>
+              <button type="button" id="bp-code-blast-btn" class="btn btn-primary" data-i18n="bp.btn_code_blast">Blast Radius</button>
+              <button type="button" id="bp-code-hotspots-btn" class="btn-secondary" data-i18n="bp.btn_code_hotspots">Hotspots &amp; Cycles</button>
+              <button type="button" id="bp-explain-why-btn" class="btn btn-secondary" data-i18n="bp.btn_explain_why">Explain Why</button>
+              <button type="button" id="bp-decisions-btn" class="btn btn-secondary" data-i18n="bp.btn_decisions">Decision Log</button>
+            </div>
+            <div id="bp-code-impact-out" class="bp-output" role="region" aria-live="polite" data-i18n="bp.empty_state">No results yet.</div>
+          </article>
+
+          <!-- Panel 6: Benchmark Suite & Self-Evolution Flywheel -->
+          <article id="bp-benchmark-panel" class="card bp-panel">
+            <div class="card-head">
+              <h4 data-i18n="bp.benchmark_title">Benchmark Suite &amp; Self-Evolution Flywheel</h4>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="bp-bench-run-btn" class="btn btn-primary" data-i18n="bp.btn_bench_run">Run Benchmark</button>
+              <button type="button" id="bp-bench-latest-btn" class="btn btn-secondary" data-i18n="bp.btn_bench_latest">Latest Benchmark</button>
+              <button type="button" id="bp-flywheel-run-btn" class="btn btn-secondary" data-i18n="bp.btn_flywheel_run">Run Flywheel</button>
+              <button type="button" id="bp-flywheel-ledger-btn" class="btn btn-secondary" data-i18n="bp.btn_flywheel_ledger">Flywheel Ledger</button>
+            </div>
+            <div id="bp-benchmark-chart" class="bp-bar-chart" role="img" aria-label="Benchmark comparison chart"></div>
+            <div id="bp-benchmark-out" class="bp-output" role="region" aria-live="polite" data-i18n="bp.empty_state">No results yet.</div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- TAB 3: HUGGINGFACE MODEL HUB & DOWNLOAD CENTER                      -->
+    <!-- =================================================================== -->
+    <section id="tab-hf" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-hf">
+      <div class="section-head">
+        <h2 data-i18n="hf.title">HuggingFace Model Hub &amp; Download Center</h2>
+        <p class="lead" data-i18n="hf.lead">Download Thai &amp; international weights directly into your local foundry cache with resumable transfers, file inspection, and instant Fine-Tune / Deploy handoff.</p>
+      </div>
+
+      <!-- Direct Download Card -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="hf.direct_title">Direct Model Download</h3>
+          <span class="badge" data-i18n="hf.direct_badge">Resumable · Local Cache</span>
+        </div>
+        <div class="form-grid">
+          <div class="field field-wide">
+            <label for="hf-repo-input" data-i18n="hf.repo_label">Repository ID</label>
+            <input type="text" id="hf-repo-input" list="ft-model-options" placeholder="scb10x/typhoon2.1-gemma3-4b" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="hf-rev-input" data-i18n="hf.rev_label">Revision / Branch</label>
+            <input type="text" id="hf-rev-input" value="main" placeholder="main" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="hf-pattern-select" data-i18n="hf.pattern_label">File Filter</label>
+            <select id="hf-pattern-select">
+              <option value="" data-i18n="hf.pattern_all">All files</option>
+              <option value="*.gguf">*.gguf (GGUF weights)</option>
+              <option value="*4bit*,*.safetensors">*4bit*,*.safetensors (4-bit / MLX)</option>
+              <option value="*.safetensors">*.safetensors (Safetensors)</option>
+              <option value="custom" data-i18n="hf.pattern_custom_opt">Custom pattern…</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="hf-pattern-custom" data-i18n="hf.pattern_custom_label">Custom Pattern</label>
+            <input type="text" id="hf-pattern-custom" placeholder="*.gguf,*.json" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="hf-token-input" data-i18n="hf.token_label">HF Token (gated models)</label>
+            <input type="password" id="hf-token-input" placeholder="hf_... optional" autocomplete="off">
+          </div>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="btn-hf-direct-download" class="btn btn-primary btn-lg" data-live-only data-i18n="hf.btn_download">ดาวน์โหลดโมเดลจาก HuggingFace / Download from HuggingFace</button>
+          <button type="button" id="btn-hf-inspect-files" class="btn btn-secondary" data-live-only data-i18n="hf.btn_inspect">Inspect Files</button>
+          <button type="button" id="btn-hf-license-check" class="btn btn-secondary" data-live-only data-i18n="hf.btn_license_check">Check License</button>
+        </div>
+        <div id="hf-license-badge" class="report-panel mt-sm" role="status" aria-live="polite"></div>
+      </article>
+
+      <!-- File Inspector Panel (hidden until used) -->
+      <article id="hf-files-panel" class="card panel-drawer" hidden>
+        <div class="card-head">
+          <h3 data-i18n="hf.files_title">Repository File Inspector</h3>
+        </div>
+        <div id="hf-files-list" class="files-list"></div>
+      </article>
+
+      <!-- Active Downloads Queue -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="hf.downloads_title">Active Downloads Queue</h3>
+        </div>
+        <div id="hf-downloads-list" class="downloads-list">
+          <p class="empty-state" data-i18n="hf.downloads_empty">No active downloads yet.</p>
+        </div>
+      </article>
+
+      <!-- Live HF Hub Search -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="hf.search_title">Search HuggingFace Hub</h3>
+        </div>
+        <div class="search-bar">
+          <label for="hf-search-input" class="sr-only" data-i18n="hf.search_label">Search HuggingFace models</label>
+          <input type="search" id="hf-search-input" placeholder="typhoon, qwen, gemma, whisper, ocr…" autocomplete="off">
+          <label for="hf-filter-select" class="sr-only" data-i18n="hf.filter_label">Filter category</label>
+          <select id="hf-filter-select">
+            <option value="" data-i18n="hf.filter_all">All</option>
+            <option value="thai">Thai</option>
+            <option value="mlx">MLX</option>
+            <option value="gguf">GGUF</option>
+            <option value="text-generation">text-generation</option>
+            <option value="image-text-to-text">image-text-to-text</option>
+            <option value="automatic-speech-recognition">automatic-speech-recognition</option>
+          </select>
+          <button type="button" id="btn-hf-search" class="btn btn-primary" data-live-only data-i18n="hf.btn_search">Search</button>
+        </div>
+        <div id="hf-search-results" class="grid-cards"></div>
+      </article>
+
+      <!-- Curated Thai & International Models -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="hf.catalog_title">Curated Thai &amp; International Models</h3>
+          <span class="badge" data-i18n="hf.catalog_badge">Typhoon · Qwen · Gemma · Llama · Whisper · BGE</span>
+        </div>
+        <div id="hf-catalog-filters" class="filter-pills" role="group" aria-label="Filter curated models by category">
+          <button type="button" class="filter-pill active" data-hf-cat="all" aria-pressed="true">All</button>
+          <button type="button" class="filter-pill" data-hf-cat="thai" aria-pressed="false">Thai Typhoon</button>
+          <button type="button" class="filter-pill" data-hf-cat="rtx" aria-pressed="false">RTX AWQ/vLLM</button>
+          <button type="button" class="filter-pill" data-hf-cat="mlx" aria-pressed="false">Apple MLX</button>
+          <button type="button" class="filter-pill" data-hf-cat="gguf" aria-pressed="false">GGUF/Ollama</button>
+          <button type="button" class="filter-pill" data-hf-cat="multimodal" aria-pressed="false">OCR &amp; ASR</button>
+        </div>
+        <div id="hf-catalog-grid" class="grid-cards">
+          <p class="empty-state" data-i18n="hf.catalog_loading">Connect live server to browse curated models.</p>
+        </div>
+      </article>
+
+      <!-- Local Models Inventory -->
+      <article class="card">
+        <div class="card-head">
+          <div class="card-head-title">
+            <h3 data-i18n="hf.local_title">Local Models Inventory</h3>
+            <span id="hf-local-summary" class="badge local-summary" aria-live="polite">0 local models</span>
+          </div>
+          <button type="button" id="btn-hf-refresh-local" class="btn btn-sm btn-secondary" data-live-only data-i18n="hf.btn_refresh_local">Refresh Local</button>
+        </div>
+        <div class="box table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" data-i18n="hf.local_col_model">Model</th>
+                <th scope="col" data-i18n="hf.local_col_format">Format</th>
+                <th scope="col" class="n" data-i18n="hf.local_col_size">Size</th>
+                <th scope="col" data-i18n="hf.local_col_path">Local Path</th>
+                <th scope="col" data-i18n="hf.local_col_actions">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="hf-local-tbody">
+              <tr><td colspan="5" class="empty-state" data-i18n="hf.local_empty">No local models scanned yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- TAB 3: PRE-PROCESSING STUDIO                                        -->
+    <!-- =================================================================== -->
+    <section id="tab-preprocess" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-preprocess">
+      <div class="section-head">
+        <h2 data-i18n="pp.title">Pre-Processing Studio</h2>
+        <p class="lead" data-i18n="pp.lead">Clean, deduplicate, normalize Thai &amp; Unicode text, scrub secrets/PII, filter quality, chunk long contexts, and create deterministic train/val/test splits.</p>
+      </div>
+
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="pp.config_title">Pipeline Configuration</h3>
+        </div>
+        <div class="btn-row preset-row" role="group" aria-label="Pre-processing quick presets">
+          <button type="button" id="btn-pp-preset-thai" class="btn btn-sm btn-secondary" data-i18n="pp.preset_thai">Thai Strict</button>
+          <button type="button" id="btn-pp-preset-balanced" class="btn btn-sm btn-secondary" data-i18n="pp.preset_balanced">Balanced</button>
+          <button type="button" id="btn-pp-preset-fast" class="btn btn-sm btn-secondary" data-i18n="pp.preset_fast">Fast Minimal</button>
+        </div>
+        <form id="preprocess-form" class="studio-form" novalidate>
+          <fieldset class="fieldset">
+            <legend data-i18n="pp.group_cleaning">Cleaning, Deduplication &amp; Safety</legend>
+            <div class="check-grid">
+              <label class="check-item" for="pp-dedup-exact">
+                <input type="checkbox" id="pp-dedup-exact" checked>
+                <span data-i18n="pp.dedup_exact">Exact Deduplication</span>
+              </label>
+              <label class="check-item" for="pp-dedup-near">
+                <input type="checkbox" id="pp-dedup-near" checked>
+                <span data-i18n="pp.dedup_near">Near Deduplication (SimHash/Jaccard)</span>
+              </label>
+              <label class="check-item" for="pp-normalize-unicode">
+                <input type="checkbox" id="pp-normalize-unicode" checked>
+                <span data-i18n="pp.normalize_unicode">Normalize Unicode (NFC)</span>
+              </label>
+              <label class="check-item" for="pp-normalize-thai">
+                <input type="checkbox" id="pp-normalize-thai" checked>
+                <span data-i18n="pp.normalize_thai">Normalize Thai (Sara Am / Tone Marks / Zero-Width)</span>
+              </label>
+              <label class="check-item" for="pp-strip-harness">
+                <input type="checkbox" id="pp-strip-harness" checked>
+                <span data-i18n="pp.strip_harness">Strip Agent Harness / System Wrappers</span>
+              </label>
+              <label class="check-item" for="pp-redact-secrets">
+                <input type="checkbox" id="pp-redact-secrets" checked>
+                <span data-i18n="pp.redact_secrets">Redact API Keys &amp; Secrets</span>
+              </label>
+              <label class="check-item" for="pp-scrub-pii">
+                <input type="checkbox" id="pp-scrub-pii" checked>
+                <span data-i18n="pp.scrub_pii">Scrub PII (Emails / Phones / IDs)</span>
+              </label>
+              <label class="check-item" for="pp-drop-refusals">
+                <input type="checkbox" id="pp-drop-refusals" checked>
+                <span data-i18n="pp.drop_refusals">Drop Boilerplate Refusals</span>
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset class="fieldset">
+            <legend data-i18n="pp.group_thresholds">Thresholds, Language &amp; Chunking</legend>
+            <div class="form-grid">
+              <div class="field">
+                <label for="pp-near-threshold" data-i18n="pp.near_threshold">Near-Dedup Threshold</label>
+                <input type="number" id="pp-near-threshold" value="0.90" min="0.50" max="1.00" step="0.01">
+              </div>
+              <div class="field">
+                <label for="pp-min-chars" data-i18n="pp.min_chars">Min Characters</label>
+                <input type="number" id="pp-min-chars" value="10" min="0" step="1">
+              </div>
+              <div class="field">
+                <label for="pp-max-chars" data-i18n="pp.max_chars">Max Characters</label>
+                <input type="number" id="pp-max-chars" value="32000" min="100" step="100">
+              </div>
+              <div class="field">
+                <label for="pp-min-quality" data-i18n="pp.min_quality">Min Quality Score</label>
+                <input type="number" id="pp-min-quality" value="0.25" min="0" max="1" step="0.05">
+              </div>
+              <div class="field">
+                <label for="pp-max-rep" data-i18n="pp.max_rep">Max Repetition Ratio</label>
+                <input type="number" id="pp-max-rep" value="0.55" min="0" max="1" step="0.05">
+              </div>
+              <div class="field">
+                <label for="pp-lang-filter" data-i18n="pp.lang_filter">Language Filter</label>
+                <select id="pp-lang-filter">
+                  <option value="all" selected data-i18n="pp.lang_all">All Languages</option>
+                  <option value="th" data-i18n="pp.lang_th">Thai (th)</option>
+                  <option value="en" data-i18n="pp.lang_en">English (en)</option>
+                  <option value="mixed" data-i18n="pp.lang_mixed">Mixed Thai + English</option>
+                  <option value="code" data-i18n="pp.lang_code">Code-Heavy</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="pp-chunk-tokens" data-i18n="pp.chunk_tokens">Chunk Max Tokens (0 = off)</label>
+                <input type="number" id="pp-chunk-tokens" value="0" min="0" step="128">
+              </div>
+            </div>
+          </fieldset>
+
+          <fieldset class="fieldset">
+            <legend data-i18n="pp.group_splits">Train / Validation / Test Split</legend>
+            <div class="form-grid">
+              <div class="field">
+                <label for="pp-train-ratio" data-i18n="pp.train_ratio">Train Ratio</label>
+                <input type="number" id="pp-train-ratio" value="0.85" min="0.10" max="1.00" step="0.05">
+              </div>
+              <div class="field">
+                <label for="pp-val-ratio" data-i18n="pp.val_ratio">Val Ratio</label>
+                <input type="number" id="pp-val-ratio" value="0.10" min="0" max="0.50" step="0.05">
+              </div>
+              <div class="field">
+                <label for="pp-test-ratio" data-i18n="pp.test_ratio">Test Ratio</label>
+                <input type="number" id="pp-test-ratio" value="0.05" min="0" max="0.50" step="0.05">
+              </div>
+              <div class="field">
+                <label for="pp-seed" data-i18n="pp.seed">Random Seed</label>
+                <input type="number" id="pp-seed" value="42" min="0" step="1">
+              </div>
+            </div>
+          </fieldset>
+
+          <div class="btn-row">
+            <button type="button" id="btn-run-preprocess" class="btn btn-primary btn-lg" data-live-only data-i18n="pp.btn_run">Run Pre-Processing Pipeline</button>
+          </div>
+        </form>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="pp.report_title">Pre-Processing Report</h3>
+        </div>
+        <div id="preprocess-report-panel" class="report-panel">
+          <p class="empty-state" data-i18n="pp.report_empty">Run pre-processing to see retention funnel, redactions, language breakdown, and split counts.</p>
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="pp.turn_kinds_title">Bilingual Turn Classifier Analytics</h3>
+          <button type="button" id="btn-pp-turn-kinds" class="btn btn-sm btn-secondary" data-live-only data-i18n="pp.btn_turn_kinds">Analyze Turn Kinds</button>
+        </div>
+        <div id="pp-turn-kinds-panel" class="report-panel"></div>
+      </article>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- TAB 4: FINE-TUNING STUDIO (15 PARADIGMS × 4 METHODS × 9 BACKENDS)   -->
+    <!-- =================================================================== -->
+    <section id="tab-finetune" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-finetune">
+      <div class="section-head">
+        <h2 data-i18n="ft.title">Fine-Tuning Studio</h2>
+        <p class="lead" data-i18n="ft.lead">Export datasets, generate runnable configs, and launch local training across all 15 paradigms, 4 adaptation methods, and 9 training backends.</p>
+      </div>
+
+      <div id="ft-hw-banner" class="hw-banner" role="status" data-i18n="ft.hw_detecting">Detecting local GPUs, Apple Silicon, and installed Python training environments…</div>
+
+      <!-- Dataset & Governance Readiness -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="ft.governance_title">Dataset &amp; Governance Readiness</h3>
+          <button type="button" id="btn-ft-governance-refresh" class="btn btn-sm btn-secondary" data-live-only data-i18n="ft.btn_governance_refresh">Refresh Readiness</button>
+        </div>
+        <div id="ft-governance-panel" class="report-panel" role="status" aria-live="polite"></div>
+      </article>
+
+      <!-- Paradigm Selector -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="ft.paradigm_title">1. Training Paradigm (15 Formats)</h3>
+        </div>
+        <div id="ft-paradigm-grid" class="grid-cards paradigm-grid" role="group" aria-label="Training paradigms"></div>
+        <div class="form-grid mt-sm">
+          <div class="field field-wide">
+            <label for="ft-paradigm-select" data-i18n="ft.paradigm_select_label">Selected Paradigm</label>
+            <select id="ft-paradigm-select">
+              <option value="sft_chatml">SFT — ChatML / OpenAI Messages (sft_chatml)</option>
+              <option value="sft_sharegpt">SFT — ShareGPT Multi-Turn (sft_sharegpt)</option>
+              <option value="sft_alpaca">SFT — Alpaca Instruction (sft_alpaca)</option>
+              <option value="sft_completions">SFT — Prompt / Completion (sft_completions)</option>
+              <option value="dpo">DPO — Direct Preference Optimization (dpo)</option>
+              <option value="orpo">ORPO — Odds Ratio Preference Optimization (orpo)</option>
+              <option value="simpo">SimPO — Simple Preference Optimization (simpo)</option>
+              <option value="kto">KTO — Kahneman-Tversky Optimization (kto)</option>
+              <option value="grpo">GRPO / RLVR — Verifiable Reward RL (grpo)</option>
+              <option value="cpt">CPT — Continued Pretraining (cpt)</option>
+              <option value="tool_calling">Tool / Function Calling (tool_calling)</option>
+              <option value="router">Router / Intent Classifier (router)</option>
+              <option value="embeddings">Embeddings / Reranker Pairs (embeddings)</option>
+              <option value="vision_ocr">Vision-Language / OCR VLM (vision_ocr)</option>
+              <option value="speech_asr">Speech / Whisper ASR (speech_asr)</option>
+            </select>
+          </div>
+        </div>
+        <div id="ft-paradigm-info" class="info-box"></div>
+      </article>
+
+      <!-- Method, Backend & Hyperparameters -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="ft.config_title">2. Method, Backend, Base Model &amp; Hyperparameters</h3>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="ft-method-select" data-i18n="ft.method_label">Adaptation Method</label>
+            <select id="ft-method-select">
+              <option value="lora">LoRA</option>
+              <option value="qlora" selected>QLoRA (4-bit)</option>
+              <option value="dora">DoRA</option>
+              <option value="full">Full Fine-Tuning</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="ft-backend-select" data-i18n="ft.backend_label">Training Backend</label>
+            <select id="ft-backend-select">
+              <option value="mlx">MLX-LM (Apple Silicon)</option>
+              <option value="trl">HuggingFace TRL</option>
+              <option value="unsloth">Unsloth (Fast RTX 4-bit)</option>
+              <option value="llama_factory">LLaMA-Factory</option>
+              <option value="axolotl">Axolotl</option>
+              <option value="torchtune">PyTorch torchtune</option>
+              <option value="verl">veRL / OpenRLHF (GRPO/RL)</option>
+              <option value="deepspeed">DeepSpeed / FSDP</option>
+              <option value="ms_swift">ModelScope ms-swift</option>
+            </select>
+          </div>
+          <div class="field field-wide">
+            <label for="ft-base-model" data-i18n="ft.base_model_label">Base Model (HF Repo ID or Local Path)</label>
+            <div class="input-with-btn">
+              <input type="text" id="ft-base-model" list="ft-model-options" value="mlx-community/Qwen2.5-7B-Instruct-4bit" placeholder="scb10x/typhoon2.1-gemma3-4b" autocomplete="off">
+              <button type="button" id="btn-ft-download-base" class="btn btn-secondary" data-live-only data-i18n="ft.btn_download_base">Download HF</button>
+            </div>
+            <datalist id="ft-model-options">
+              <option value="scb10x/typhoon2.1-gemma3-4b"></option>
+              <option value="scb10x/typhoon2.1-gemma3-12b"></option>
+              <option value="scb10x/typhoon-ocr-7b"></option>
+              <option value="scb10x/typhoon-asr-realtime"></option>
+              <option value="mlx-community/Qwen2.5-7B-Instruct-4bit"></option>
+              <option value="Qwen/Qwen2.5-7B-Instruct"></option>
+              <option value="Qwen/Qwen2.5-Coder-7B-Instruct"></option>
+              <option value="Qwen/Qwen2.5-VL-7B-Instruct"></option>
+              <option value="google/gemma-3-4b-it"></option>
+              <option value="meta-llama/Llama-3.1-8B-Instruct"></option>
+              <option value="BAAI/bge-m3"></option>
+              <option value="biodatlab/whisper-th-medium-combined"></option>
+            </datalist>
+          </div>
+
+          <div class="field">
+            <label for="ft-epochs" data-i18n="ft.epochs">Epochs</label>
+            <input type="number" id="ft-epochs" value="3" min="1" max="100" step="1">
+          </div>
+          <div class="field">
+            <label for="ft-lr" data-i18n="ft.lr">Learning Rate</label>
+            <input type="number" id="ft-lr" value="0.0002" min="0.0000001" step="any">
+          </div>
+          <div class="field">
+            <label for="ft-batch-size" data-i18n="ft.batch_size">Batch Size</label>
+            <input type="number" id="ft-batch-size" value="2" min="1" step="1">
+          </div>
+          <div class="field">
+            <label for="ft-grad-accum" data-i18n="ft.grad_accum">Grad Accumulation</label>
+            <input type="number" id="ft-grad-accum" value="4" min="1" step="1">
+          </div>
+          <div class="field">
+            <label for="ft-max-seq-len" data-i18n="ft.max_seq_len">Max Seq Length</label>
+            <input type="number" id="ft-max-seq-len" value="4096" min="256" step="256">
+          </div>
+          <div class="field">
+            <label for="ft-lora-r" data-i18n="ft.lora_r">LoRA Rank (r)</label>
+            <input type="number" id="ft-lora-r" value="16" min="4" step="4">
+          </div>
+          <div class="field">
+            <label for="ft-lora-alpha" data-i18n="ft.lora_alpha">LoRA Alpha</label>
+            <input type="number" id="ft-lora-alpha" value="32" min="4" step="4">
+          </div>
+          <div class="field">
+            <label for="ft-lora-dropout" data-i18n="ft.lora_dropout">LoRA Dropout</label>
+            <input type="number" id="ft-lora-dropout" value="0.05" min="0" max="0.5" step="0.01">
+          </div>
+          <div class="field">
+            <label for="ft-num-gpus" data-i18n="ft.num_gpus">GPUs</label>
+            <input type="number" id="ft-num-gpus" value="1" min="1" max="16" step="1">
+          </div>
+          <div class="field field-check">
+            <label class="check-item" for="ft-dry-run">
+              <input type="checkbox" id="ft-dry-run">
+              <span data-i18n="ft.dry_run">Dry Run (generate &amp; verify without training)</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="btn-row">
+          <button type="button" id="btn-ft-export" class="btn btn-secondary" data-live-only data-i18n="ft.btn_export">Export Dataset + Config</button>
+          <button type="button" id="btn-ft-export-all" class="btn btn-secondary" data-live-only data-i18n="ft.btn_export_all">Export All 15 Formats</button>
+          <button type="button" id="btn-ft-launch" class="btn btn-primary btn-lg" data-live-only data-i18n="ft.btn_launch">Launch Training Job</button>
+        </div>
+
+        <div id="ft-export-result" class="report-panel"></div>
+      </article>
+
+      <!-- Exported Datasets Summary -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="ft.exports_title">Exported Datasets Summary</h3>
+        </div>
+        <div id="ft-exports-list" class="report-panel">
+          <p class="empty-state" data-i18n="ft.exports_empty">No exported datasets yet. Export a format above to inspect saved splits and configs.</p>
+        </div>
+      </article>
+
+      <!-- Training Jobs & Live Logs -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="ft.jobs_title">Training Jobs &amp; Live Logs</h3>
+        </div>
+        <div id="ft-jobs-list" class="jobs-list">
+          <p class="empty-state" data-i18n="ft.jobs_empty">No fine-tuning jobs launched yet.</p>
+        </div>
+        <pre id="ft-job-logs" class="log-box" aria-live="polite" data-i18n="ft.logs_empty">Select a job to stream live training logs…</pre>
+      </article>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- TAB 5: POST-PROCESSING & EVAL LAB                                   -->
+    <!-- =================================================================== -->
+    <section id="tab-postprocess" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-postprocess">
+      <div class="section-head">
+        <h2 data-i18n="post.title">Post-Processing &amp; Eval Lab</h2>
+        <p class="lead" data-i18n="post.lead">Validate and auto-repair exported JSONL datasets, preview chat templates, score base vs. fine-tuned outputs, and generate HuggingFace Model Cards.</p>
+      </div>
+
+      <!-- 1. Validator & Auto-Repair -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="post.validator_title">Dataset Validator &amp; Auto-Repair</h3>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="post-paradigm" data-i18n="post.paradigm_label">Paradigm Schema</label>
+            <select id="post-paradigm">
+              <option value="sft_chatml">sft_chatml</option>
+              <option value="sft_sharegpt">sft_sharegpt</option>
+              <option value="sft_alpaca">sft_alpaca</option>
+              <option value="sft_completions">sft_completions</option>
+              <option value="dpo">dpo</option>
+              <option value="orpo">orpo</option>
+              <option value="simpo">simpo</option>
+              <option value="kto">kto</option>
+              <option value="grpo">grpo</option>
+              <option value="cpt">cpt</option>
+              <option value="tool_calling">tool_calling</option>
+              <option value="router">router</option>
+              <option value="embeddings">embeddings</option>
+              <option value="vision_ocr">vision_ocr</option>
+              <option value="speech_asr">speech_asr</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="post-template" data-i18n="post.template_label">Chat Template</label>
+            <select id="post-template">
+              <option value="chatml">ChatML (Qwen / OpenAI)</option>
+              <option value="gemma">Gemma 2 / 3</option>
+              <option value="llama3">Llama 3 / 3.1</option>
+              <option value="mistral">Mistral / Mixtral</option>
+              <option value="typhoon">Typhoon (Thai)</option>
+              <option value="deepseek">DeepSeek</option>
+            </select>
+          </div>
+          <div class="field field-wide">
+            <label for="post-input-path" data-i18n="post.input_path_label">Input JSONL Path (leave blank for latest export)</label>
+            <input type="text" id="post-input-path" placeholder="exports/sft_chatml/train.jsonl" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="post-max-chars" data-i18n="post.max_chars_label">Max Output Characters</label>
+            <input type="number" id="post-max-chars" value="24000" min="256" step="500">
+          </div>
+        </div>
+        <div class="check-grid mt-sm">
+          <label class="check-item" for="post-strip-artifacts">
+            <input type="checkbox" id="post-strip-artifacts" checked>
+            <span data-i18n="post.strip_artifacts">Strip Trailing Artifacts</span>
+          </label>
+          <label class="check-item" for="post-fix-fences">
+            <input type="checkbox" id="post-fix-fences" checked>
+            <span data-i18n="post.fix_fences">Fix Unclosed Code Fences</span>
+          </label>
+          <label class="check-item" for="post-dedup">
+            <input type="checkbox" id="post-dedup" checked>
+            <span data-i18n="post.dedup">Deduplicate Post-Export</span>
+          </label>
+          <label class="check-item" for="post-repair">
+            <input type="checkbox" id="post-repair" checked>
+            <span data-i18n="post.repair">Auto-Repair Invalid Rows</span>
+          </label>
+          <label class="check-item" for="post-balance">
+            <input type="checkbox" id="post-balance">
+            <span data-i18n="post.balance">Balance Classes</span>
+          </label>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="btn-run-postprocess" class="btn btn-primary" data-live-only data-i18n="post.btn_run">Validate &amp; Repair Dataset</button>
+        </div>
+        <div id="postprocess-report-panel" class="report-panel"></div>
+      </article>
+
+      <!-- 2. Chat Template Previewer -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="post.tpl_title">Chat Template Previewer</h3>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="tpl-select" data-i18n="post.tpl_select_label">Template Family</label>
+            <select id="tpl-select">
+              <option value="chatml">ChatML (Qwen / OpenAI)</option>
+              <option value="gemma">Gemma 2 / 3</option>
+              <option value="llama3">Llama 3 / 3.1</option>
+              <option value="mistral">Mistral / Mixtral</option>
+              <option value="typhoon">Typhoon (Thai)</option>
+              <option value="deepseek">DeepSeek</option>
+            </select>
+          </div>
+          <div class="field field-wide">
+            <label for="tpl-user-input" data-i18n="post.tpl_user_label">User Turn</label>
+            <textarea id="tpl-user-input" rows="2">สรุปข้อดีของการทำ QLoRA บนการ์ดจอ RTX 24GB ให้สั้นกระชับ 3 ข้อ</textarea>
+          </div>
+          <div class="field field-wide">
+            <label for="tpl-assistant-input" data-i18n="post.tpl_assistant_label">Assistant Turn</label>
+            <textarea id="tpl-assistant-input" rows="3">1. ใช้ VRAM ลดลงมากด้วยน้ำหนักฐาน 4-bit (NF4)
+2. ฝึกเฉพาะ LoRA adapters จึงเร็วและบันทึกไฟล์เล็กเพียงหลักสิบ MB
+3. คงคุณภาพใกล้เคียง Full Fine-Tune สำหรับงานเฉพาะทางภาษาไทย</textarea>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="btn-preview-template" class="btn btn-secondary" data-live-only data-i18n="post.btn_preview_tpl">Preview Rendered Prompt</button>
+        </div>
+        <pre id="tpl-preview-output" class="code-box" aria-live="polite"></pre>
+      </article>
+
+      <!-- 3. Base-vs-Tuned Eval Scorer -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="post.eval_title">Base vs. Fine-Tuned Eval Scorer</h3>
+          <span class="badge">Exact Match · F1 · ROUGE-L · JSON Valid · Refusal</span>
+        </div>
+        <div class="field">
+          <label for="eval-samples-input" data-i18n="post.eval_input_label">Evaluation Samples (JSON Array)</label>
+          <textarea id="eval-samples-input" rows="10" class="code-input">[
+  {
+    "prompt": "แปลงคำสั่งลูกค้าเป็น JSON ที่มีคีย์ intent และ urgency: 'ระบบชำระเงินล่ม ช่วยตรวจสอบด่วน'",
+    "reference": "{\"intent\": \"payment_outage\", \"urgency\": \"high\"}",
+    "base_output": "ลูกค้าแจ้งว่าระบบชำระเงินมีปัญหา ควรตรวจสอบโดยด่วนครับ",
+    "tuned_output": "{\"intent\": \"payment_outage\", \"urgency\": \"high\"}"
+  },
+  {
+    "prompt": "Write a concise git command to inspect the last 5 commits on one line.",
+    "reference": "git log -n 5 --oneline",
+    "base_output": "You can run git log --pretty=oneline -n 5 to inspect recent commits.",
+    "tuned_output": "git log -n 5 --oneline"
+  }
+]</textarea>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="btn-run-eval" class="btn btn-primary" data-live-only data-i18n="post.btn_run_eval">Run Base-vs-Tuned Eval</button>
+        </div>
+        <div id="eval-report-panel" class="report-panel"></div>
+      </article>
+
+      <!-- 4. Model Card Generator -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="post.mc_title">HuggingFace Model Card Generator</h3>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="mc-name" data-i18n="post.mc_name">Model Name</label>
+            <input type="text" id="mc-name" value="panyaforge-typhoon2.1-4b-sft" placeholder="panyaforge-model">
+          </div>
+          <div class="field">
+            <label for="mc-base" data-i18n="post.mc_base">Base Model</label>
+            <input type="text" id="mc-base" list="ft-model-options" value="scb10x/typhoon2.1-gemma3-4b" placeholder="scb10x/typhoon2.1-gemma3-4b">
+          </div>
+          <div class="field">
+            <label for="mc-paradigm" data-i18n="post.mc_paradigm">Paradigm</label>
+            <select id="mc-paradigm">
+              <option value="sft_chatml">sft_chatml</option>
+              <option value="sft_sharegpt">sft_sharegpt</option>
+              <option value="sft_alpaca">sft_alpaca</option>
+              <option value="sft_completions">sft_completions</option>
+              <option value="dpo">dpo</option>
+              <option value="orpo">orpo</option>
+              <option value="simpo">simpo</option>
+              <option value="kto">kto</option>
+              <option value="grpo">grpo</option>
+              <option value="cpt">cpt</option>
+              <option value="tool_calling">tool_calling</option>
+              <option value="router">router</option>
+              <option value="embeddings">embeddings</option>
+              <option value="vision_ocr">vision_ocr</option>
+              <option value="speech_asr">speech_asr</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="mc-method" data-i18n="post.mc_method">Method</label>
+            <select id="mc-method">
+              <option value="qlora" selected>QLoRA</option>
+              <option value="lora">LoRA</option>
+              <option value="dora">DoRA</option>
+              <option value="full">Full Fine-Tune</option>
+            </select>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="btn-gen-modelcard" class="btn btn-primary" data-live-only data-i18n="post.btn_gen_mc">Generate README.md</button>
+          <button type="button" id="btn-copy-modelcard" class="btn btn-secondary" data-i18n="post.btn_copy_mc">Copy Markdown</button>
+        </div>
+        <div class="field mt-sm">
+          <label for="mc-output" class="sr-only" data-i18n="post.mc_output_label">Generated Model Card Markdown</label>
+          <textarea id="mc-output" rows="12" class="code-box" readonly placeholder="Generated HuggingFace README.md will appear here…"></textarea>
+        </div>
+      </article>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- TAB 6: MULTI-PLATFORM DEPLOY & SERVING HUB                          -->
+    <!-- =================================================================== -->
+    <section id="tab-deploy" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-deploy">
+      <div class="section-head">
+        <h2 data-i18n="deploy.title">Multi-Platform Deploy &amp; Serving Hub</h2>
+        <p class="lead" data-i18n="deploy.lead">Plan VRAM, quantize, generate Docker/compose/launch scripts, and serve OpenAI-compatible endpoints across RTX vLLM, SGLang, TensorRT-LLM, MLX, llama.cpp, Ollama, ExLlamaV2, ONNX, and OpenVINO.</p>
+      </div>
+
+      <div id="deploy-hw-banner" class="hw-banner" role="status" data-i18n="deploy.hw_detecting">Detecting local accelerators and recommended inference engines…</div>
+
+      <!-- Engine Selector -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="deploy.engine_title">1. Inference Engine</h3>
+        </div>
+        <div id="deploy-engine-grid" class="grid-cards engine-grid" role="group" aria-label="Inference engines"></div>
+        <div class="form-grid mt-sm">
+          <div class="field field-wide">
+            <label for="deploy-engine-select" data-i18n="deploy.engine_select_label">Selected Engine</label>
+            <select id="deploy-engine-select">
+              <option value="vllm">vLLM — NVIDIA RTX / CUDA / ROCm</option>
+              <option value="sglang">SGLang — RadixAttention / CUDA</option>
+              <option value="tensorrt_llm">TensorRT-LLM — NVIDIA FP8 / INT4 AWQ</option>
+              <option value="mlx">MLX-LM — Apple Silicon Unified Memory</option>
+              <option value="llama_cpp">llama.cpp — GGUF Cross-Platform</option>
+              <option value="ollama">Ollama — Local Modelfile Runtime</option>
+              <option value="exllama_v2">ExLlamaV2 — Low-VRAM EXL2</option>
+              <option value="onnx_genai">ONNX Runtime GenAI — DirectML / CPU</option>
+              <option value="openvino">OpenVINO — Intel CPU / NPU / Arc</option>
+            </select>
+          </div>
+        </div>
+      </article>
+
+      <!-- Deployment Config Form -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="deploy.config_title">2. Model, Hardware Profile &amp; Runtime Flags</h3>
+        </div>
+        <div class="form-grid">
+          <div class="field field-wide">
+            <label for="deploy-model-path" data-i18n="deploy.model_path">Model Path or HF Repo ID</label>
+            <input type="text" id="deploy-model-path" list="ft-model-options" value="Qwen/Qwen2.5-7B-Instruct" placeholder="Qwen/Qwen2.5-7B-Instruct or local directory" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="deploy-adapter-path" data-i18n="deploy.adapter_path">LoRA Adapter Path (optional)</label>
+            <input type="text" id="deploy-adapter-path" placeholder="outputs/adapters (optional)" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="deploy-served-name" data-i18n="deploy.served_name">Served Model Name</label>
+            <input type="text" id="deploy-served-name" value="panyaforge-model" placeholder="panyaforge-model" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="deploy-gpu-profile" data-i18n="deploy.gpu_profile">GPU / Hardware Profile</label>
+            <select id="deploy-gpu-profile">
+              <option value="auto" selected>Auto-Detect</option>
+              <option value="rtx_3060_12g">NVIDIA RTX 3060 (12 GB)</option>
+              <option value="rtx_3090_24g">NVIDIA RTX 3090 (24 GB)</option>
+              <option value="rtx_4070_12g">NVIDIA RTX 4070 (12 GB)</option>
+              <option value="rtx_4090_24g">NVIDIA RTX 4090 (24 GB)</option>
+              <option value="rtx_5090_32g">NVIDIA RTX 5090 (32 GB)</option>
+              <option value="l40s_48g">NVIDIA L40S (48 GB)</option>
+              <option value="h100_80g">NVIDIA H100 (80 GB)</option>
+              <option value="apple_silicon">Apple Silicon (Metal / MLX)</option>
+              <option value="rocm">AMD ROCm</option>
+              <option value="cpu">CPU Only</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="deploy-quant" data-i18n="deploy.quant">Quantization</label>
+            <select id="deploy-quant">
+              <option value="auto" selected>Auto (recommended for profile)</option>
+              <option value="none">None (FP16 / BF16)</option>
+              <option value="fp8">FP8 (Ada / Hopper / Blackwell)</option>
+              <option value="awq">AWQ (4-bit)</option>
+              <option value="gptq">GPTQ (4-bit)</option>
+              <option value="int4_awq">INT4 AWQ (TensorRT-LLM)</option>
+              <option value="smoothquant">SmoothQuant (INT8)</option>
+              <option value="q4_k_m">GGUF Q4_K_M</option>
+              <option value="q8_0">GGUF Q8_0</option>
+              <option value="4bit">MLX 4-bit</option>
+              <option value="exl2_4bpw">EXL2 4.0 bpw</option>
+              <option value="int4_ov">OpenVINO INT4</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="deploy-port" data-i18n="deploy.port">Port</label>
+            <input type="number" id="deploy-port" value="8000" min="1024" max="65535" step="1">
+          </div>
+          <div class="field">
+            <label for="deploy-tp" data-i18n="deploy.tp">Tensor Parallel (GPUs)</label>
+            <input type="number" id="deploy-tp" value="1" min="1" max="16" step="1">
+          </div>
+          <div class="field">
+            <label for="deploy-max-len" data-i18n="deploy.max_len">Max Context Length</label>
+            <input type="number" id="deploy-max-len" value="8192" min="512" step="512">
+          </div>
+          <div class="field">
+            <label for="deploy-gpu-mem" data-i18n="deploy.gpu_mem">GPU Memory Utilization</label>
+            <input type="number" id="deploy-gpu-mem" value="0.90" min="0.10" max="0.99" step="0.05">
+          </div>
+        </div>
+
+        <div class="check-grid mt-sm">
+          <label class="check-item" for="deploy-lora">
+            <input type="checkbox" id="deploy-lora" checked>
+            <span data-i18n="deploy.enable_lora">Enable LoRA Adapter Serving</span>
+          </label>
+          <label class="check-item" for="deploy-prefix-cache">
+            <input type="checkbox" id="deploy-prefix-cache" checked>
+            <span data-i18n="deploy.enable_prefix_cache">Enable Prefix Caching</span>
+          </label>
+          <label class="check-item" for="deploy-tool-call">
+            <input type="checkbox" id="deploy-tool-call" checked>
+            <span data-i18n="deploy.enable_tool_call">Enable Tool / Function Calling</span>
+          </label>
+          <label class="check-item" for="deploy-dry-run">
+            <input type="checkbox" id="deploy-dry-run">
+            <span data-i18n="deploy.dry_run">Dry Run (plan only, do not spawn server)</span>
+          </label>
+        </div>
+
+        <div class="btn-row">
+          <button type="button" id="btn-deploy-plan" class="btn btn-secondary" data-live-only data-i18n="deploy.btn_plan">Generate Plan &amp; Save Configs</button>
+          <button type="button" id="btn-deploy-serve" class="btn btn-primary btn-lg" data-live-only data-i18n="deploy.btn_serve">Start Local Server</button>
+        </div>
+      </article>
+
+      <!-- Generated Deployment Plan Output -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="deploy.plan_title">Deployment Plan, Commands &amp; Config Files</h3>
+        </div>
+        <div id="deploy-plan-output" class="plan-output">
+          <p class="empty-state" data-i18n="deploy.plan_empty">Generate a deployment plan to inspect VRAM estimates, quantization commands, Docker commands, and ready-to-run config files.</p>
+        </div>
+      </article>
+
+      <!-- Saved Deployments -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="deploy.saved_title">Saved Deployments</h3>
+        </div>
+        <div id="deploy-saved-list" class="jobs-list">
+          <p class="empty-state" data-i18n="deploy.saved_empty">No saved deployment plans yet. Generate a plan above to save scripts and configs.</p>
+        </div>
+      </article>
+
+      <!-- Active Serving Processes -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="deploy.serves_title">Active Serving Processes &amp; Logs</h3>
+        </div>
+        <div id="deploy-serves-list" class="jobs-list">
+          <p class="empty-state" data-i18n="deploy.serves_empty">No active serving processes.</p>
+        </div>
+        <pre id="deploy-serve-logs" class="log-box" aria-live="polite" data-i18n="deploy.logs_empty">Select an active server process to inspect live output…</pre>
+      </article>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- TAB 7: DATA EXPLORER & INGEST                                       -->
+    <!-- =================================================================== -->
+    <section id="tab-explore" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-explore">
+      <div class="section-head">
+        <h2 data-i18n="explore.title">Data Explorer &amp; Ingest</h2>
+        <p class="lead" data-i18n="explore.lead">Full-text search across every collected conversation, and import ChatGPT/Claude/JSONL exports or OCR/ASR media folders.</p>
+      </div>
+
+      <!-- Full-Text Search -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="explore.search_title">Search Collected Conversations</h3>
+        </div>
+        <div class="search-bar">
+          <label for="exp-search-input" class="sr-only" data-i18n="explore.search_label">Search query</label>
+          <input type="search" id="exp-search-input" placeholder="Search Thai or English messages, code, errors, sessions…" autocomplete="off">
+          <label for="exp-source-filter" class="sr-only" data-i18n="explore.source_filter_label">Filter by agent source</label>
+          <select id="exp-source-filter">
+            <option value="" data-i18n="explore.source_all">All Sources</option>
+            <option value="claude-code">Claude Code</option>
+            <option value="codex">Codex</option>
+            <option value="gemini">Gemini CLI</option>
+            <option value="antigravity">Antigravity</option>
+            <option value="cursor">Cursor</option>
+            <option value="windsurf">Windsurf</option>
+            <option value="opencode">OpenCode</option>
+            <option value="chatgpt">ChatGPT</option>
+            <option value="claude-chat">Claude Chat</option>
+            <option value="grok">Grok</option>
+            <option value="cowork">Cowork</option>
+            <option value="ollama">Ollama</option>
+          </select>
+          <button type="button" id="btn-exp-search" class="btn btn-primary" data-live-only data-i18n="explore.btn_search">Search</button>
+        </div>
+        <div id="exp-search-results" class="search-results">
+          <p class="empty-state" data-i18n="explore.search_empty">Enter keywords to search across your local factory archive.</p>
+        </div>
+      </article>
+
+      <!-- Ingest Cards -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="explore.ingest_title">Import Conversations &amp; Multimodal Folders</h3>
+        </div>
+        <div class="form-grid">
+          <div class="field field-wide">
+            <label for="exp-import-path" data-i18n="explore.import_label">Import Export File (ChatGPT / Claude / Grok / JSON / ZIP / JSONL)</label>
+            <div class="input-with-btn">
+              <input type="text" id="exp-import-path" placeholder="/path/to/conversations.json or export.zip" autocomplete="off">
+              <button type="button" id="btn-exp-import" class="btn btn-secondary" data-live-only data-i18n="explore.btn_import">Import File</button>
+            </div>
+          </div>
+
+          <div class="field field-wide">
+            <label for="exp-ocr-path" data-i18n="explore.ocr_label">Index OCR Image+Text Folder (for Vision/OCR VLM Training)</label>
+            <div class="input-with-btn">
+              <input type="text" id="exp-ocr-path" placeholder="/path/to/ocr_dataset_folder" autocomplete="off">
+              <button type="button" id="btn-exp-ocr" class="btn btn-secondary" data-live-only data-i18n="explore.btn_ocr">Index OCR Folder</button>
+            </div>
+          </div>
+
+          <div class="field field-wide">
+            <label for="exp-asr-path" data-i18n="explore.asr_label">Index ASR Audio+Transcript Folder (for Whisper/Speech Training)</label>
+            <div class="input-with-btn">
+              <input type="text" id="exp-asr-path" placeholder="/path/to/asr_audio_folder" autocomplete="off">
+              <button type="button" id="btn-exp-asr" class="btn btn-secondary" data-live-only data-i18n="explore.btn_asr">Index ASR Folder</button>
+            </div>
+          </div>
+        </div>
+        <div id="exp-ingest-status" class="report-panel" role="status" aria-live="polite"></div>
+      </article>
+
+      <!-- Pasted Attachments Vault -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="explore.attachments_title">Pasted Attachments Vault</h3>
+        </div>
+        <div class="form-grid">
+          <div class="field field-wide">
+            <label for="media-attach-path" data-i18n="explore.attach_path_label">Attachment File Path</label>
+            <div class="input-with-btn">
+              <input type="text" id="media-attach-path" placeholder="/path/to/screenshot.png or pasted-file.pdf" autocomplete="off">
+              <button type="button" id="btn-media-attach-capture" class="btn btn-secondary" data-live-only data-i18n="explore.btn_attach_capture">Capture Attachment</button>
+            </div>
+          </div>
+        </div>
+        <div id="media-attachments-list" class="report-panel mt-sm" role="region" aria-live="polite"></div>
+      </article>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span><span data-i18n="footer.stored_in">Stored in</span> <code>__STORE__</code></span>
+      <span>PanyaForge v__APP_VERSION__</span>
+    </div>
+  </footer>
+
+  <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <script>window.__PF_LIVE_MODE__ = __LIVE_MODE__; window.__PF_VERSION__ = "__APP_VERSION__";</script>
+  <script>__SCRIPTS__</script>
+</body>
+</html>
