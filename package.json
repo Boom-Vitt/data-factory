@@ -1,0 +1,45 @@
+{
+  "name": "panyaforge",
+  "version": "0.2.0",
+  "description": "PanyaForge — Local AI Second Brain, Neuro-Hippocampal GraphRAG, MCP Hub & Model Foundry (Rust native CLI)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Boom-Vitt/panyaforge.git"
+  },
+  "homepage": "https://github.com/Boom-Vitt/panyaforge#readme",
+  "bugs": {
+    "url": "https://github.com/Boom-Vitt/panyaforge/issues"
+  },
+  "keywords": [
+    "ai",
+    "mcp",
+    "second-brain",
+    "graphrag",
+    "rag",
+    "hipporag",
+    "local-ai",
+    "finetune",
+    "llm",
+    "claude",
+    "codex",
+    "cursor",
+    "panyaforge"
+  ],
+  "bin": {
+    "panyaforge": "./bin/panyaforge.js"
+  },
+  "files": [
+    "bin/",
+    "scripts/",
+    "README.md",
+    "README.en.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "postinstall": "node ./scripts/postinstall.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

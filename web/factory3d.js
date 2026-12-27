@@ -2605,6 +2605,55 @@
   }
 
   function initHomeQuickStart() {
+    // 0) 1-Click Auto-Connect All AI Apps directly from Home
+    const autoConnectBtn = document.getElementById('qs-auto-install-mcp-btn');
+    const connectStatus = document.getElementById('qs-connect-status');
+    if (autoConnectBtn && !autoConnectBtn.dataset.pfQsBound) {
+      autoConnectBtn.dataset.pfQsBound = '1';
+      autoConnectBtn.addEventListener('click', async () => {
+        const isTh = getLang() === 'th';
+        if (PF.liveMode !== true) {
+          notify(
+            isTh ? 'กรุณารัน panyaforge เพื่อเชื่อมต่ออัตโนมัติ' : 'Run panyaforge to auto-connect AI apps',
+            'info'
+          );
+          return;
+        }
+        const orig = autoConnectBtn.textContent;
+        autoConnectBtn.disabled = true;
+        autoConnectBtn.textContent = isTh ? 'กำลังเชื่อมต่อ…' : 'Connecting…';
+        try {
+          const res = await requestJson('/api/mcp/install', {
+            method: 'POST',
+            body: { clients: [], all_clients: true },
+          });
+          const results = Array.isArray(res && res.results) ? res.results : [];
+          const connected = results.filter((r) => r.installed);
+          const names = connected.map((r) => r.name || r.client_id).join(', ');
+          const msg = connected.length > 0
+            ? (isTh
+                ? `เชื่อมต่อสำเร็จ ${connected.length} แอป (${names}) — เปิดแชตใหม่ในแอป AI ได้เลย!`
+                : `Connected ${connected.length} AI app(s) (${names}) — open a new session to use!`)
+            : (isTh
+                ? 'ไม่พบแอป AI ที่ติดตั้งในเครื่อง กด "ตั้งค่า MCP & API" เพื่อคัดลอก URL ได้เลย'
+                : 'No local AI apps detected — click "MCP & API Settings" to copy your live MCP/API URL.');
+          if (connectStatus) {
+            connectStatus.innerHTML = `<span class="mcp-badge-detected">✅ ${esc(msg)}</span>`;
+          }
+          notify(msg, 'success');
+        } catch (err) {
+          const errText = (err && err.message) || String(err);
+          if (connectStatus) {
+            connectStatus.innerHTML = `<span class="qs-status-err">${esc(errText)}</span>`;
+          }
+          notify(errText, 'error');
+        } finally {
+          autoConnectBtn.disabled = false;
+          autoConnectBtn.textContent = orig;
+        }
+      });
+    }
+
     // 1) Connect AI button -> switch to Second Brain tab & scroll to MCP setup card
     const connectBtn = document.getElementById('qs-connect-ai-btn');
     if (connectBtn && !connectBtn.dataset.pfQsBound) {
