@@ -1858,6 +1858,25 @@ fn doctor_beyond_paper_json(paths: &StorePaths) -> serde_json::Value {
     let (total_gaps, high_sev) =
         panyaforge::brain::workflows::detect_knowledge_gaps_scoped(paths, None, 100, None)
             .map_or((0, 0), |r| (r.total_gaps, r.high_severity_count));
+    let hippo_graph = panyaforge::graphrag::load_hippo_dual_graph(paths)
+        .ok()
+        .flatten();
+    let hippo_dual_graph_built = hippo_graph.is_some();
+    let (hippo_phrases, hippo_passages, hippo_triples, hippo_synonym_edges) =
+        hippo_graph.as_ref().map_or((0, 0, 0, 0), |g| {
+            (
+                g.phrases.len(),
+                g.passages.len(),
+                g.triples.len(),
+                g.synonym_edges.len(),
+            )
+        });
+
+    let synaptic_weights_persisted = panyaforge::graphrag::synaptic_weights_path(paths).is_file();
+    let synaptic_tracked_edges = panyaforge::graphrag::load_synaptic_store(paths)
+        .ok()
+        .flatten()
+        .map_or(0, |s| s.edges.len());
 
     json!({
         "edition": brand::BEYOND_PAPER_EDITION,
@@ -1871,6 +1890,15 @@ fn doctor_beyond_paper_json(paths: &StorePaths) -> serde_json::Value {
         "workflows_mined": workflows_mined,
         "knowledge_gaps": total_gaps,
         "high_severity_gaps": high_sev,
+        "hippo_dual_graph_built": hippo_dual_graph_built,
+        "hippo_phrases": hippo_phrases,
+        "hippo_passages": hippo_passages,
+        "hippo_triples": hippo_triples,
+        "hippo_synonym_edges": hippo_synonym_edges,
+        "synaptic_weights_persisted": synaptic_weights_persisted,
+        "synaptic_tracked_edges": synaptic_tracked_edges,
+        "wave2_sufficiency_ready": true,
+        "prospective_prefetch_ready": true,
     })
 }
 
@@ -1897,12 +1925,13 @@ fn cmd_doctor(paths: &StorePaths, as_json: bool) -> Result<()> {
         .and_then(|dir| panyaforge::corpus::load_catalog_summary(&dir).ok())
         .is_some_and(|summary| summary.available);
 
-    let prof = if paths.profile_json.is_file()
-        || paths.sessions.is_dir()
-        || paths.ocr.is_dir()
-        || paths.asr.is_dir()
-    {
-        profile::load_or_compute_profile(paths).unwrap_or_default()
+    // Strictly read-only: never invoke `load_or_compute_profile`/`compute_profile`
+    // here because `compute_profile` persists `profile.json` to disk.
+    let prof = if paths.profile_json.is_file() {
+        fs::read_to_string(&paths.profile_json)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<ProfileStats>(&raw).ok())
+            .unwrap_or_default()
     } else {
         ProfileStats::default()
     };
@@ -2565,5 +2594,122 @@ mod tests {
         assert_eq!(bp["workflows_mined"], json!(0));
         assert_eq!(bp["knowledge_gaps"], json!(0));
         assert_eq!(bp["high_severity_gaps"], json!(0));
+    }
+
+    #[test]
+    fn doctor_beyond_paper_json_reports_hippo_dual_graph_telemetry_read_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        let bp_empty = doctor_beyond_paper_json(&paths);
+        assert_eq!(bp_empty["hippo_dual_graph_built"], json!(false));
+        assert_eq!(bp_empty["hippo_phrases"], json!(0));
+        assert_eq!(bp_empty["hippo_passages"], json!(0));
+        assert_eq!(bp_empty["hippo_triples"], json!(0));
+        assert_eq!(bp_empty["hippo_synonym_edges"], json!(0));
+        assert_eq!(bp_empty["synaptic_weights_persisted"], json!(false));
+        assert_eq!(bp_empty["synaptic_tracked_edges"], json!(0));
+        assert_eq!(bp_empty["wave2_sufficiency_ready"], json!(true));
+        assert_eq!(bp_empty["prospective_prefetch_ready"], json!(true));
+        assert!(
+            !panyaforge::graphrag::hippo_dual_graph_path(&paths).exists(),
+            "doctor_beyond_paper_json must remain read-only and not persist hippo_dual_graph.json"
+        );
+        assert!(
+            !panyaforge::graphrag::synaptic_weights_path(&paths).exists(),
+            "doctor_beyond_paper_json must remain read-only and not persist synaptic_weights.json"
+        );
+        assert!(
+            !paths.graph.exists(),
+            "doctor_beyond_paper_json must not create graph directory on an empty store"
+        );
+
+        let graph = panyaforge::graphrag::HippoDualGraph::default();
+        panyaforge::graphrag::save_hippo_dual_graph(&paths, &graph)
+            .expect("save_hippo_dual_graph should succeed");
+
+        let bp_built = doctor_beyond_paper_json(&paths);
+        assert_eq!(bp_built["hippo_dual_graph_built"], json!(true));
+        assert_eq!(bp_built["hippo_phrases"], json!(0));
+        assert_eq!(bp_built["hippo_passages"], json!(0));
+        assert_eq!(bp_built["hippo_triples"], json!(0));
+        assert_eq!(bp_built["hippo_synonym_edges"], json!(0));
+        assert_eq!(bp_built["synaptic_weights_persisted"], json!(false));
+        assert_eq!(bp_built["synaptic_tracked_edges"], json!(0));
+        assert_eq!(bp_built["wave2_sufficiency_ready"], json!(true));
+        assert_eq!(bp_built["prospective_prefetch_ready"], json!(true));
+        assert!(
+            !panyaforge::graphrag::synaptic_weights_path(&paths).exists(),
+            "doctor_beyond_paper_json must not persist synaptic_weights.json after graph build"
+        );
+
+        let mut synaptic_store = panyaforge::graphrag::SynapticWeightStore::default();
+        let edge_key = "default|passage:a|passage:b".to_string();
+        synaptic_store.edges.insert(
+            edge_key.clone(),
+            panyaforge::graphrag::SynapticEdgeRecord {
+                edge_key,
+                node_a: "passage:a".to_string(),
+                node_b: "passage:b".to_string(),
+                namespace: "default".to_string(),
+                multiplier: 1.25,
+                ltp_count: 1,
+                ltd_count: 0,
+                last_updated: "2026-12-27T00:00:00Z".to_string(),
+                last_reason: "doctor_test".to_string(),
+            },
+        );
+        panyaforge::graphrag::save_synaptic_store(&paths, &synaptic_store)
+            .expect("save_synaptic_store should succeed");
+
+        let bp_synaptic = doctor_beyond_paper_json(&paths);
+        assert_eq!(bp_synaptic["synaptic_weights_persisted"], json!(true));
+        assert_eq!(bp_synaptic["synaptic_tracked_edges"], json!(1));
+        assert_eq!(bp_synaptic["wave2_sufficiency_ready"], json!(true));
+        assert_eq!(bp_synaptic["prospective_prefetch_ready"], json!(true));
+    }
+
+    #[test]
+    fn cmd_doctor_creates_zero_files_when_sessions_exist_without_profile_json() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        let claude_dir = paths.sessions.join("claude");
+        fs::create_dir_all(&claude_dir).expect("create sessions/claude dir");
+        fs::write(
+            claude_dir.join("sample.jsonl"),
+            "{\"role\":\"user\",\"content\":\"hello\"}\n",
+        )
+        .expect("write sample session jsonl");
+
+        fn collect_entries(dir: &Path, out: &mut Vec<PathBuf>) {
+            let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+                .expect("read_dir")
+                .map(|e| e.expect("dir entry").path())
+                .collect();
+            entries.sort();
+            for path in entries {
+                out.push(path.clone());
+                if path.is_dir() {
+                    collect_entries(&path, out);
+                }
+            }
+        }
+
+        let mut before = Vec::new();
+        collect_entries(dir.path(), &mut before);
+        assert!(!paths.profile_json.exists());
+
+        cmd_doctor(&paths, true).expect("cmd_doctor should succeed");
+
+        assert!(
+            !paths.profile_json.exists(),
+            "cmd_doctor must not create profile.json when sessions/ exists and profile.json is absent"
+        );
+        let mut after = Vec::new();
+        collect_entries(dir.path(), &mut after);
+        assert_eq!(
+            after, before,
+            "cmd_doctor must create zero files or directories under the store root"
+        );
     }
 }

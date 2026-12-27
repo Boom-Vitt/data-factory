@@ -9,6 +9,7 @@ pub mod code_impact;
 pub mod community;
 pub mod extractor;
 pub mod graph;
+pub mod hippo;
 pub mod lineage;
 pub mod patch;
 pub mod search;
@@ -20,6 +21,39 @@ pub use code_impact::{
     recommend_tests_for_changed_files, save_code_impact, trace_symbol_call_chain,
     BlastRadiusReport, CallChainReport, CodeEdge, CodeImpactIndex, CodeLanguage, CodeSymbol,
     DependencyCycle, FileHotspot, RecommendedTest, RepoHotspotsReport, TestSelectionReport,
+};
+pub use hippo::{
+    apply_homeostatic_decay, apply_plasticity_signals, attach_multiresolution_overlay,
+    build_and_save_hippo_dual_graph, build_community_supernodes, build_hippo_dual_graph,
+    canonical_synaptic_edge_key, classify_hippo_query_intent, compute_hub_inhibition_map,
+    compute_plasticity_stats_scoped, extract_feedback_plasticity_signals,
+    extract_verification_plasticity_signals, filter_dual_graph_as_of,
+    filter_hippo_dual_graph_by_scopes, filter_recognition_memory, format_conductance_trace,
+    format_hippo_trace, format_multiresolution_trace, format_plasticity_trace,
+    get_plasticity_stats_scoped, hippo_dual_graph_path, hippo_dual_graph_stats_scoped,
+    load_hippo_dual_graph, load_or_build_hippo_dual_graph_scoped,
+    load_or_build_hippo_dual_graph_with_persist, load_synaptic_store,
+    normalize_plasticity_namespace, orthogonalize_ranked_hits, parse_as_of_timestamp,
+    patch_hippo_dual_graph_for_docs, predict_latent_bridges, predict_links_for_phrase,
+    predict_links_scoped, purge_synaptic_edges_for_passages, query_hippo_conductance_scoped,
+    query_hippo_dual_graph, query_hippo_multiresolution, query_hippo_multiresolution_scoped,
+    query_hippo_multiresolution_with_plasticity, query_hippo_scoped, query_hippo_with_conductance,
+    query_hippo_with_conductance_and_plasticity, reset_synaptic_store, run_dual_seeded_ppr,
+    run_dual_seeded_ppr_with_edge_weight, save_hippo_dual_graph, save_synaptic_store,
+    score_passages_for_query, score_triples_for_query, synaptic_edge_multiplier,
+    synaptic_weights_path, train_plasticity_from_store, verify_overlay_scope_isolation,
+    CommunitySupernode, ConductanceProfile, ConductanceQueryRequest, ConductanceQueryResponse,
+    HippoAdjEntry, HippoAdjacency, HippoContainmentEdge, HippoDualGraph, HippoDualGraphStats,
+    HippoEdgeKind, HippoNodeKind, HippoPassageNode, HippoPatchReport, HippoPhraseNode,
+    HippoPprConfig, HippoPprResult, HippoQueryIntent, HippoQueryRequest, HippoQueryResponse,
+    HippoRetrievalHit, HippoRetrievalMode, HippoSynonymBridge, HippoSynonymEdge, HippoTriple,
+    InhibitedHubPhrase, LatentBridgeEdge, LinkPredictionQueryRequest, LinkPredictionResponse,
+    MultiResolutionOverlay, PatternCompletionConfig, PatternSeparationConfig,
+    PatternSeparationReport, PlasticityConfig, PlasticityDirection, PlasticitySignal,
+    PlasticityTrainRequest, PlasticityUpdateSummary, RecognitionResult, ScoredHippoTriple,
+    SupernodeConfig, SynapticEdgeRecord, SynapticPlasticityStats, SynapticWeightStore,
+    MAX_SYNAPTIC_EDGES, MAX_SYNAPTIC_MULTIPLIER, MAX_SYNAPTIC_STORE_BYTES,
+    MIN_SYNAPTIC_MULTIPLIER, NEUTRAL_SYNAPTIC_MULTIPLIER, SYNAPTIC_WEIGHT_STORE_VERSION,
 };
 pub use lineage::{
     build_decision_timeline_scoped, explain_why_scoped, DecisionRecord, LineageLink,
@@ -59,6 +93,9 @@ fn build_graph_with_persist(
     community::build_hierarchical_communities(&mut snapshot, DEFAULT_COMMUNITY_ITERATIONS);
     if persist {
         graph::save_graph(paths, &snapshot)?;
+        if hippo::hippo_dual_graph_path(paths).exists() {
+            hippo::build_and_save_hippo_dual_graph(paths)?;
+        }
     }
 
     let report = GraphBuildReport {
@@ -390,8 +427,8 @@ pub fn build_and_save_code_impact(
     repo_dir: Option<&std::path::Path>,
 ) -> Result<CodeImpactIndex> {
     let index = if let Some(dir) = repo_dir {
-        let excl = crate::brain::exclude::list_excluded_folders(paths).ok();
-        code_impact::build_code_impact_from_dir(dir, excl.as_deref())?
+        let excl = crate::brain::exclude::list_excluded_folders(paths)?;
+        code_impact::build_code_impact_from_dir(dir, Some(excl.as_slice()))?
     } else {
         let docs = load_documents(paths)?;
         code_impact::build_code_impact_from_brain_docs(&docs)

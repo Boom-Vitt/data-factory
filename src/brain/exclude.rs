@@ -235,8 +235,9 @@ pub fn purge_excluded_from_brain(paths: &StorePaths, folder: &Path) -> Result<Ex
 /// - matching records in `evals/retrieval_feedback.jsonl` and `brain/blackboard.json`
 ///   that reference evicted chunk IDs or paths inside `folder` (without altering the
 ///   existing [`DeepExcludePurgeReport`] count fields)
-/// - persisted `graph/graph.json`, `rag/raptor_tree.json`, and `graph/code_impact.json`
-///   when present on disk
+/// - persisted `graph/graph.json`, `graph/hippo_dual_graph.json`,
+///   `graph/synaptic_weights.json`, `rag/raptor_tree.json`, and
+///   `graph/code_impact.json` when present on disk
 ///
 /// Preserves user-authored explicit memories in `memories.jsonl` (and their
 /// `memdoc:` mirrors), returning any memories whose `source_ref` points inside
@@ -269,6 +270,15 @@ pub fn purge_excluded_everywhere(
         &removed_doc_ids,
         &removed_chunk_ids,
     )?;
+    let purged_hippo_ids =
+        prune_excluded_hippo_dual_graph(paths, &brain_report.folder, &removed_doc_ids)?;
+    prune_excluded_synaptic_weights(
+        paths,
+        &brain_report.folder,
+        &removed_doc_ids,
+        &removed_chunk_ids,
+        &purged_hippo_ids,
+    )?;
     refresh_raptor_tree_after_purge(paths)?;
     prune_excluded_code_impact(paths, &brain_report.folder)?;
 
@@ -290,7 +300,7 @@ fn candidate_path_matches_excluded(raw: &str, target: &[String]) -> bool {
     extract_local_path_ref(trimmed).is_some_and(|path| is_path_excluded_against(target, &path))
 }
 
-fn text_references_excluded_folder(text: &str, target: &[String]) -> bool {
+pub(crate) fn text_references_excluded_folder(text: &str, target: &[String]) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() || target.is_empty() {
         return false;
@@ -730,6 +740,170 @@ fn prune_excluded_graph(
         crate::graphrag::graph::save_graph(paths, &snapshot)?;
     }
 
+    Ok(())
+}
+
+fn prune_excluded_hippo_dual_graph(
+    paths: &StorePaths,
+    normalized_folder: &str,
+    removed_doc_ids: &[String],
+) -> Result<BTreeSet<String>> {
+    let mut purged_ids: BTreeSet<String> = BTreeSet::new();
+    let hippo_path = crate::graphrag::hippo::hippo_dual_graph_path(paths);
+    if !hippo_path.exists() {
+        return Ok(purged_ids);
+    }
+    if fs::metadata(&hippo_path).is_ok_and(|meta| meta.len() == 0) {
+        return Ok(purged_ids);
+    }
+
+    let mut deleted_doc_ids: BTreeSet<String> = removed_doc_ids
+        .iter()
+        .map(|id| id.trim())
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect();
+
+    let mut pre_phrase_ids: BTreeSet<String> = BTreeSet::new();
+
+    if let Some(graph) = crate::graphrag::hippo::load_hippo_dual_graph(paths)? {
+        for phrase in &graph.phrases {
+            let trimmed = phrase.id.trim();
+            if !trimmed.is_empty() {
+                pre_phrase_ids.insert(trimmed.to_string());
+            }
+        }
+        let mut excluded = list_excluded_folders(paths).unwrap_or_default();
+        if !excluded.iter().any(|p| p == normalized_folder) {
+            excluded.push(normalized_folder.to_string());
+        }
+        for passage in &graph.passages {
+            if passage.doc_id.starts_with("memdoc:") {
+                continue;
+            }
+            if passage
+                .source_path
+                .as_deref()
+                .is_some_and(|raw| candidate_path_matches_excluded(raw, &excluded))
+            {
+                let trimmed = passage.doc_id.trim();
+                if !trimmed.is_empty() {
+                    deleted_doc_ids.insert(trimmed.to_string());
+                }
+            }
+        }
+        for passage in &graph.passages {
+            if passage.doc_id.starts_with("memdoc:") {
+                continue;
+            }
+            let doc_id_trimmed = passage.doc_id.trim();
+            if deleted_doc_ids.contains(doc_id_trimmed) {
+                insert_purged_synaptic_id(&mut purged_ids, &passage.id);
+                insert_purged_synaptic_id(&mut purged_ids, &passage.chunk_id);
+                insert_purged_synaptic_id(&mut purged_ids, doc_id_trimmed);
+            }
+        }
+    }
+
+    if !deleted_doc_ids.is_empty() {
+        let deleted_vec: Vec<String> = deleted_doc_ids.into_iter().collect();
+        crate::graphrag::hippo::patch_hippo_dual_graph_for_docs(paths, &[], &deleted_vec)?;
+        if !pre_phrase_ids.is_empty() {
+            let post_phrase_ids: BTreeSet<String> =
+                crate::graphrag::hippo::load_hippo_dual_graph(paths)?
+                    .map(|g| {
+                        g.phrases
+                            .into_iter()
+                            .map(|p| p.id.trim().to_string())
+                            .filter(|id| !id.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+            for removed_phrase_id in pre_phrase_ids.difference(&post_phrase_ids) {
+                insert_purged_synaptic_id(&mut purged_ids, removed_phrase_id);
+            }
+        }
+    }
+
+    Ok(purged_ids)
+}
+
+fn insert_purged_synaptic_id(target_ids: &mut BTreeSet<String>, raw: &str) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    target_ids.insert(trimmed.to_string());
+    match trimmed.strip_prefix("passage:") {
+        Some("") => {}
+        Some(stripped) => {
+            target_ids.insert(stripped.to_string());
+        }
+        None if !trimmed.starts_with("phrase:") => {
+            target_ids.insert(crate::graphrag::hippo::passage_node_id(trimmed));
+        }
+        None => {}
+    }
+}
+
+fn prune_excluded_synaptic_weights(
+    paths: &StorePaths,
+    normalized_folder: &str,
+    removed_doc_ids: &[String],
+    removed_chunk_ids: &BTreeSet<String>,
+    purged_hippo_ids: &BTreeSet<String>,
+) -> Result<()> {
+    let weights_path = crate::graphrag::hippo::synaptic_weights_path(paths);
+    if !weights_path.exists() {
+        return Ok(());
+    }
+    if fs::metadata(&weights_path).is_ok_and(|meta| meta.len() == 0) {
+        return Ok(());
+    }
+
+    let mut target_ids: BTreeSet<String> = BTreeSet::new();
+    for chunk_id in removed_chunk_ids {
+        insert_purged_synaptic_id(&mut target_ids, chunk_id);
+    }
+    for doc_id in removed_doc_ids {
+        insert_purged_synaptic_id(&mut target_ids, doc_id);
+    }
+    for id in purged_hippo_ids {
+        insert_purged_synaptic_id(&mut target_ids, id);
+    }
+
+    // Even when docs/chunks were already removed earlier, inspect persisted
+    // synaptic edges for any endpoints referencing the excluded folder pattern.
+    if let Some(store) = crate::graphrag::hippo::load_synaptic_store(paths)? {
+        let mut excluded = list_excluded_folders(paths).unwrap_or_default();
+        if !excluded.iter().any(|p| p == normalized_folder) {
+            excluded.push(normalized_folder.to_string());
+        }
+
+        for edge in store.edges.values() {
+            for endpoint in [&edge.node_a, &edge.node_b] {
+                let ep = endpoint.trim();
+                if !ep.is_empty() && text_references_excluded_folder(ep, &excluded) {
+                    insert_purged_synaptic_id(&mut target_ids, ep);
+                }
+            }
+            if text_references_excluded_folder(&edge.last_reason, &excluded) {
+                for endpoint in [&edge.node_a, &edge.node_b] {
+                    let ep = endpoint.trim();
+                    if !ep.is_empty() {
+                        insert_purged_synaptic_id(&mut target_ids, ep);
+                    }
+                }
+            }
+        }
+    }
+
+    if target_ids.is_empty() {
+        return Ok(());
+    }
+
+    let removed_ids: Vec<String> = target_ids.into_iter().collect();
+    let _ = crate::graphrag::hippo::purge_synaptic_edges_for_passages(paths, &removed_ids)?;
     Ok(())
 }
 
@@ -3155,6 +3329,7 @@ mod tests {
             load_code_impact, save_code_impact, CodeEdge, CodeImpactIndex, CodeLanguage, CodeSymbol,
         };
         use crate::graphrag::graph::{build_graph_snapshot, load_graph, save_graph};
+        use crate::graphrag::hippo::{build_and_save_hippo_dual_graph, load_hippo_dual_graph};
         use crate::rag::raptor::{build_and_save_raptor_tree, load_raptor_tree, raptor_tree_path};
 
         let store_dir = tempdir().unwrap();
@@ -3222,6 +3397,7 @@ mod tests {
             &[secret_chunk.clone(), sibling_chunk.clone()],
         );
         save_graph(&paths, &graph_snapshot).unwrap();
+        build_and_save_hippo_dual_graph(&paths).unwrap();
         build_and_save_raptor_tree(&paths).unwrap();
 
         let impact = CodeImpactIndex {
@@ -3292,6 +3468,25 @@ mod tests {
             .iter()
             .any(|e| e.source_doc_ids.iter().any(|id| id == "doc-sibling")));
 
+        // 1b. graph/hippo_dual_graph.json patched: secret doc/passages/phrases evicted, sibling preserved.
+        let patched_hippo = load_hippo_dual_graph(&paths).unwrap().unwrap();
+        assert!(patched_hippo
+            .passages
+            .iter()
+            .all(|p| p.doc_id != "doc-secret"));
+        assert!(patched_hippo
+            .passages
+            .iter()
+            .any(|p| p.doc_id == "doc-sibling"));
+        assert!(patched_hippo
+            .triples
+            .iter()
+            .all(|t| t.doc_id != "doc-secret"));
+        assert!(patched_hippo
+            .phrases
+            .iter()
+            .all(|ph| !ph.passage_ids.iter().any(|pid| pid == "passage:chunk-secret")));
+
         // 2. rag/raptor_tree.json rebuilt cleanly without doc-secret.
         let rebuilt_raptor = load_raptor_tree(&paths).unwrap().unwrap();
         assert!(rebuilt_raptor
@@ -3320,9 +3515,323 @@ mod tests {
             vec![("brain_public".to_string(), "secret2/public.rs".to_string())]
         );
 
-        // 4. Purging the last remaining folder removes rag/raptor_tree.json cleanly.
+        // 4. Purging the last remaining folder removes rag/raptor_tree.json cleanly
+        //    and leaves zero passages/phrases/triples in graph/hippo_dual_graph.json.
         let final_report = purge_excluded_everywhere(&paths, &sibling_dir).unwrap();
         assert_eq!(final_report.docs_removed, 1);
         assert!(!raptor_tree_path(&paths).exists());
+        if let Some(final_hippo) = load_hippo_dual_graph(&paths).unwrap() {
+            assert!(final_hippo.passages.is_empty());
+            assert!(final_hippo.phrases.is_empty());
+            assert!(final_hippo.triples.is_empty());
+        }
+    }
+
+    #[test]
+    fn test_purge_excluded_everywhere_evicts_stale_hippo_passages_when_docs_already_removed() {
+        use crate::graphrag::hippo::{build_and_save_hippo_dual_graph, load_hippo_dual_graph};
+
+        let store_dir = tempdir().unwrap();
+        let workspace_dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(store_dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let secret_dir = workspace_dir.path().join("repo").join("secret");
+        let sibling_dir = workspace_dir.path().join("repo").join("secret2");
+        fs::create_dir_all(&secret_dir).unwrap();
+        fs::create_dir_all(&sibling_dir).unwrap();
+
+        let secret_file = secret_dir.join("vault.rs");
+        let sibling_file = sibling_dir.join("public.rs");
+        fs::write(&secret_file, "pub fn vault_secret() {}\n").unwrap();
+        fs::write(&sibling_file, "pub fn public_api() {}\n").unwrap();
+
+        let secret_file_str = secret_file.to_string_lossy().to_string();
+        let sibling_file_str = sibling_file.to_string_lossy().to_string();
+
+        let mut secret_doc = make_doc(
+            "doc-secret-stale",
+            BrainDocKind::CodeFile,
+            Some(&secret_file_str),
+            None,
+        );
+        secret_doc.title = "VaultSecretService".to_string();
+        secret_doc.content =
+            "VaultSecretService uses SecretCipherEngine for confidential vault operations."
+                .to_string();
+
+        let mut sibling_doc = make_doc(
+            "doc-sibling-keep",
+            BrainDocKind::CodeFile,
+            Some(&sibling_file_str),
+            None,
+        );
+        sibling_doc.title = "PublicCatalogService".to_string();
+        sibling_doc.content =
+            "PublicCatalogService uses PublicSearchIndex for catalog queries.".to_string();
+
+        let mut secret_chunk = make_chunk(
+            "chunk-secret-stale",
+            "doc-secret-stale",
+            BrainDocKind::CodeFile,
+            Some(&secret_file_str),
+        );
+        secret_chunk.text = secret_doc.content.clone();
+
+        let mut sibling_chunk = make_chunk(
+            "chunk-sibling-keep",
+            "doc-sibling-keep",
+            BrainDocKind::CodeFile,
+            Some(&sibling_file_str),
+        );
+        sibling_chunk.text = sibling_doc.content.clone();
+
+        save_jsonl_atomic(&documents_file(&paths), &[secret_doc, sibling_doc.clone()]).unwrap();
+        save_jsonl_atomic(&chunks_file(&paths), &[secret_chunk, sibling_chunk.clone()]).unwrap();
+        build_and_save_hippo_dual_graph(&paths).unwrap();
+
+        // Simulate documents.jsonl / chunks.jsonl already lacking doc-secret-stale while
+        // hippo_dual_graph.json still carries stale passages referencing the excluded path.
+        save_jsonl_atomic(&documents_file(&paths), &[sibling_doc]).unwrap();
+        save_jsonl_atomic(&chunks_file(&paths), &[sibling_chunk]).unwrap();
+
+        let report = purge_excluded_everywhere(&paths, &secret_dir).unwrap();
+        assert_eq!(report.docs_removed, 0);
+
+        let patched_hippo = load_hippo_dual_graph(&paths).unwrap().unwrap();
+        assert!(patched_hippo
+            .passages
+            .iter()
+            .all(|p| p.doc_id != "doc-secret-stale"));
+        assert!(patched_hippo
+            .passages
+            .iter()
+            .any(|p| p.doc_id == "doc-sibling-keep"));
+        assert!(patched_hippo
+            .triples
+            .iter()
+            .all(|t| t.doc_id != "doc-secret-stale"));
+    }
+
+    #[test]
+    fn test_phase45_purge_excluded_removes_orphaned_synaptic_weights() {
+        use crate::graphrag::hippo::{
+            build_and_save_hippo_dual_graph, canonical_synaptic_edge_key, load_synaptic_store,
+            save_synaptic_store, synaptic_weights_path, SynapticEdgeRecord, SynapticWeightStore,
+            SYNAPTIC_WEIGHT_STORE_VERSION,
+        };
+
+        // 1. When synaptic_weights.json does not exist, purge creates zero synaptic_weights.json.
+        let no_weights_store_dir = tempdir().unwrap();
+        let no_weights_ws = tempdir().unwrap();
+        let no_weights_paths = StorePaths::from_root(no_weights_store_dir.path().to_path_buf());
+        no_weights_paths.ensure_dirs().unwrap();
+
+        let nw_secret_dir = no_weights_ws.path().join("repo").join("private");
+        fs::create_dir_all(&nw_secret_dir).unwrap();
+        let nw_secret_file = nw_secret_dir.join("notes.rs");
+        fs::write(&nw_secret_file, "pub fn private_note() {}\n").unwrap();
+        let nw_secret_str = nw_secret_file.to_string_lossy().to_string();
+
+        let nw_doc = make_doc(
+            "doc-nw-secret",
+            BrainDocKind::CodeFile,
+            Some(&nw_secret_str),
+            None,
+        );
+        let nw_chunk = make_chunk(
+            "chunk-nw-secret",
+            "doc-nw-secret",
+            BrainDocKind::CodeFile,
+            Some(&nw_secret_str),
+        );
+        save_jsonl_atomic(&documents_file(&no_weights_paths), &[nw_doc]).unwrap();
+        save_jsonl_atomic(&chunks_file(&no_weights_paths), &[nw_chunk]).unwrap();
+
+        assert!(!synaptic_weights_path(&no_weights_paths).exists());
+        let nw_report = purge_excluded_everywhere(&no_weights_paths, &nw_secret_dir).unwrap();
+        assert_eq!(nw_report.docs_removed, 1);
+        assert_eq!(nw_report.chunks_removed, 1);
+        assert!(!synaptic_weights_path(&no_weights_paths).exists());
+
+        // 2. When synaptic_weights.json exists, excluding a folder purges its synaptic edges
+        //    while keeping surviving docs' edges intact (even across shared phrases).
+        let store_dir = tempdir().unwrap();
+        let workspace_dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(store_dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let secret_dir = workspace_dir.path().join("repo").join("secret");
+        let sibling_dir = workspace_dir.path().join("repo").join("secret2");
+        fs::create_dir_all(&secret_dir).unwrap();
+        fs::create_dir_all(&sibling_dir).unwrap();
+
+        let secret_file = secret_dir.join("vault.rs");
+        let sibling_file = sibling_dir.join("public.rs");
+        fs::write(&secret_file, "pub fn vault_cipher() {}\n").unwrap();
+        fs::write(&sibling_file, "pub fn public_catalog() {}\n").unwrap();
+
+        let secret_file_str = secret_file.to_string_lossy().to_string();
+        let sibling_file_str = sibling_file.to_string_lossy().to_string();
+
+        let mut secret_doc = make_doc(
+            "doc-secret-syn",
+            BrainDocKind::CodeFile,
+            Some(&secret_file_str),
+            None,
+        );
+        secret_doc.title = "VaultCipherService".to_string();
+        secret_doc.content =
+            "VaultCipherService routes internal requests via SharedRouter.".to_string();
+
+        let mut sibling_doc = make_doc(
+            "doc-sibling-syn",
+            BrainDocKind::CodeFile,
+            Some(&sibling_file_str),
+            None,
+        );
+        sibling_doc.title = "PublicCatalogService".to_string();
+        sibling_doc.content =
+            "PublicCatalogService serves catalog queries via SharedRouter.".to_string();
+
+        let mut secret_chunk = make_chunk(
+            "chunk-secret-syn",
+            "doc-secret-syn",
+            BrainDocKind::CodeFile,
+            Some(&secret_file_str),
+        );
+        secret_chunk.text = secret_doc.content.clone();
+
+        let mut sibling_chunk = make_chunk(
+            "chunk-sibling-syn",
+            "doc-sibling-syn",
+            BrainDocKind::CodeFile,
+            Some(&sibling_file_str),
+        );
+        sibling_chunk.text = sibling_doc.content.clone();
+
+        save_jsonl_atomic(&documents_file(&paths), &[secret_doc, sibling_doc]).unwrap();
+        save_jsonl_atomic(&chunks_file(&paths), &[secret_chunk, sibling_chunk]).unwrap();
+        build_and_save_hippo_dual_graph(&paths).unwrap();
+
+        let make_edge = |ns: &str, a: &str, b: &str, multiplier: f64, reason: &str| {
+            let (edge_key, node_a, node_b) = canonical_synaptic_edge_key(ns, a, b);
+            (
+                edge_key.clone(),
+                SynapticEdgeRecord {
+                    edge_key,
+                    node_a,
+                    node_b,
+                    namespace: ns.to_string(),
+                    multiplier,
+                    ltp_count: 2,
+                    ltd_count: 0,
+                    last_updated: "2026-12-27T04:55:00Z".to_string(),
+                    last_reason: reason.to_string(),
+                },
+            )
+        };
+
+        let mut edges = BTreeMap::new();
+        for (k, v) in [
+            make_edge(
+                "default",
+                "phrase:sharedrouter",
+                "passage:chunk-secret-syn",
+                1.45,
+                "positive_signal",
+            ),
+            make_edge(
+                "default",
+                "phrase:vaultcipherservice",
+                "passage:chunk-secret-syn",
+                0.65,
+                "wrong_citation",
+            ),
+            make_edge(
+                "default",
+                "phrase:sharedrouter",
+                "passage:chunk-sibling-syn",
+                1.60,
+                "positive_signal",
+            ),
+            make_edge(
+                "default",
+                "phrase:publiccatalogservice",
+                "passage:chunk-sibling-syn",
+                1.30,
+                "positive_signal",
+            ),
+        ] {
+            edges.insert(k, v);
+        }
+
+        let seeded = SynapticWeightStore {
+            version: SYNAPTIC_WEIGHT_STORE_VERSION,
+            updated_at: "2026-12-27T04:55:00Z".to_string(),
+            total_ltp_events: 6,
+            total_ltd_events: 2,
+            total_decay_runs: 0,
+            edges,
+        };
+        save_synaptic_store(&paths, &seeded).unwrap();
+
+        let report = purge_excluded_everywhere(&paths, &secret_dir).unwrap();
+        assert_eq!(report.docs_removed, 1);
+        assert_eq!(report.chunks_removed, 1);
+
+        let after_first = load_synaptic_store(&paths).unwrap().unwrap();
+        assert_eq!(after_first.edges.len(), 2);
+        assert!(after_first.edges.values().all(|e| {
+            e.node_a != "passage:chunk-secret-syn"
+                && e.node_b != "passage:chunk-secret-syn"
+                && e.node_a != "chunk-secret-syn"
+                && e.node_b != "chunk-secret-syn"
+        }));
+
+        let (shared_sibling_key, _, _) = canonical_synaptic_edge_key(
+            "default",
+            "phrase:sharedrouter",
+            "passage:chunk-sibling-syn",
+        );
+        let (catalog_sibling_key, _, _) = canonical_synaptic_edge_key(
+            "default",
+            "phrase:publiccatalogservice",
+            "passage:chunk-sibling-syn",
+        );
+        let shared_edge = after_first
+            .edges
+            .get(&shared_sibling_key)
+            .expect("surviving shared-phrase sibling edge must remain intact");
+        assert!((shared_edge.multiplier - 1.60).abs() < 1e-6);
+        let catalog_edge = after_first
+            .edges
+            .get(&catalog_sibling_key)
+            .expect("surviving catalog sibling edge must remain intact");
+        assert!((catalog_edge.multiplier - 1.30).abs() < 1e-6);
+
+        // 3. Even when docs/chunks were already removed earlier (removed_ids empty),
+        //    stale synaptic edges referencing the excluded folder path are purged cleanly.
+        let mut stale_store = after_first;
+        let stale_node = format!("passage:{secret_file_str}");
+        let (stale_key, stale_edge) = make_edge(
+            "default",
+            "phrase:orphan",
+            &stale_node,
+            1.25,
+            "positive_signal",
+        );
+        stale_store.edges.insert(stale_key.clone(), stale_edge);
+        save_synaptic_store(&paths, &stale_store).unwrap();
+
+        let second_report = purge_excluded_everywhere(&paths, &secret_dir).unwrap();
+        assert_eq!(second_report.docs_removed, 0);
+        assert_eq!(second_report.chunks_removed, 0);
+
+        let after_second = load_synaptic_store(&paths).unwrap().unwrap();
+        assert_eq!(after_second.edges.len(), 2);
+        assert!(!after_second.edges.contains_key(&stale_key));
+        assert!(after_second.edges.contains_key(&shared_sibling_key));
+        assert!(after_second.edges.contains_key(&catalog_sibling_key));
     }
 }

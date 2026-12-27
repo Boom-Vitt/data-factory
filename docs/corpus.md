@@ -30,3 +30,6 @@ python3 noseknows/factory.py distillation
 - **Bounded Recursion (`MAX_SPDX_DEPTH = 32`)**: จำกัดความลึกของวงเล็บ SPDX ไว้ที่ `MAX_SPDX_DEPTH = 32` เพื่อป้องกัน stack overflow และจัดการ expression ที่ซ้อนลึกเกินกำหนดหรือคลุมเครือแบบ fail-closed
 - **Studio Corpus Explorer**: สามารถสำรวจสถานะ corpus และรันตรวจ license บนหน้าเว็บได้โดยตรงผ่าน **Studio Corpus Explorer** (`POST /api/corpus/license-check` และ `POST /api/hf/license-check`)
 - **เอกสารอ้างอิงเพิ่มเติม**: ดูรายละเอียด pipeline การประมวลผลและ SPDX gate ใน [PRE_POST_PROCESSING.md](PRE_POST_PROCESSING.md) และการใช้งานร่วมกับ VPS / Studio auth ใน [VPS_AND_GUEST_TOKENS.md](VPS_AND_GUEST_TOKENS.md)
+
+> **หมายเหตุ (PanyaForge v5 Benchmark Arena):** การรัน `bridge benchmark` (8-Architecture × 7-Category Benchmark Arena แบบทำซ้ำได้) ใช้ชุดข้อมูลสังเคราะห์แบบแยกส่วน (isolated synthetic corpora) โดยเฉพาะ โดยไม่แตะต้องฐานข้อมูล corpus หรือ store ของผู้ใช้
+> ดูรายละเอียดสถาปัตยกรรมและเกณฑ์การประเมินเพิ่มเติมได้ที่ [BEYOND_PAPER_ARCHITECTURE.md](BEYOND_PAPER_ARCHITECTURE.md)

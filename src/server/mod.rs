@@ -171,9 +171,14 @@ const READ_ONLY_POST_PATHS: &[&str] = &[
     "/api/rag/rerank",
     "/api/rag/raptor/query",
     "/api/rag/verify-answer",
+    "/api/rag/prospective",
     "/api/graph/query",
     "/api/graph/time-travel",
     "/api/graph/explain-why",
+    "/api/graph/hippo/query",
+    "/api/graph/hippo/conductance",
+    "/api/graph/hippo/predict-links",
+    "/api/graph/hippo/wave2",
     "/api/code/impact/blast-radius",
     "/api/code/impact/hotspots",
     "/api/code/impact/recommend-tests",
@@ -201,6 +206,9 @@ const GUEST_ADMIN_PATH_PREFIXES: &[&str] = &[
     "/api/brain/export-noseknows",
     "/api/graph/patch",
     "/api/graph/build",
+    "/api/graph/hippo/build",
+    "/api/graph/hippo/plasticity/train",
+    "/api/graph/hippo/plasticity/reset",
     "/api/rag/index",
     "/api/rag/raptor/build",
     "/api/code/impact/build",
@@ -454,7 +462,7 @@ async fn health_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::
 }
 
 /// Reports live server capabilities, dynamically reflecting the registered MCP catalog
-/// (Round 3: 44 tools, 15 resources, 10 prompts) and governance feature flags.
+/// and governance feature flags.
 async fn capabilities_handler() -> Json<serde_json::Value> {
     let tools_count = crate::mcp::tools_list().as_array().map_or(0, Vec::len);
     let resources_count = crate::mcp_resources::resources_list()
@@ -465,6 +473,43 @@ async fn capabilities_handler() -> Json<serde_json::Value> {
         .get("prompts")
         .and_then(serde_json::Value::as_array)
         .map_or(0, Vec::len);
+
+    let governance = json!({
+        "scoped_guest_tokens": true,
+        "brain_start": true,
+        "brain_learn_review": true,
+        "folder_exclude": true,
+        "corpus_license_gate": true,
+        "incremental_graph_patch": true,
+        "live_vault_watcher": true,
+        "multi_agent_blackboard": true,
+        "bitemporal_belief_revision": true,
+        "sleep_consolidation": true,
+        "procedural_skill_mining": true,
+        "maxsim_reranker": true,
+        "agentic_multihop_planner": true,
+        "raptor_summary_tree": true,
+        "code_blast_radius": true,
+        "causal_decision_lineage": true,
+        "self_improving_flywheel": true,
+        "beyond_paper_benchmark": true,
+        "studio_beyond_paper_workbench": true,
+        "sync_bundle_and_budget_optimizer": true,
+        "repo_hotspots_and_test_recommender": true,
+        "claim_level_citation_verifier": true,
+        "workflow_miner_and_gap_detector": true,
+        "hippo_dual_graph": true,
+        "hippo_typed_conductance": true,
+        "hippo_pattern_separation": true,
+        "hippo_pattern_completion": true,
+        "hippo_multiresolution_supernodes": true,
+        "hippo_synaptic_plasticity": true,
+        "hippo_wave2_sufficiency": true,
+        "prospective_prefetch": true,
+        "benchmark_8arch_hipporag_v2_v3": true,
+        "proxy_hippo_and_prospective": true,
+        "studio_hippo_v5_workbench": true,
+    });
 
     Json(json!({
         "app": brand::APP_NAME,
@@ -491,31 +536,7 @@ async fn capabilities_handler() -> Json<serde_json::Value> {
             "finetune_paradigms": crate::types::FinetuneParadigm::all().len(),
             "deploy_engines": crate::types::DeployEngine::all().len(),
         },
-        "governance": {
-            "scoped_guest_tokens": true,
-            "brain_start": true,
-            "brain_learn_review": true,
-            "folder_exclude": true,
-            "corpus_license_gate": true,
-            "incremental_graph_patch": true,
-            "live_vault_watcher": true,
-            "multi_agent_blackboard": true,
-            "bitemporal_belief_revision": true,
-            "sleep_consolidation": true,
-            "procedural_skill_mining": true,
-            "maxsim_reranker": true,
-            "agentic_multihop_planner": true,
-            "raptor_summary_tree": true,
-            "code_blast_radius": true,
-            "causal_decision_lineage": true,
-            "self_improving_flywheel": true,
-            "beyond_paper_benchmark": true,
-            "studio_beyond_paper_workbench": true,
-            "sync_bundle_and_budget_optimizer": true,
-            "repo_hotspots_and_test_recommender": true,
-            "claim_level_citation_verifier": true,
-            "workflow_miner_and_gap_detector": true,
-        },
+        "governance": governance,
     }))
 }
 
@@ -899,6 +920,20 @@ mod tests {
         );
         assert_eq!(body["governance"]["claim_level_citation_verifier"], true);
         assert_eq!(body["governance"]["workflow_miner_and_gap_detector"], true);
+        assert_eq!(body["governance"]["hippo_dual_graph"], true);
+        assert_eq!(body["governance"]["hippo_typed_conductance"], true);
+        assert_eq!(body["governance"]["hippo_pattern_separation"], true);
+        assert_eq!(body["governance"]["hippo_pattern_completion"], true);
+        assert_eq!(
+            body["governance"]["hippo_multiresolution_supernodes"],
+            true
+        );
+        assert_eq!(body["governance"]["hippo_synaptic_plasticity"], true);
+        assert_eq!(body["governance"]["hippo_wave2_sufficiency"], true);
+        assert_eq!(body["governance"]["prospective_prefetch"], true);
+        assert_eq!(body["governance"]["benchmark_8arch_hipporag_v2_v3"], true);
+        assert_eq!(body["governance"]["proxy_hippo_and_prospective"], true);
+        assert_eq!(body["governance"]["studio_hippo_v5_workbench"], true);
 
         server.abort();
     }
@@ -922,8 +957,17 @@ mod tests {
             .route("/api/rag/raptor/query", post(echo_auth_handler))
             .route("/api/rag/raptor/build", post(echo_auth_handler))
             .route("/api/rag/verify-answer", post(echo_auth_handler))
+            .route("/api/rag/prospective", post(echo_auth_handler))
             .route("/api/graph/time-travel", post(echo_auth_handler))
             .route("/api/graph/explain-why", post(echo_auth_handler))
+            .route("/api/graph/hippo/query", post(echo_auth_handler))
+            .route("/api/graph/hippo/conductance", post(echo_auth_handler))
+            .route("/api/graph/hippo/predict-links", post(echo_auth_handler))
+            .route("/api/graph/hippo/wave2", post(echo_auth_handler))
+            .route("/api/graph/hippo/supernodes", get(echo_auth_handler))
+            .route("/api/graph/hippo/plasticity", get(echo_auth_handler))
+            .route("/api/graph/hippo/plasticity/train", post(echo_auth_handler))
+            .route("/api/graph/hippo/plasticity/reset", post(echo_auth_handler))
             .route("/api/code/impact/blast-radius", post(echo_auth_handler))
             .route("/api/code/impact/hotspots", post(echo_auth_handler))
             .route("/api/code/impact/recommend-tests", post(echo_auth_handler))
@@ -1120,8 +1164,13 @@ mod tests {
             "/api/rag/agentic",
             "/api/rag/rerank",
             "/api/rag/raptor/query",
+            "/api/rag/prospective",
             "/api/graph/time-travel",
             "/api/graph/explain-why",
+            "/api/graph/hippo/query",
+            "/api/graph/hippo/conductance",
+            "/api/graph/hippo/predict-links",
+            "/api/graph/hippo/wave2",
             "/api/code/impact/blast-radius",
         ] {
             let resp = client
@@ -1134,6 +1183,21 @@ mod tests {
                 resp.status(),
                 reqwest::StatusCode::OK,
                 "read-only guest must be allowed on {ro_post_path}"
+            );
+        }
+
+        // ReadOnly guest is allowed on GET /api/graph/hippo/supernodes and /api/graph/hippo/plasticity
+        for ro_get_path in ["/api/graph/hippo/supernodes", "/api/graph/hippo/plasticity"] {
+            let resp = client
+                .get(format!("{base}{ro_get_path}"))
+                .header("Authorization", ro_auth.as_str())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::OK,
+                "read-only guest must be allowed on GET {ro_get_path}"
             );
         }
 
@@ -1216,6 +1280,8 @@ mod tests {
                 "/api/brain/watch",
                 "/api/brain/watch/sync",
                 "/api/graph/patch",
+                "/api/graph/hippo/plasticity/train",
+                "/api/graph/hippo/plasticity/reset",
                 "/api/brain/consolidate",
                 "/api/rag/raptor/build",
                 "/api/code/impact/build",
@@ -1234,6 +1300,23 @@ mod tests {
                     "guest must be blocked on {admin_path}"
                 );
             }
+        }
+
+        // Unrestricted/master requests are allowed on plasticity admin endpoints
+        for master_post_path in [
+            "/api/graph/hippo/plasticity/train",
+            "/api/graph/hippo/plasticity/reset",
+        ] {
+            let resp = client
+                .post(format!("{base}{master_post_path}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::OK,
+                "unrestricted/master request must be allowed on POST {master_post_path}"
+            );
         }
 
         // Usage timestamp was recorded for authenticated guest token
@@ -2292,6 +2375,9 @@ mod tests {
             (Method::POST, "/api/brain/export-noseknows"),
             (Method::POST, "/api/rag/index"),
             (Method::POST, "/api/graph/build"),
+            (Method::POST, "/api/graph/hippo/build"),
+            (Method::POST, "/api/graph/hippo/plasticity/train"),
+            (Method::POST, "/api/graph/hippo/plasticity/reset"),
             (Method::POST, "/api/code/impact/build"),
             (Method::POST, "/api/bridge/export"),
             (Method::POST, "/api/bridge/export-dataset"),
@@ -2321,6 +2407,14 @@ mod tests {
         for (method, path) in [
             (Method::GET, "/api/hf/catalog"),
             (Method::GET, "/api/hf/embeddings-catalog"),
+            (Method::GET, "/api/graph/hippo/stats"),
+            (Method::GET, "/api/graph/hippo/supernodes"),
+            (Method::GET, "/api/graph/hippo/plasticity"),
+            (Method::POST, "/api/rag/prospective"),
+            (Method::POST, "/api/graph/hippo/query"),
+            (Method::POST, "/api/graph/hippo/conductance"),
+            (Method::POST, "/api/graph/hippo/predict-links"),
+            (Method::POST, "/api/graph/hippo/wave2"),
             (Method::POST, "/api/code/impact/blast-radius"),
             (Method::POST, "/api/code/impact/hotspots"),
             (Method::POST, "/api/code/impact/recommend-tests"),

@@ -503,7 +503,7 @@
             <button type="button" id="btn-brain-drafts-refresh" class="btn btn-secondary" data-live-only data-i18n="gov.btn_drafts_refresh">Refresh Drafts</button>
           </div>
           <div id="brain-learn-status" class="report-panel mt-sm" role="status" aria-live="polite"></div>
-          <div id="brain-drafts-list" class="report-panel mt-sm" role="region" aria-live="polite"></div>
+          <div id="brain-drafts-list" class="report-panel mt-sm" role="region" aria-label="Self-learning drafts" aria-live="polite"></div>
         </fieldset>
 
         <fieldset class="fieldset mt-sm">
@@ -526,7 +526,7 @@
             <button type="button" id="btn-brain-exclude-add" class="btn btn-primary" data-live-only data-i18n="gov.btn_exclude_add">Add Exclusion</button>
             <button type="button" id="btn-brain-exclude-purge" class="btn btn-secondary" data-live-only data-i18n="gov.btn_exclude_purge">Purge Excluded Data</button>
           </div>
-          <div id="brain-exclude-list" class="report-panel mt-sm" role="region" aria-live="polite"></div>
+          <div id="brain-exclude-list" class="report-panel mt-sm" role="region" aria-label="Excluded paths list" aria-live="polite"></div>
         </fieldset>
 
         <fieldset class="fieldset mt-sm">
@@ -555,7 +555,7 @@
             <button type="button" id="btn-brain-token-create" class="btn btn-primary" data-live-only data-i18n="gov.btn_token_create">Create Scoped Token</button>
           </div>
           <div id="brain-token-created-box" class="report-panel mt-sm" role="status" aria-live="polite"></div>
-          <div id="brain-tokens-list" class="report-panel mt-sm" role="region" aria-live="polite"></div>
+          <div id="brain-tokens-list" class="report-panel mt-sm" role="region" aria-label="Scoped bearer tokens" aria-live="polite"></div>
         </fieldset>
 
         <fieldset class="fieldset mt-sm">
@@ -600,7 +600,7 @@
         <div class="btn-row">
           <button type="button" id="btn-corpus-search" class="btn btn-primary" data-live-only data-i18n="corpus.btn_search">Search Catalog</button>
         </div>
-        <div id="corpus-results-list" class="report-panel mt-sm" role="region" aria-live="polite"></div>
+        <div id="corpus-results-list" class="report-panel mt-sm" role="region" aria-label="Zero-taint corpus search results" aria-live="polite"></div>
 
         <fieldset class="fieldset mt-sm">
           <legend data-i18n="corpus.lic_legend">License Gate Pre-Check</legend>
@@ -636,7 +636,7 @@
         <div class="bp-workbench-head">
           <div class="card-head">
             <h3 id="bp-workbench-title" data-i18n="bp.title">Beyond-Paper Second Brain Workbench</h3>
-            <button type="button" id="bp-refresh-all-btn" class="btn-secondary" data-i18n="bp.refresh_all">Refresh Beyond-Paper</button>
+            <button type="button" id="bp-refresh-all-btn" class="btn btn-secondary" data-i18n="bp.refresh_all">Refresh Beyond-Paper</button>
           </div>
           <p class="lead" data-i18n="bp.subtitle">Bi-temporal time-travel, multi-agent blackboard, sleep consolidation, agentic GraphRAG, code impact, and benchmark flywheel.</p>
           <div id="bp-summary-bar" class="bp-summary-bar" role="status" aria-live="polite"></div>
@@ -662,7 +662,7 @@
               <button type="button" id="bp-bitemporal-audit-btn" class="btn btn-secondary" data-i18n="bp.btn_bitemporal_audit">Bi-Temporal Audit</button>
               <button type="button" id="bp-belief-diff-btn" class="btn btn-secondary" data-i18n="bp.btn_belief_diff">Belief Diff</button>
             </div>
-            <div id="bp-bitemporal-out" class="bp-output" role="region" aria-live="polite" data-i18n="bp.empty_state">No results yet.</div>
+            <div id="bp-bitemporal-out" class="bp-output" role="region" aria-label="Bi-temporal time-travel and audit output" aria-live="polite" data-i18n="bp.empty_state">No results yet.</div>
           </article>
 
           <!-- Panel 2: Multi-Agent Blackboard & Watch Sync -->
@@ -685,7 +685,7 @@
               <button type="button" id="bp-bb-post-btn" class="btn btn-primary" data-i18n="bp.btn_bb_post">Post to Blackboard</button>
               <button type="button" id="bp-watch-sync-btn" class="btn btn-secondary" data-i18n="bp.btn_watch_sync">Watch &amp; Sync</button>
             </div>
-            <div id="bp-blackboard-out" class="bp-output" role="region" aria-live="polite" data-i18n="bp.empty_state">No results yet.</div>
+            <div id="bp-blackboard-out" class="bp-output" role="region" aria-label="Multi-agent blackboard output" aria-live="polite" data-i18n="bp.empty_state">No results yet.</div>
           </article>
 
           <!-- Panel 3: Sleep Consolidation & Procedural Skills -->
@@ -697,10 +697,10 @@
               <button type="button" id="bp-consolidate-dry-btn" class="btn btn-secondary" data-i18n="bp.btn_consolidate_dry">Dry-Run Consolidate</button>
               <button type="button" id="bp-consolidate-run-btn" class="btn btn-primary" data-i18n="bp.btn_consolidate_run">Run Consolidation</button>
               <button type="button" id="bp-skills-load-btn" class="btn btn-secondary" data-i18n="bp.btn_load_skills">Load Skills</button>
-              <button type="button" id="bp-workflows-btn" class="btn-secondary" data-i18n="bp.btn_workflows">Mine Workflows</button>
-              <button type="button" id="bp-gaps-btn" class="btn-secondary" data-i18n="bp.btn_gaps">Knowledge Gaps</button>
+              <button type="button" id="bp-workflows-btn" class="btn btn-secondary" data-i18n="bp.btn_workflows">Mine Workflows</button>
+              <button type="button" id="bp-gaps-btn" class="btn btn-secondary" data-i18n="bp.btn_gaps">Knowledge Gaps</button>
             </div>
-            <div id="bp-consolidate-out" class="bp-output" role="region" aria-live="polite" data-i18n="bp.empty_state">No results yet.</div>
+            <div id="bp-consolidate-out" class="bp-output" role="region" aria-label="Sleep consolidation and procedural skills output" aria-live="polite" data-i18n="bp.empty_state">No results yet.</div>
           </article>
 
           <!-- Panel 4: Agentic Multi-Hop & RAPTOR Tree -->
@@ -724,9 +724,9 @@
               <button type="button" id="bp-agentic-run-btn" class="btn btn-primary" data-i18n="bp.btn_agentic_run">Run Agentic Query</button>
               <button type="button" id="bp-raptor-build-btn" class="btn btn-secondary" data-i18n="bp.btn_raptor_build">Build RAPTOR Tree</button>
               <button type="button" id="bp-raptor-query-btn" class="btn btn-secondary" data-i18n="bp.btn_raptor_query">Query RAPTOR</button>
-              <button type="button" id="bp-verify-answer-btn" class="btn-secondary" data-i18n="bp.btn_verify_answer">Verify Citations</button>
+              <button type="button" id="bp-verify-answer-btn" class="btn btn-secondary" data-i18n="bp.btn_verify_answer">Verify Citations</button>
             </div>
-            <div id="bp-agentic-out" class="bp-output" role="region" aria-live="polite" data-i18n="bp.empty_state">No results yet.</div>
+            <div id="bp-agentic-out" class="bp-output" role="region" aria-label="Agentic multi-hop and RAPTOR output" aria-live="polite" data-i18n="bp.empty_state">No results yet.</div>
           </article>
 
           <!-- Panel 5: Code Impact, Blast Radius & Decisions -->
@@ -742,17 +742,17 @@
             <div class="btn-row">
               <button type="button" id="bp-code-build-btn" class="btn btn-secondary" data-i18n="bp.btn_code_build">Build Code Graph</button>
               <button type="button" id="bp-code-blast-btn" class="btn btn-primary" data-i18n="bp.btn_code_blast">Blast Radius</button>
-              <button type="button" id="bp-code-hotspots-btn" class="btn-secondary" data-i18n="bp.btn_code_hotspots">Hotspots &amp; Cycles</button>
+              <button type="button" id="bp-code-hotspots-btn" class="btn btn-secondary" data-i18n="bp.btn_code_hotspots">Hotspots &amp; Cycles</button>
               <button type="button" id="bp-explain-why-btn" class="btn btn-secondary" data-i18n="bp.btn_explain_why">Explain Why</button>
               <button type="button" id="bp-decisions-btn" class="btn btn-secondary" data-i18n="bp.btn_decisions">Decision Log</button>
             </div>
-            <div id="bp-code-impact-out" class="bp-output" role="region" aria-live="polite" data-i18n="bp.empty_state">No results yet.</div>
+            <div id="bp-code-impact-out" class="bp-output" role="region" aria-label="Code impact, blast radius, and decisions output" aria-live="polite" data-i18n="bp.empty_state">No results yet.</div>
           </article>
 
           <!-- Panel 6: Benchmark Suite & Self-Evolution Flywheel -->
           <article id="bp-benchmark-panel" class="card bp-panel">
             <div class="card-head">
-              <h4 data-i18n="bp.benchmark_title">Benchmark Suite &amp; Self-Evolution Flywheel</h4>
+              <h4 data-i18n="bp.benchmark_title">8-Architecture (vs HippoRAG v1/v2/v3) Benchmark Suite &amp; Self-Evolution Flywheel</h4>
             </div>
             <div class="btn-row">
               <button type="button" id="bp-bench-run-btn" class="btn btn-primary" data-i18n="bp.btn_bench_run">Run Benchmark</button>
@@ -761,7 +761,46 @@
               <button type="button" id="bp-flywheel-ledger-btn" class="btn btn-secondary" data-i18n="bp.btn_flywheel_ledger">Flywheel Ledger</button>
             </div>
             <div id="bp-benchmark-chart" class="bp-bar-chart" role="img" aria-label="Benchmark comparison chart"></div>
-            <div id="bp-benchmark-out" class="bp-output" role="region" aria-live="polite" data-i18n="bp.empty_state">No results yet.</div>
+            <div id="bp-benchmark-out" class="bp-output" role="region" aria-label="Benchmark suite and flywheel output" aria-live="polite" data-i18n="bp.empty_state">No results yet.</div>
+          </article>
+
+          <!-- Panel 7: Neuro-Hippocampal v5 Workbench -->
+          <article id="bp-hippo-v5-panel" class="card bp-panel">
+            <div class="card-head">
+              <h4 data-i18n="bpHippoTitle">Neuro-Hippocampal v5 Workbench</h4>
+            </div>
+            <p class="lead" data-i18n="bpHippoDesc">Dual-Graph PPR, Bi-Temporal as_of Time-Travel, CA3 Latent Links, Hebbian Plasticity &amp; Prospective Prefetch</p>
+            <div class="form-grid">
+              <div class="field field-wide">
+                <input id="bp-hippo-query-input" type="text" aria-label="Query or target concept" data-i18n-placeholder="bpHippoQueryPh" placeholder="Query or target concept (EN/TH)..." autocomplete="off">
+              </div>
+              <div class="field">
+                <input id="bp-hippo-file-input" type="text" aria-label="Optional active file" data-i18n-placeholder="bpHippoFilePh" placeholder="Optional active file (e.g. src/auth.rs)" autocomplete="off">
+              </div>
+              <div class="field">
+                <input id="bp-hippo-asof-input" type="text" aria-label="Optional as_of" data-i18n-placeholder="bpHippoAsofPh" placeholder="Optional as_of (e.g. 2026-02-15)" autocomplete="off">
+              </div>
+              <div class="field">
+                <select id="bp-hippo-intent-select" aria-label="Query intent">
+                  <option value="">Auto</option>
+                  <option value="temporal">temporal</option>
+                  <option value="causal">causal</option>
+                  <option value="multi_hop">multi_hop</option>
+                  <option value="thematic">thematic</option>
+                  <option value="code_impact">code_impact</option>
+                  <option value="procedural">procedural</option>
+                  <option value="balanced">balanced</option>
+                </select>
+              </div>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="bp-hippo-wave2-btn" class="btn btn-primary" data-i18n="bpHippoWave2Btn">Wave-2 PPR</button>
+              <button type="button" id="bp-hippo-conductance-btn" class="btn btn-secondary" data-i18n="bpHippoConductanceBtn">Conductance</button>
+              <button type="button" id="bp-hippo-predict-btn" class="btn btn-secondary" data-i18n="bpHippoPredictBtn">CA3 Predict Links</button>
+              <button type="button" id="bp-hippo-plasticity-btn" class="btn btn-secondary" data-i18n="bpHippoPlasticityBtn">Plasticity Stats</button>
+              <button type="button" id="bp-hippo-prospective-btn" class="btn btn-secondary" data-i18n="bpHippoProspectiveBtn">Prospective Prefetch</button>
+            </div>
+            <div id="bp-hippo-out" class="gov-list" role="region" aria-label="Neuro-Hippocampal v5 output" aria-live="polite"></div>
           </article>
         </div>
       </div>
@@ -1201,7 +1240,7 @@
           <button type="button" id="btn-ft-launch" class="btn btn-primary btn-lg" data-live-only data-i18n="ft.btn_launch">Launch Training Job</button>
         </div>
 
-        <div id="ft-export-result" class="report-panel"></div>
+        <div id="ft-export-result" class="report-panel" aria-live="polite"></div>
       </article>
 
       <!-- Exported Datasets Summary -->
@@ -1306,7 +1345,7 @@
         <div class="btn-row">
           <button type="button" id="btn-run-postprocess" class="btn btn-primary" data-live-only data-i18n="post.btn_run">Validate &amp; Repair Dataset</button>
         </div>
-        <div id="postprocess-report-panel" class="report-panel"></div>
+        <div id="postprocess-report-panel" class="report-panel" aria-live="polite"></div>
       </article>
 
       <!-- 2. Chat Template Previewer -->
@@ -1369,7 +1408,7 @@
         <div class="btn-row">
           <button type="button" id="btn-run-eval" class="btn btn-primary" data-live-only data-i18n="post.btn_run_eval">Run Base-vs-Tuned Eval</button>
         </div>
-        <div id="eval-report-panel" class="report-panel"></div>
+        <div id="eval-report-panel" class="report-panel" aria-live="polite"></div>
       </article>
 
       <!-- 4. Model Card Generator -->
@@ -1561,7 +1600,7 @@
         <div class="card-head">
           <h3 data-i18n="deploy.plan_title">Deployment Plan, Commands &amp; Config Files</h3>
         </div>
-        <div id="deploy-plan-output" class="plan-output">
+        <div id="deploy-plan-output" class="plan-output" aria-live="polite">
           <p class="empty-state" data-i18n="deploy.plan_empty">Generate a deployment plan to inspect VRAM estimates, quantization commands, Docker commands, and ready-to-run config files.</p>
         </div>
       </article>
@@ -1675,7 +1714,7 @@
             </div>
           </div>
         </div>
-        <div id="media-attachments-list" class="report-panel mt-sm" role="region" aria-live="polite"></div>
+        <div id="media-attachments-list" class="report-panel mt-sm" role="region" aria-label="Pasted attachments vault" aria-live="polite"></div>
       </article>
     </section>
   </main>

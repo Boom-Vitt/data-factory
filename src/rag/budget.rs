@@ -11,7 +11,7 @@
 //! `evidence_chunks` so zero prompt capacity is wasted.
 
 use crate::brain::blackboard::list_blackboard_scoped;
-use crate::brain::memory::list_active_memories;
+use crate::brain::memory::list_active_memories_scoped;
 use crate::brain::tokens::narrow_scopes;
 use crate::brain::types::MemoryItem;
 use crate::config::StorePaths;
@@ -340,6 +340,51 @@ fn normalize_profile(profile: Option<&str>) -> &'static str {
     }
 }
 
+/// Maps a [`crate::graphrag::hippo::HippoQueryIntent`] to the corresponding
+/// adaptive context budget profile name (`"coding"`, `"research"`, `"compact"`,
+/// or `"balanced"`).
+pub fn hippo_intent_to_budget_profile(
+    intent: crate::graphrag::hippo::HippoQueryIntent,
+) -> &'static str {
+    use crate::graphrag::hippo::HippoQueryIntent;
+    match intent {
+        HippoQueryIntent::CodeImpact => "coding",
+        HippoQueryIntent::Thematic | HippoQueryIntent::Causal => "research",
+        HippoQueryIntent::Procedural => "compact",
+        HippoQueryIntent::Balanced | HippoQueryIntent::Temporal | HippoQueryIntent::MultiHop => {
+            "balanced"
+        }
+    }
+}
+
+/// Returns a concise English anticipatory prefetch summary line for `query`,
+/// or `None` when the prospective engine yields an empty brief.
+///
+/// Strictly fail-closed on `allowed_scopes` and read-only (zero disk writes):
+/// repository code-impact blast radius is enabled only for unscoped callers.
+pub fn prospective_prefetch_summary_line(
+    paths: &StorePaths,
+    query: &str,
+    active_file: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Option<String>> {
+    let req = crate::rag::prospective_types::ProspectiveContextRequest {
+        query: query.to_string(),
+        active_file: active_file.map(str::to_string),
+        top_k: 4,
+        include_code_impact: allowed_scopes.is_none(),
+        include_workflows: true,
+        ..Default::default()
+    };
+    let resp = crate::rag::prospective::predict_next_context_scoped(paths, &req, allowed_scopes)?;
+    let cleaned = crate::redact::redact_secrets(&sanitize_inline(&resp.anticipatory_brief_en)).0;
+    if cleaned.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(cleaned))
+    }
+}
+
 /// Returns normalized weights summing to `1.0` across all six context strata
 /// for the requested profile (`"balanced"`, `"coding"`, `"research"`, `"compact"`;
 /// unknown values fall back to `"balanced"`) and `token_budget`.
@@ -487,7 +532,7 @@ pub fn pack_adaptive_budget_scoped(
     ];
 
     Ok(BudgetPackedResult {
-        query: clean_query.to_string(),
+        query: crate::redact::redact_secrets(&sanitize_inline(clean_query)).0,
         profile: profile.to_string(),
         token_budget,
         total_tokens_used,
@@ -542,17 +587,10 @@ fn collect_standing_rules(
     paths: &StorePaths,
     effective_scopes: Option<&[String]>,
 ) -> Result<Vec<PackItem>> {
-    let active = list_active_memories(paths, None)?;
+    let active = list_active_memories_scoped(paths, effective_scopes)?;
     let mut rules: Vec<MemoryItem> = active
         .into_iter()
-        .filter(|item| {
-            let in_scope = effective_scopes.is_none_or(|scopes| {
-                scopes
-                    .iter()
-                    .any(|scope| item.namespace.eq_ignore_ascii_case(scope))
-            });
-            in_scope && (item.pinned || has_standing_rule_tag(&item.tags))
-        })
+        .filter(|item| item.pinned || has_standing_rule_tag(&item.tags))
         .collect();
 
     rules.sort_by(|a, b| {
@@ -2149,5 +2187,123 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_hippo_intent_to_budget_profile_all_variants_recognized() {
+        use crate::graphrag::hippo::HippoQueryIntent;
+
+        let cases = [
+            (HippoQueryIntent::CodeImpact, "coding"),
+            (HippoQueryIntent::Thematic, "research"),
+            (HippoQueryIntent::Causal, "research"),
+            (HippoQueryIntent::Procedural, "compact"),
+            (HippoQueryIntent::Balanced, "balanced"),
+            (HippoQueryIntent::Temporal, "balanced"),
+            (HippoQueryIntent::MultiHop, "balanced"),
+        ];
+
+        for (intent, expected) in cases {
+            let profile = hippo_intent_to_budget_profile(intent);
+            assert_eq!(profile, expected, "unexpected profile for {intent:?}");
+            assert_eq!(
+                normalize_profile(Some(profile)),
+                profile,
+                "profile {profile:?} for {intent:?} must be recognized by budget.rs"
+            );
+            let weights = recommended_strata_weights(profile, DEFAULT_BUDGET_TOKENS);
+            assert_eq!(weights.len(), 6);
+            let sum: f64 = weights.iter().map(|(_, w)| *w).sum();
+            assert!((sum - 1.0).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn test_phase46_prospective_prefetch_summary_line_scoped_zero_writes() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        let empty_scopes: [String; 0] = [];
+        let default_scopes = vec!["default".to_string()];
+
+        // 1. Fail-closed on empty guest scope allowlist with zero disk writes.
+        assert!(
+            prospective_prefetch_summary_line(
+                &paths,
+                "SQLite WAL storage architecture",
+                Some("src/rag/budget.rs"),
+                Some(&empty_scopes),
+            )
+            .is_err(),
+            "empty allowed_scopes must fail closed"
+        );
+
+        // 2. Empty store succeeds with zero disk writes (unscoped and scoped).
+        let empty_unscoped = prospective_prefetch_summary_line(
+            &paths,
+            "SQLite WAL storage architecture",
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(empty_unscoped.as_deref().is_none_or(|s| !s.trim().is_empty()));
+
+        let empty_scoped = prospective_prefetch_summary_line(
+            &paths,
+            "SQLite WAL storage architecture",
+            Some("src/rag/budget.rs"),
+            Some(&default_scopes),
+        )
+        .unwrap();
+        assert!(empty_scoped.as_deref().is_none_or(|s| !s.trim().is_empty()));
+
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            0,
+            "empty-store prospective prefetch must perform zero disk writes"
+        );
+        assert!(!paths.graph.exists());
+        assert!(!paths.rag.exists());
+        assert!(!paths.brain.exists());
+
+        // 3. Populated store returns non-empty anticipatory briefs, stays fail-closed,
+        // and performs zero Hippo dual-graph disk writes.
+        seed_rich_store(&paths);
+        let hippo_path = crate::graphrag::hippo::hippo_dual_graph_path(&paths);
+        assert!(!hippo_path.exists());
+
+        assert!(
+            prospective_prefetch_summary_line(
+                &paths,
+                "SQLite WAL storage architecture",
+                Some("src/rag/budget.rs"),
+                Some(&empty_scopes),
+            )
+            .is_err(),
+            "empty allowed_scopes must fail closed on populated store"
+        );
+
+        let populated_unscoped = prospective_prefetch_summary_line(
+            &paths,
+            "SQLite WAL storage architecture",
+            Some("src/rag/budget.rs"),
+            None,
+        )
+        .unwrap()
+        .expect("populated store should return an anticipatory brief");
+        assert!(!populated_unscoped.trim().is_empty());
+
+        let populated_scoped = prospective_prefetch_summary_line(
+            &paths,
+            "SQLite WAL storage architecture",
+            Some("src/rag/budget.rs"),
+            Some(&default_scopes),
+        )
+        .unwrap()
+        .expect("scoped populated store should return an anticipatory brief");
+        assert!(!populated_scoped.trim().is_empty());
+        assert!(
+            !hippo_path.exists(),
+            "prospective prefetch must remain read-only with zero dual-graph writes"
+        );
     }
 }

@@ -1304,3 +1304,128 @@ fn ui_contract_phase38_xss_script_breakout_and_u2028_neutralization() {
         );
     }
 }
+
+#[test]
+fn test_phase48_studio_v5_hippo_workbench_and_8arch_contracts() {
+    let dir = tempdir().expect("create isolated tempdir");
+    let paths = StorePaths::from_root(dir.path().to_path_buf());
+    paths.ensure_dirs().expect("ensure store directories");
+
+    // 1. Render live app in an isolated tempdir and verify live mode
+    let html = render_live_app(&paths);
+    assert!(
+        html.contains("window.__PF_LIVE_MODE__ = true;"),
+        "render_live_app must render with live mode enabled"
+    );
+
+    // 2. Assert exact </script == 2 and </style == 1
+    let lower_html = html.to_ascii_lowercase();
+    assert_eq!(
+        lower_html.matches("</script").count(),
+        2,
+        "rendered HTML must have exact </script count == 2"
+    );
+    assert_eq!(
+        lower_html.matches("</style").count(),
+        1,
+        "rendered HTML must have exact </style count == 1"
+    );
+
+    // 3. Assert all Neuro-Hippocampal v5 Workbench DOM IDs exist
+    for element_id in [
+        "bp-hippo-v5-panel",
+        "bp-hippo-query-input",
+        "bp-hippo-file-input",
+        "bp-hippo-asof-input",
+        "bp-hippo-intent-select",
+        "bp-hippo-wave2-btn",
+        "bp-hippo-conductance-btn",
+        "bp-hippo-predict-btn",
+        "bp-hippo-plasticity-btn",
+        "bp-hippo-prospective-btn",
+        "bp-hippo-out",
+    ] {
+        let id_attr = format!("id=\"{element_id}\"");
+        assert!(
+            html.contains(&id_attr),
+            "missing Phase 48 Neuro-Hippocampal v5 Workbench DOM element {id_attr}"
+        );
+    }
+
+    let web_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("web");
+
+    // 4. Assert web/studio_beyond_paper.js references all Hippo v5 endpoints and gain fields
+    let studio_bp_path = web_dir.join("studio_beyond_paper.js");
+    let studio_bp_js = fs::read_to_string(&studio_bp_path)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", studio_bp_path.display()));
+    for needle in [
+        "/api/graph/hippo/wave2",
+        "/api/graph/hippo/conductance",
+        "/api/graph/hippo/predict-links",
+        "/api/graph/hippo/plasticity",
+        "/api/rag/prospective",
+        "panyaforge_vs_hipporag_v2_gain",
+        "panyaforge_vs_hipporag_v3_gain",
+    ] {
+        assert!(
+            studio_bp_js.contains(needle),
+            "web/studio_beyond_paper.js missing Phase 48 contract reference: {needle}"
+        );
+    }
+
+    // 5. Assert web/studio_train_deploy.js includes panyaforge-hippo and panyaforge-prospective
+    let studio_td_path = web_dir.join("studio_train_deploy.js");
+    let studio_td_js = fs::read_to_string(&studio_td_path)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", studio_td_path.display()));
+    for model_id in ["panyaforge-hippo", "panyaforge-prospective"] {
+        assert!(
+            studio_td_js.contains(model_id),
+            "web/studio_train_deploy.js missing Phase 48 virtual model: {model_id}"
+        );
+    }
+
+    // 6. Verify all 10 bpHippo* keys appear in BOTH en and th sections of web/i18n.js
+    let required_bp_hippo_keys = [
+        "bpHippoTitle",
+        "bpHippoDesc",
+        "bpHippoQueryPh",
+        "bpHippoFilePh",
+        "bpHippoAsofPh",
+        "bpHippoWave2Btn",
+        "bpHippoConductanceBtn",
+        "bpHippoPredictBtn",
+        "bpHippoPlasticityBtn",
+        "bpHippoProspectiveBtn",
+    ];
+    assert_eq!(
+        required_bp_hippo_keys.len(),
+        10,
+        "expected 10 Phase 48 bpHippo* i18n keys"
+    );
+
+    let i18n_js_path = web_dir.join("i18n.js");
+    let i18n_js = fs::read_to_string(&i18n_js_path)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", i18n_js_path.display()));
+    let en_keys = parse_dict_keys(extract_dict_section(&i18n_js, "en"));
+    let th_keys = parse_dict_keys(extract_dict_section(&i18n_js, "th"));
+
+    let missing_en: Vec<&str> = required_bp_hippo_keys
+        .iter()
+        .copied()
+        .filter(|&key| !en_keys.contains(key))
+        .collect();
+    let missing_th: Vec<&str> = required_bp_hippo_keys
+        .iter()
+        .copied()
+        .filter(|&key| !th_keys.contains(key))
+        .collect();
+
+    assert!(
+        missing_en.is_empty(),
+        "Phase 48 bpHippo* keys missing from DICT.en in web/i18n.js: {missing_en:#?}"
+    );
+    assert!(
+        missing_th.is_empty(),
+        "Phase 48 bpHippo* keys missing from DICT.th in web/i18n.js: {missing_th:#?}"
+    );
+}

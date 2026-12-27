@@ -258,6 +258,15 @@ pub fn sync_watched_paths_once(paths: &StorePaths, cfg: &WatchConfig) -> Result<
             &delta_ingest.changed_doc_ids,
             &delta_ingest.removed_doc_ids,
         )?;
+        // Incremental HippoRAG dual-graph patch when an index already exists; propagate errors
+        // so watch_state.json does not advance past a failed graph patch.
+        if crate::graphrag::hippo::hippo_dual_graph_path(paths).exists() {
+            crate::graphrag::hippo::patch_hippo_dual_graph_for_docs(
+                paths,
+                &delta_ingest.changed_doc_ids,
+                &delta_ingest.removed_doc_ids,
+            )?;
+        }
         match crate::graphrag::graph::load_graph(paths)? {
             Some(snapshot) => (snapshot.entities.len(), snapshot.edges.len()),
             None => (0, 0),
@@ -265,6 +274,15 @@ pub fn sync_watched_paths_once(paths: &StorePaths, cfg: &WatchConfig) -> Result<
     } else {
         (0, 0)
     };
+
+    if !delta_ingest.removed_chunk_ids.is_empty()
+        && crate::graphrag::hippo::synaptic_weights_path(paths).exists()
+    {
+        crate::graphrag::hippo::purge_synaptic_edges_for_passages(
+            paths,
+            &delta_ingest.removed_chunk_ids,
+        )?;
+    }
 
     save_watch_state(paths, &next_state)?;
 
@@ -299,18 +317,17 @@ struct ScanAccumulator<'a> {
 }
 
 impl<'a> ScanAccumulator<'a> {
-    fn new(paths: &StorePaths, prev_state: &'a WatchState) -> Self {
-        let excluded_folders =
-            crate::brain::exclude::list_excluded_folders(paths).unwrap_or_default();
+    fn new(paths: &StorePaths, prev_state: &'a WatchState) -> Result<Self> {
+        let excluded_folders = crate::brain::exclude::list_excluded_folders(paths)?;
         let guarded_roots = collect_guarded_store_roots(paths);
-        Self {
+        Ok(Self {
             prev_state,
             excluded_folders,
             guarded_roots,
             seen: BTreeSet::new(),
             next_files: BTreeMap::new(),
             delta: WatchDelta::default(),
-        }
+        })
     }
 
     fn is_at_file_limit(&self) -> bool {
@@ -416,7 +433,7 @@ fn scan_watch_delta_with_state(
     prev_state: &WatchState,
 ) -> Result<(WatchDelta, WatchState)> {
     let validated_roots = validate_watch_paths(&cfg.paths)?;
-    let mut acc = ScanAccumulator::new(paths, prev_state);
+    let mut acc = ScanAccumulator::new(paths, prev_state)?;
 
     for raw_root in &validated_roots {
         if acc.is_at_file_limit() {

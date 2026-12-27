@@ -22,11 +22,13 @@ const MAX_SERVED_MODEL_NAME_LEN: usize = 256;
 const MAX_HOST_LEN: usize = 256;
 const MAX_SHORT_CONFIG_FIELD_LEN: usize = 128;
 const MAX_ERROR_MESSAGE_CHARS: usize = 512;
-pub const BEYOND_PAPER_PROXY_MODELS: [&str; 4] = [
+pub const BEYOND_PAPER_PROXY_MODELS: [&str; 6] = [
     "panyaforge-agentic",
     "panyaforge-raptor",
     "panyaforge-architect",
     "panyaforge-budget",
+    "panyaforge-hippo",
+    "panyaforge-prospective",
 ];
 
 fn default_true() -> bool {
@@ -1053,6 +1055,8 @@ mod tests {
             "panyaforge-raptor",
             "panyaforge-architect",
             "panyaforge-budget",
+            "panyaforge-hippo",
+            "panyaforge-prospective",
         ]);
 
         let Json(engines_body) = get_deploy_engines(State(Arc::clone(&state)))

@@ -7,8 +7,8 @@ and stdio MCP configs) with zero overhead and zero stdout pollution, while
 
 Round 3 + Round 4 Beyond-Paper Rust commands (forwarded directly to `panyaforge`):
   brain:  workflows, gaps, sync-bundle, watch, blackboard, consolidate, skills
-  rag:    agentic, rerank, raptor, budget-pack, verify
-  graph:  code-impact, why, decisions, time-travel, contradictions
+  rag:    agentic, rerank, raptor, budget-pack, verify, prospective
+  graph:  code-impact, why, decisions, time-travel, contradictions, hippo-build, hippo-query, predict-links, plasticity
   bridge: feedback, flywheel, benchmark
 
 Environment variables preserved automatically:
@@ -63,14 +63,19 @@ BEYOND_PAPER_COMMANDS: dict[tuple[str, str], str] = {
     ("rag", "raptor"): "Build or query the hierarchical RAPTOR multi-resolution summary pyramid",
     ("rag", "budget-pack"): "Pack multi-stratum Second Brain context optimally within a target token budget",
     ("rag", "verify"): "Deterministically verify claims, inline [n] citations, and standing-rule guardrails",
+    ("rag", "prospective"): "Predict anticipatory next-hop context via Wave-2 Inhibitory PPR, CA3 bridges, ADRs, workflows & code blast-radius",
     ("graph", "code-impact"): "Build or query the multi-language Code Dependency & Blast-Radius Impact Graph",
     ("graph", "why"): "Reconstruct causal decision lineage ('Why was X chosen?') with rationales",
     ("graph", "decisions"): "List chronological architectural decision records (ADR timeline)",
     ("graph", "time-travel"): "Query bi-temporal Knowledge Graph beliefs as of a historical timestamp",
     ("graph", "contradictions"): "Audit bi-temporal Knowledge Graph supersessions and disputed beliefs",
+    ("graph", "hippo-build"): "Build HippoRAG Personalized PageRank associative memory index over the Knowledge Graph",
+    ("graph", "hippo-query"): "Query multi-hop associative memory via HippoRAG Personalized PageRank over the Knowledge Graph",
+    ("graph", "predict-links"): "Predict unwritten structural latent links via Hippocampal CA3 pattern completion over the Knowledge Graph",
+    ("graph", "plasticity"): "Inspect, train (Hebbian LTP/LTD + Ebbinghaus decay), or reset Neuro-Hippocampal synaptic weights",
     ("bridge", "feedback"): "Log or list Second Brain retrieval feedback events for closed-loop learning",
     ("bridge", "flywheel"): "Run the closed-loop self-improving fine-tune flywheel (hard negatives, A/B eval)",
-    ("bridge", "benchmark"): "Run or inspect the reproducible 6-architecture Beyond-Paper RAG benchmark suite",
+    ("bridge", "benchmark"): "Run or inspect the reproducible 8-Architecture × 7-Category Neuro-Hippocampal Benchmark Arena (BM25, Dense, Hybrid RRF, GraphRAG, HippoRAG v1/v2/Predicted v3 vs PanyaForge v5 Full-Stack)",
 }
 
 # Top-level command groups implemented exclusively in the compiled Rust `panyaforge` binary.

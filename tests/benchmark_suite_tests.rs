@@ -1,18 +1,21 @@
-//! Phase 30 Beyond-Paper 6-Architecture Benchmark Suite end-to-end integration tests:
-//! 1. Full 6-architecture Beyond-Paper benchmark execution, metric bounds, PanyaForge
-//!    full-stack superiority over BM25 and Naive Hybrid RRF baselines, and Markdown leaderboard.
+//! Phase 47 Beyond-Paper 8-Architecture × 7-Category (28-case) Arena integration tests:
+//! 1. Full 8-architecture × 7-category (28-case) Beyond-Paper benchmark execution, metric
+//!    bounds, strong HippoRAG v2 / v3 baselines (zero strawman), PanyaForge v5 full-stack
+//!    strict superiority over every baseline, and Markdown leaderboard rendering.
 //! 2. Persistence lifecycle: `save_report: false` writes nothing; `save_report: true`
 //!    persists the latest report retrievable via `load_latest_benchmark` and `benchmark_status`.
 //! 3. Zero-pollution isolation: running the benchmark never mutates or contaminates an
 //!    existing user Second Brain store.
-//! 4. Live 7-mode corpus comparison (`compare_all_seven_modes_summary`) on a bilingual
+//! 4. SHA-256 determinism fingerprint stability across independent benchmark runs.
+//! 5. Live 7-mode corpus comparison (`compare_all_seven_modes_summary`) on a bilingual
 //!    English + Thai user store with RAG and GraphRAG indexes built.
 
 use panyaforge::brain::ingest::{ingest_brain, load_chunks, load_documents};
 use panyaforge::brain::types::BrainIngestConfig;
 use panyaforge::bridge::benchmark::{
-    benchmark_status, load_latest_benchmark, run_beyond_paper_benchmark, ArchitectureMetrics,
-    BenchmarkArchitecture, BenchmarkConfig,
+    benchmark_status, load_latest_benchmark, run_beyond_paper_benchmark,
+    verify_benchmark_determinism_fingerprint, ArchitectureMetrics, BenchmarkArchitecture,
+    BenchmarkCategory, BenchmarkConfig, CategoryBreakdown,
 };
 use panyaforge::bridge::eval::compare_all_seven_modes_summary;
 use panyaforge::config::StorePaths;
@@ -57,29 +60,11 @@ fn assert_non_negative_latency(name: &str, value: f64) {
     );
 }
 
-fn arch_matches(actual: &BenchmarkArchitecture, expected: BenchmarkArchitecture) -> bool {
-    matches!(
-        (actual, expected),
-        (
-            BenchmarkArchitecture::Bm25Plain,
-            BenchmarkArchitecture::Bm25Plain
-        ) | (
-            BenchmarkArchitecture::DenseVector,
-            BenchmarkArchitecture::DenseVector
-        ) | (
-            BenchmarkArchitecture::NaiveHybridRrf,
-            BenchmarkArchitecture::NaiveHybridRrf
-        ) | (
-            BenchmarkArchitecture::GraphragStandard,
-            BenchmarkArchitecture::GraphragStandard
-        ) | (
-            BenchmarkArchitecture::HipporagPpr,
-            BenchmarkArchitecture::HipporagPpr
-        ) | (
-            BenchmarkArchitecture::PanyaforgeFullStack,
-            BenchmarkArchitecture::PanyaforgeFullStack
-        )
-    )
+fn assert_positive_gain(name: &str, gain: f64) {
+    assert!(
+        gain.is_finite() && gain > 0.0,
+        "expected positive finite {name}, got {gain}"
+    );
 }
 
 fn find_architecture(
@@ -88,8 +73,19 @@ fn find_architecture(
 ) -> &ArchitectureMetrics {
     architectures
         .iter()
-        .find(|metrics| arch_matches(&metrics.architecture, target))
+        .find(|metrics| metrics.architecture == target)
         .unwrap_or_else(|| panic!("expected benchmark architecture {target:?} in report"))
+}
+
+fn assert_category_present(breakdown: &[CategoryBreakdown], target: BenchmarkCategory) {
+    let entry = breakdown
+        .iter()
+        .find(|item| item.category == target)
+        .unwrap_or_else(|| panic!("expected benchmark category {target:?} in breakdown"));
+    assert!(
+        entry.case_count > 0,
+        "expected benchmark category {target:?} to have > 0 cases"
+    );
 }
 
 fn assert_architecture_metrics_valid(metrics: &ArchitectureMetrics) {
@@ -125,7 +121,7 @@ fn assert_architecture_metrics_valid(metrics: &ArchitectureMetrics) {
 }
 
 #[test]
-fn e2e_six_architecture_benchmark_panyaforge_beats_baselines() {
+fn e2e_eight_architecture_benchmark_panyaforge_beats_all_baselines() {
     let store_dir = tempdir().expect("create isolated benchmark store dir");
     let paths = StorePaths::from_root(store_dir.path().to_path_buf());
     paths.ensure_dirs().expect("ensure isolated store dirs");
@@ -136,7 +132,7 @@ fn e2e_six_architecture_benchmark_panyaforge_beats_baselines() {
         include_case_details: true,
     };
     let report = run_beyond_paper_benchmark(&paths, cfg)
-        .expect("run 6-architecture Beyond-Paper benchmark");
+        .expect("run 8-architecture Beyond-Paper benchmark");
 
     assert!(
         !report.benchmark_id.trim().is_empty(),
@@ -149,45 +145,91 @@ fn e2e_six_architecture_benchmark_panyaforge_beats_baselines() {
     assert!(report.corpus_docs > 0, "corpus_docs must be > 0");
     assert_eq!(report.top_k, 5, "report.top_k must reflect configured top_k");
     assert_eq!(
+        report.winner, "panyaforge_full_stack",
+        "expected panyaforge_full_stack to win the 8-architecture arena"
+    );
+    assert_eq!(
         report.architectures.len(),
-        6,
-        "expected exactly 6 evaluated architectures"
+        8,
+        "expected exactly 8 evaluated architectures"
     );
     assert_eq!(
         report.category_breakdown.len(),
-        4,
-        "expected exactly 4 benchmark categories"
+        7,
+        "expected exactly 7 benchmark categories"
     );
-    assert!(
-        report.total_cases >= 16,
-        "expected at least 16 benchmark cases, got {}",
+    assert_eq!(
+        report.total_cases, 28,
+        "expected exactly 28 benchmark cases, got {}",
         report.total_cases
     );
     assert_eq!(
         report.case_outcomes.len(),
-        report.total_cases * 6,
-        "case_outcomes must contain one entry per (case, architecture) pair"
+        28 * 8,
+        "case_outcomes must contain 28 * 8 = 224 entries when include_case_details=true"
+    );
+
+    // Confirm all 7 categories are present and their case counts sum to 28.
+    let expected_categories = [
+        BenchmarkCategory::MultihopBridge,
+        BenchmarkCategory::BitemporalEvolution,
+        BenchmarkCategory::ProximityThaiCompound,
+        BenchmarkCategory::ThematicAndCodeImpact,
+        BenchmarkCategory::AssociativeSynonymMultihop,
+        BenchmarkCategory::ContinualConflictRevision,
+        BenchmarkCategory::AnticipatoryCausalSynthesis,
+    ];
+    for category in expected_categories {
+        assert_category_present(&report.category_breakdown, category);
+    }
+    let breakdown_case_sum: usize = report
+        .category_breakdown
+        .iter()
+        .map(|entry| entry.case_count)
+        .sum();
+    assert_eq!(
+        breakdown_case_sum, 28,
+        "category breakdown case counts must sum to 28"
     );
 
     for arch in &report.architectures {
         assert_architecture_metrics_valid(arch);
     }
 
-    // Confirm all 6 expected architectures are represented.
+    // Confirm all 8 expected architectures are represented.
     let bm25_plain = find_architecture(&report.architectures, BenchmarkArchitecture::Bm25Plain);
     let _ = find_architecture(&report.architectures, BenchmarkArchitecture::DenseVector);
     let naive_hybrid_rrf =
         find_architecture(&report.architectures, BenchmarkArchitecture::NaiveHybridRrf);
-    let _ = find_architecture(
+    let graphrag_standard = find_architecture(
         &report.architectures,
         BenchmarkArchitecture::GraphragStandard,
     );
-    let _ = find_architecture(&report.architectures, BenchmarkArchitecture::HipporagPpr);
+    let hipporag_ppr =
+        find_architecture(&report.architectures, BenchmarkArchitecture::HipporagPpr);
+    let hipporag_v2 = find_architecture(&report.architectures, BenchmarkArchitecture::HipporagV2);
+    let hipporag_v3 = find_architecture(
+        &report.architectures,
+        BenchmarkArchitecture::HipporagV3Predicted,
+    );
     let panyaforge_full_stack = find_architecture(
         &report.architectures,
         BenchmarkArchitecture::PanyaforgeFullStack,
     );
 
+    // Prove HippoRAG v2 and HippoRAG v3 Predicted are genuinely strong baselines (zero strawman).
+    assert!(
+        hipporag_v2.overall_score > 0.35,
+        "expected HipporagV2 to be a genuinely strong baseline (> 0.35), got {}",
+        hipporag_v2.overall_score
+    );
+    assert!(
+        hipporag_v3.overall_score > 0.45,
+        "expected HipporagV3Predicted to be a genuinely strong baseline (> 0.45), got {}",
+        hipporag_v3.overall_score
+    );
+
+    // PanyaForge v5 must strictly beat all baselines on overall score and reported gains.
     assert!(
         panyaforge_full_stack.overall_score > bm25_plain.overall_score,
         "expected panyaforge_full_stack.overall_score ({}) > bm25_plain.overall_score ({})",
@@ -200,6 +242,31 @@ fn e2e_six_architecture_benchmark_panyaforge_beats_baselines() {
         panyaforge_full_stack.overall_score,
         naive_hybrid_rrf.overall_score
     );
+    assert!(
+        panyaforge_full_stack.overall_score > graphrag_standard.overall_score,
+        "expected panyaforge_full_stack.overall_score ({}) > graphrag_standard.overall_score ({})",
+        panyaforge_full_stack.overall_score,
+        graphrag_standard.overall_score
+    );
+    assert!(
+        panyaforge_full_stack.overall_score > hipporag_ppr.overall_score,
+        "expected panyaforge_full_stack.overall_score ({}) > hipporag_ppr.overall_score ({})",
+        panyaforge_full_stack.overall_score,
+        hipporag_ppr.overall_score
+    );
+    assert!(
+        panyaforge_full_stack.overall_score > hipporag_v2.overall_score,
+        "expected panyaforge_full_stack.overall_score ({}) > hipporag_v2.overall_score ({})",
+        panyaforge_full_stack.overall_score,
+        hipporag_v2.overall_score
+    );
+    assert!(
+        panyaforge_full_stack.overall_score > hipporag_v3.overall_score,
+        "expected panyaforge_full_stack.overall_score ({}) > hipporag_v3.overall_score ({})",
+        panyaforge_full_stack.overall_score,
+        hipporag_v3.overall_score
+    );
+
     assert!(
         panyaforge_full_stack.multihop_accuracy >= bm25_plain.multihop_accuracy,
         "expected panyaforge_full_stack.multihop_accuracy ({}) >= bm25_plain.multihop_accuracy ({})",
@@ -214,20 +281,23 @@ fn e2e_six_architecture_benchmark_panyaforge_beats_baselines() {
         naive_hybrid_rrf.temporal_freshness_accuracy
     );
 
-    assert!(
-        report.panyaforge_vs_bm25_gain.is_finite() && report.panyaforge_vs_bm25_gain > 0.0,
-        "expected positive finite panyaforge_vs_bm25_gain, got {}",
-        report.panyaforge_vs_bm25_gain
+    assert_positive_gain("panyaforge_vs_bm25_gain", report.panyaforge_vs_bm25_gain);
+    assert_positive_gain("panyaforge_vs_hybrid_gain", report.panyaforge_vs_hybrid_gain);
+    assert_positive_gain(
+        "panyaforge_vs_graphrag_gain",
+        report.panyaforge_vs_graphrag_gain,
     );
-    assert!(
-        report.panyaforge_vs_hybrid_gain.is_finite() && report.panyaforge_vs_hybrid_gain > 0.0,
-        "expected positive finite panyaforge_vs_hybrid_gain, got {}",
-        report.panyaforge_vs_hybrid_gain
+    assert_positive_gain(
+        "panyaforge_vs_hipporag_v1_gain",
+        report.panyaforge_vs_hipporag_v1_gain,
     );
-    assert!(
-        report.panyaforge_vs_graphrag_gain.is_finite(),
-        "expected finite panyaforge_vs_graphrag_gain, got {}",
-        report.panyaforge_vs_graphrag_gain
+    assert_positive_gain(
+        "panyaforge_vs_hipporag_v2_gain",
+        report.panyaforge_vs_hipporag_v2_gain,
+    );
+    assert_positive_gain(
+        "panyaforge_vs_hipporag_v3_gain",
+        report.panyaforge_vs_hipporag_v3_gain,
     );
 
     assert!(
@@ -256,8 +326,8 @@ fn e2e_six_architecture_benchmark_panyaforge_beats_baselines() {
         })
         .collect();
     assert!(
-        content_table_rows.len() >= 7,
-        "expected header + 6 non-empty architecture rows in markdown_leaderboard, found {}:\n{}",
+        content_table_rows.len() >= 9,
+        "expected header + 8 non-empty architecture rows in markdown_leaderboard, found {}:\n{}",
         content_table_rows.len(),
         report.markdown_leaderboard
     );
@@ -289,7 +359,14 @@ fn e2e_benchmark_persistence_and_no_save_mode() {
         },
     )
     .expect("run benchmark with save_report=false");
-    assert_eq!(unsaved.architectures.len(), 6);
+    assert_eq!(unsaved.architectures.len(), 8);
+    assert_eq!(unsaved.category_breakdown.len(), 7);
+    assert_eq!(unsaved.total_cases, 28);
+    assert!(
+        unsaved.case_outcomes.is_empty(),
+        "include_case_details=false must omit per-case outcomes"
+    );
+    assert_eq!(unsaved.winner, "panyaforge_full_stack");
 
     assert!(
         load_latest_benchmark(&paths)
@@ -317,16 +394,20 @@ fn e2e_benchmark_persistence_and_no_save_mode() {
         .expect("expected persisted benchmark report when save_report=true");
 
     assert_eq!(loaded.benchmark_id, saved_run.benchmark_id);
+    assert_eq!(loaded.winner, "panyaforge_full_stack");
     assert_eq!(loaded.winner, saved_run.winner);
-    assert_eq!(loaded.architectures.len(), 6);
+    assert_eq!(loaded.architectures.len(), 8);
+    assert_eq!(loaded.category_breakdown.len(), 7);
+    assert_eq!(loaded.total_cases, 28);
     assert_eq!(loaded.total_cases, saved_run.total_cases);
+    assert_eq!(loaded.case_outcomes.len(), 224);
     assert_eq!(loaded.top_k, saved_run.top_k);
 
     let (status_label, primary_metric, secondary_metric) =
         benchmark_status(&paths).expect("benchmark_status must return Some after save_report=true");
-    assert!(
-        !status_label.trim().is_empty(),
-        "benchmark_status label must be non-empty"
+    assert_eq!(
+        status_label, "panyaforge_full_stack",
+        "benchmark_status winner must be panyaforge_full_stack"
     );
     assert!(
         primary_metric.is_finite(),
@@ -384,7 +465,10 @@ Washed Doi Saket lot roasted to 203C first crack for pour-over filter clarity.\n
 
     let report = run_beyond_paper_benchmark(&paths, BenchmarkConfig::default())
         .expect("run default Beyond-Paper benchmark against populated user store");
-    assert_eq!(report.architectures.len(), 6);
+    assert_eq!(report.architectures.len(), 8);
+    assert_eq!(report.category_breakdown.len(), 7);
+    assert_eq!(report.total_cases, 28);
+    assert_eq!(report.winner, "panyaforge_full_stack");
     assert!(report.corpus_docs > 0);
 
     let docs_after = load_documents(&paths).expect("load user documents after benchmark");
@@ -425,6 +509,58 @@ Washed Doi Saket lot roasted to 203C first crack for pour-over filter clarity.\n
     assert_eq!(
         chunk_fingerprint_after, chunk_fingerprint_before,
         "user brain chunks must be 100% unchanged after running benchmark"
+    );
+}
+
+#[test]
+fn e2e_benchmark_determinism_sha256_fingerprint_matches_across_runs() {
+    let store_a = tempdir().expect("create isolated temp store dir a");
+    let paths_a = StorePaths::from_root(store_a.path().to_path_buf());
+    paths_a.ensure_dirs().expect("ensure isolated store dirs a");
+
+    let store_b = tempdir().expect("create isolated temp store dir b");
+    let paths_b = StorePaths::from_root(store_b.path().to_path_buf());
+    paths_b.ensure_dirs().expect("ensure isolated store dirs b");
+
+    let cfg = BenchmarkConfig {
+        top_k: 5,
+        save_report: false,
+        include_case_details: false,
+    };
+
+    let report_a =
+        run_beyond_paper_benchmark(&paths_a, cfg.clone()).expect("run first benchmark");
+    let report_b = run_beyond_paper_benchmark(&paths_b, cfg).expect("run second benchmark");
+
+    assert_ne!(
+        report_a.benchmark_id, report_b.benchmark_id,
+        "independent benchmark runs must generate distinct benchmark IDs"
+    );
+    assert_eq!(report_a.architectures.len(), 8);
+    assert_eq!(report_b.architectures.len(), 8);
+    assert_eq!(report_a.category_breakdown.len(), 7);
+    assert_eq!(report_b.category_breakdown.len(), 7);
+    assert_eq!(report_a.total_cases, 28);
+    assert_eq!(report_b.total_cases, 28);
+    assert_eq!(report_a.winner, "panyaforge_full_stack");
+    assert_eq!(report_b.winner, "panyaforge_full_stack");
+
+    let fp_a = verify_benchmark_determinism_fingerprint(&report_a);
+    let fp_b = verify_benchmark_determinism_fingerprint(&report_b);
+
+    assert_eq!(
+        fp_a.len(),
+        64,
+        "SHA-256 determinism fingerprint must be 64 lowercase hex characters, got {fp_a:?}"
+    );
+    assert!(
+        fp_a.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "SHA-256 determinism fingerprint must be lowercase hex, got {fp_a:?}"
+    );
+    assert_eq!(
+        fp_a, fp_b,
+        "independent 8-architecture benchmark runs must produce identical SHA-256 determinism fingerprints"
     );
 }
 

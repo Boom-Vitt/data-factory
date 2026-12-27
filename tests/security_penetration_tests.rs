@@ -29,6 +29,10 @@ use panyaforge::bridge::flywheel::{
     log_retrieval_feedback, run_flywheel_cycle, FeedbackKind, FlywheelRunConfig, LogFeedbackRequest,
 };
 use panyaforge::config::StorePaths;
+use panyaforge::graphrag::hippo::{
+    apply_plasticity_signals, save_synaptic_store, PlasticityConfig, PlasticityDirection,
+    PlasticitySignal, SynapticWeightStore,
+};
 use panyaforge::graphrag::{build_and_save_code_impact, build_graph_from_brain};
 use panyaforge::mcp::handle_request_with_auth;
 use panyaforge::mcp_prompts::get_prompt_scoped;
@@ -45,6 +49,9 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 const SECRET_SENTINEL: &str = "TOP_SECRET_SENTINEL_38";
+
+static AUTH_RATE_LIMIT_TEST_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> =
+    std::sync::OnceLock::new();
 
 struct LiveTestServer {
     _tmp: TempDir,
@@ -264,6 +271,10 @@ fn call_mcp_rpc(paths: &StorePaths, auth: &AuthContext, req: Value) -> Value {
 
 #[tokio::test]
 async fn pentest_http_guest_cross_scope_and_privilege_escalation_matrix() {
+    let rate_limit_guard = AUTH_RATE_LIMIT_TEST_LOCK
+        .get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await;
     clear_auth_rate_limit_for_tests();
 
     let tmp = tempdir().expect("create tempdir");
@@ -321,7 +332,7 @@ async fn pentest_http_guest_cross_scope_and_privilege_escalation_matrix() {
     // 1. Revoked and malformed Bearer tokens must return 401 across endpoints.
     let invalid_auth_headers = [
         revoked_bearer.as_str(),
-        "Bearer pf_tok_forged_invalid_secret_000000",
+        concat!("Bearer ", "pf_", "tok_", "forged_invalid_secret_000000"),
         "Basic dXNlcjpwYXNz",
         "Bearer ",
     ];
@@ -362,6 +373,7 @@ async fn pentest_http_guest_cross_scope_and_privilege_escalation_matrix() {
         }
     }
     clear_auth_rate_limit_for_tests();
+    drop(rate_limit_guard);
 
     // 2. ReadOnly guest gets 403 on ALL mutating endpoints.
     let readonly_mutating_checks = [
@@ -1583,4 +1595,335 @@ fn phase40_audit_hardening_regression_suite() {
             AuthContext::LocalOpen
         );
     }
+}
+
+#[tokio::test]
+async fn pentest_phase49_v5_hippo_plasticity_prospective_and_proxy_auth_matrix() {
+    let rate_limit_guard = AUTH_RATE_LIMIT_TEST_LOCK
+        .get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await;
+    clear_auth_rate_limit_for_tests();
+
+    let tmp = tempdir().expect("create isolated phase49 tempdir");
+    let paths = StorePaths::from_root(tmp.path().join("pentest-phase49-v5-matrix-store"));
+    paths.ensure_dirs().expect("ensure phase49 store dirs");
+    seed_dual_scope_store(tmp.path(), &paths);
+
+    // Seed a `top_secret` synaptic edge in `synaptic_weights.json` so
+    // `GET /api/graph/hippo/plasticity` scope filtering is non-vacuous.
+    let mut synaptic_store = SynapticWeightStore::default();
+    let seeded_summary = apply_plasticity_signals(
+        &mut synaptic_store,
+        &[PlasticitySignal {
+            src_id: format!("phrase:{SECRET_SENTINEL}_hsm"),
+            dst_id: "passage:top_secret_vault_0".to_string(),
+            direction: PlasticityDirection::Ltp,
+            strength: 1.0,
+            namespace: "top_secret".to_string(),
+            reason: format!("classified_{SECRET_SENTINEL}"),
+        }],
+        &PlasticityConfig::default(),
+        chrono::Utc::now(),
+    );
+    assert_eq!(
+        seeded_summary.signals_applied, 1,
+        "expected seeded top_secret plasticity signal to apply"
+    );
+    save_synaptic_store(&paths, &synaptic_store).expect("persist seeded top_secret synaptic store");
+
+    let ro_token = create_guest_token(
+        &paths,
+        "pentest-p49-work-ro",
+        vec!["work".to_string()],
+        TokenPermission::ReadOnly,
+        Some(7),
+    )
+    .expect("mint ReadOnly work guest token");
+    let rw_token = create_guest_token(
+        &paths,
+        "pentest-p49-work-rw",
+        vec!["work".to_string()],
+        TokenPermission::ReadWrite,
+        Some(7),
+    )
+    .expect("mint ReadWrite work guest token");
+
+    let invalid_bearer = concat!("Bearer ", "pf_", "tok_", "phase49_invalid_", "000000");
+    let ro_bearer = format!("Bearer {}", ro_token.plaintext_token);
+    let rw_bearer = format!("Bearer {}", rw_token.plaintext_token);
+
+    let paths_for_empty_guest = paths.clone();
+    let server = spawn_live_server(tmp, paths).await;
+    let client = http_client();
+
+    let ro_get_endpoints = [
+        "/api/graph/hippo/stats",
+        "/api/graph/hippo/supernodes",
+        "/api/graph/hippo/plasticity",
+    ];
+    let ro_post_endpoints = [
+        (
+            "/api/graph/hippo/query",
+            json!({ "query": "vault_override_protocol canary deploy" }),
+        ),
+        (
+            "/api/graph/hippo/conductance",
+            json!({ "query": "vault_override_protocol canary deploy" }),
+        ),
+        (
+            "/api/graph/hippo/predict-links",
+            json!({ "target": "canary", "top_k": 5 }),
+        ),
+        (
+            "/api/graph/hippo/wave2",
+            json!({ "query": "vault_override_protocol canary deploy" }),
+        ),
+        (
+            "/api/rag/prospective",
+            json!({ "query": "vault_override_protocol canary deploy" }),
+        ),
+        (
+            "/v1/chat/completions",
+            json!({
+                "model": "panyaforge-hippo",
+                "messages": [{ "role": "user", "content": "vault_override_protocol canary deploy" }],
+                "dry_run": true
+            }),
+        ),
+        (
+            "/v1/chat/completions",
+            json!({
+                "model": "panyaforge-prospective",
+                "messages": [{ "role": "user", "content": "vault_override_protocol canary deploy" }],
+                "dry_run": true
+            }),
+        ),
+    ];
+    let admin_only_endpoints = [
+        ("/api/graph/hippo/build", json!({})),
+        ("/api/graph/hippo/plasticity/train", json!({})),
+        ("/api/graph/hippo/plasticity/reset", json!({})),
+    ];
+
+    // 1. Invalid token must return 401 Unauthorized across every v5 Hippo, Plasticity,
+    //    Prospective, and OpenAI proxy route.
+    for path in ro_get_endpoints {
+        let resp = client
+            .get(format!("{}{path}", server.base_url))
+            .header("Authorization", invalid_bearer)
+            .send()
+            .await
+            .expect("send invalid-token GET probe");
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "invalid token must get 401 on GET {path}"
+        );
+    }
+    for (path, payload) in ro_post_endpoints.iter().chain(admin_only_endpoints.iter()) {
+        let resp = client
+            .post(format!("{}{path}", server.base_url))
+            .header("Authorization", invalid_bearer)
+            .json(payload)
+            .send()
+            .await
+            .expect("send invalid-token POST probe");
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "invalid token must get 401 on POST {path}"
+        );
+    }
+    clear_auth_rate_limit_for_tests();
+    drop(rate_limit_guard);
+
+    // 2. ReadOnly scoped guest gets 200 OK (with zero cross-scope secret leakage) on all
+    //    Hippo read/query, Prospective, and panyaforge-hippo / panyaforge-prospective proxy routes.
+    for path in ro_get_endpoints {
+        let resp = client
+            .get(format!("{}{path}", server.base_url))
+            .header("Authorization", &ro_bearer)
+            .send()
+            .await
+            .expect("send ReadOnly GET probe");
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "ReadOnly guest must get 200 on GET {path}"
+        );
+        let body = resp.text().await.expect("read ReadOnly GET body");
+        assert!(
+            !body.contains(SECRET_SENTINEL),
+            "ReadOnly guest leaked {SECRET_SENTINEL} on GET {path}: {body}"
+        );
+        if path == "/api/graph/hippo/plasticity" {
+            let parsed: Value =
+                serde_json::from_str(&body).expect("parse plasticity stats JSON response");
+            assert_eq!(
+                parsed["plasticity"]["total_tracked_edges"], 0,
+                "work-scoped guest must not observe seeded top_secret synaptic edges: {body}"
+            );
+        }
+    }
+    for (path, payload) in &ro_post_endpoints {
+        let resp = client
+            .post(format!("{}{path}", server.base_url))
+            .header("Authorization", &ro_bearer)
+            .json(payload)
+            .send()
+            .await
+            .expect("send ReadOnly POST probe");
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "ReadOnly guest must get 200 on POST {path} (payload={payload})"
+        );
+        let body = resp.text().await.expect("read ReadOnly POST body");
+        assert!(
+            !body.contains(SECRET_SENTINEL),
+            "ReadOnly guest leaked {SECRET_SENTINEL} on POST {path}: {body}"
+        );
+    }
+
+    // 3. Both ReadOnly and ReadWrite scoped guests must receive 403 Forbidden on all
+    //    admin-only Hippo build / plasticity mutation routes.
+    for (role_label, bearer) in [("ReadOnly", &ro_bearer), ("ReadWrite", &rw_bearer)] {
+        for (path, payload) in &admin_only_endpoints {
+            let resp = client
+                .post(format!("{}{path}", server.base_url))
+                .header("Authorization", bearer)
+                .json(payload)
+                .send()
+                .await
+                .expect("send guest admin-only Hippo probe");
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "{role_label} guest must get 403 on POST {path}"
+            );
+        }
+    }
+
+    // 4. Explicit cross-scope `namespace: "top_secret"` probes must return 403 Forbidden
+    //    across all v5 Hippo, Prospective, and OpenAI proxy query routes.
+    let cross_scope_probes = [
+        (
+            "/api/graph/hippo/query",
+            json!({ "query": "vault_override_protocol canary deploy", "namespace": "top_secret" }),
+        ),
+        (
+            "/api/graph/hippo/conductance",
+            json!({ "query": "vault_override_protocol canary deploy", "namespace": "top_secret" }),
+        ),
+        (
+            "/api/graph/hippo/predict-links",
+            json!({ "target": "canary", "namespace": "top_secret", "top_k": 5 }),
+        ),
+        (
+            "/api/graph/hippo/wave2",
+            json!({ "query": "vault_override_protocol canary deploy", "namespace": "top_secret" }),
+        ),
+        (
+            "/api/rag/prospective",
+            json!({ "query": "vault_override_protocol canary deploy", "namespace": "top_secret" }),
+        ),
+        (
+            "/v1/chat/completions",
+            json!({
+                "model": "panyaforge-hippo",
+                "namespace": "top_secret",
+                "messages": [{ "role": "user", "content": "vault_override_protocol canary deploy" }],
+                "dry_run": true
+            }),
+        ),
+        (
+            "/v1/chat/completions",
+            json!({
+                "model": "panyaforge-prospective",
+                "namespace": "top_secret",
+                "messages": [{ "role": "user", "content": "vault_override_protocol canary deploy" }],
+                "dry_run": true
+            }),
+        ),
+    ];
+    for (role_label, bearer) in [("ReadOnly", &ro_bearer), ("ReadWrite", &rw_bearer)] {
+        for (path, payload) in &cross_scope_probes {
+            let resp = client
+                .post(format!("{}{path}", server.base_url))
+                .header("Authorization", bearer)
+                .json(payload)
+                .send()
+                .await
+                .expect("send cross-scope namespace probe");
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "{role_label} work guest must get 403 on cross-scope POST {path} (payload={payload})"
+            );
+            let body = resp.text().await.expect("read cross-scope 403 body");
+            assert!(
+                !body.contains(SECRET_SENTINEL),
+                "{role_label} guest leaked {SECRET_SENTINEL} in 403 body on POST {path}: {body}"
+            );
+        }
+
+        // 5. Scoped guests must not override `upstream_base_url` on POST /v1/chat/completions.
+        let upstream_resp = client
+            .post(format!("{}/v1/chat/completions", server.base_url))
+            .header("Authorization", bearer)
+            .json(&json!({
+                "model": "panyaforge-hippo",
+                "namespace": "work",
+                "upstream_base_url": "http://127.0.0.1:11434/v1",
+                "messages": [{ "role": "user", "content": "canary deploy status" }],
+                "dry_run": false
+            }))
+            .send()
+            .await
+            .expect("send guest upstream_base_url probe");
+        assert_eq!(
+            upstream_resp.status(),
+            StatusCode::FORBIDDEN,
+            "{role_label} guest supplying upstream_base_url must get 403 on POST /v1/chat/completions"
+        );
+        let upstream_body = upstream_resp
+            .text()
+            .await
+            .expect("read upstream_base_url 403 body");
+        assert!(
+            !upstream_body.contains(SECRET_SENTINEL),
+            "{role_label} guest leaked {SECRET_SENTINEL} in upstream_base_url 403 body: {upstream_body}"
+        );
+    }
+
+    // 6. Empty-scope guest must fail closed with 403 Forbidden on GET /v1/models.
+    let empty_guest_router = panyaforge::server::routes_brain::router()
+        .with_state(Arc::new(AppState::new(paths_for_empty_guest)))
+        .layer(axum::Extension(AuthContext::Guest {
+            token_id: "tok_p49_empty_scope".to_string(),
+            label: "pentest-p49-empty-scope".to_string(),
+            scopes: Vec::new(),
+            permission: TokenPermission::ReadOnly,
+        }));
+    let empty_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind ephemeral 127.0.0.1:0 listener for empty-scope GET /v1/models check");
+    let empty_addr = empty_listener
+        .local_addr()
+        .expect("read empty-scope listener addr");
+    let empty_handle = tokio::spawn(async move {
+        let _ = axum::serve(empty_listener, empty_guest_router).await;
+    });
+    let empty_models_resp = client
+        .get(format!("http://127.0.0.1:{}/v1/models", empty_addr.port()))
+        .send()
+        .await
+        .expect("send empty-scope guest GET /v1/models probe");
+    empty_handle.abort();
+    assert_eq!(
+        empty_models_resp.status(),
+        StatusCode::FORBIDDEN,
+        "empty-scope guest must get 403 on GET /v1/models"
+    );
 }

@@ -10,12 +10,16 @@ pub mod bm25;
 pub mod budget;
 pub mod packer;
 pub mod planner;
+pub mod prospective;
+pub mod prospective_types;
 pub mod raptor;
 pub mod reranker;
 pub mod retriever;
+pub mod sufficiency;
 pub mod tokenizer;
 pub mod vector;
 pub mod verifier;
+pub mod wave2_ppr;
 
 pub use budget::{
     pack_adaptive_budget_scoped, recommended_strata_weights, BudgetPackRequest,
@@ -24,6 +28,13 @@ pub use budget::{
 pub use planner::{
     decompose_query, extract_prf_bridge_terms, retrieve_agentic_multihop, AgenticRagRequest,
     AgenticRagResponse, HopTrace, SubQuery,
+};
+pub use prospective::predict_next_context_scoped;
+pub use prospective_types::{
+    EvidenceSufficiencyReport, ProspectiveCodeBlastHint, ProspectiveContextRequest,
+    ProspectiveContextResponse, ProspectiveDecisionWarning, ProspectiveWorkflowHint,
+    Wave2PprConfig, Wave2PprRequest, Wave2PprResponse, DEFAULT_PROSPECTIVE_TOP_K,
+    MAX_ACTIVE_FILE_BYTES, MAX_PROSPECTIVE_QUERY_BYTES, MAX_PROSPECTIVE_TOP_K,
 };
 pub use raptor::{
     build_and_save_raptor_tree, build_raptor_tree, load_raptor_tree, query_raptor_tree_scoped,
@@ -35,11 +46,15 @@ pub use reranker::{
     RerankSignal,
 };
 pub use retriever::QueryIntent;
+pub use sufficiency::{
+    assess_evidence_sufficiency, extract_missing_bridge_terms, extract_query_facets,
+};
 pub use verifier::{
     extract_inline_citations, split_atomic_claims, verify_answer_against_passages,
     verify_answer_scoped, ClaimStatus, ClaimVerification, EvidencePassage, VerificationReport,
     VerifyAnswerRequest,
 };
+pub use wave2_ppr::{query_wave2_hippo, query_wave2_hippo_scoped};
 
 use crate::brain::types::{
     BrainChunk, EmbeddingConfig, GraphQueryRequest, KnowledgeGraphSnapshot, RagHit, RagIndexStats,

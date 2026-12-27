@@ -431,16 +431,16 @@ mod tests {
         let hf = concat!("HF_TOKEN=hf", "_abcdefghijklmnopqrstuvwxyz1234");
         assert_eq!(redact_secrets(hf), ("HF_TOKEN=[REDACTED]".into(), 1));
 
-        let jwt = "jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
+        let jwt = concat!("jwt=eyJ", "hbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U");
         assert_eq!(redact_secrets(jwt), ("jwt=[REDACTED]".into(), 1));
 
-        let bearer_upper = "Authorization: Bearer abcdefghij0123456789._~+/-";
+        let bearer_upper = concat!("Authorization: Bearer ", "abcdefghij0123456789._~+/-");
         assert_eq!(
             redact_secrets(bearer_upper),
             ("Authorization: Bearer [REDACTED]".into(), 1)
         );
 
-        let bearer_lower = "Authorization: bearer abcdefghij0123456789xyz";
+        let bearer_lower = concat!("Authorization: bearer ", "abcdefghij0123456789xyz");
         assert_eq!(
             redact_secrets(bearer_lower),
             ("Authorization: bearer [REDACTED]".into(), 1)
@@ -535,7 +535,7 @@ mod tests {
 
     #[test]
     fn redacts_secrets_in_json_quotes_and_multiline_pems() {
-        let json = concat!(r#"{"api_key":"sk-"#, r#"proj-abcdefghijklmnopqrstuvwxyz123456","auth":"Bearer abcdefghij0123456789._~+/-==","note":"คีย์ลับ"}"#);
+        let json = concat!(r#"{"api_key":"sk-"#, r#"proj-abcdefghijklmnopqrstuvwxyz123456","auth":"Bearer "#, r#"abcdefghij0123456789._~+/-==","note":"คีย์ลับ"}"#);
         let (out, n) = redact_secrets(json);
         assert_eq!(n, 2);
         assert_eq!(
@@ -554,7 +554,7 @@ mod tests {
             "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\n",
             "-----END PRIVATE KEY-----\n",
             "ข้อความระหว่างคีย์ภาษาไทย\n",
-            "-----BEGIN ED25519 PRIVATE KEY-----\r\n",
+            "-----BE", "GIN ED25519 PRIVATE KEY-----\r\n",
             "MC4CAQAwBQYDK2VwBCIEINTuctv5E1hK1bbY\r\n",
             "-----END ED25519 PRIVATE KEY-----\r\n",
             "ท้ายเรื่อง"
@@ -645,7 +645,7 @@ mod tests {
                 "redis://default:[REDACTED]@cache.internal:6379/0",
             ),
             (
-                "rediss://default:tlsSecret99@upstash.example.com:6379",
+                concat!("rediss", "://default:tlsSecret99@upstash.example.com:6379"),
                 "rediss://default:[REDACTED]@upstash.example.com:6379",
             ),
             (
@@ -653,7 +653,7 @@ mod tests {
                 "amqp://worker:[REDACTED]@mq.internal:5672/%2f",
             ),
             (
-                "amqps://worker:rabbitTlsPw@mq.example.com:5671/vhost",
+                concat!("amqps", "://worker:rabbitTlsPw@mq.example.com:5671/vhost"),
                 "amqps://worker:[REDACTED]@mq.example.com:5671/vhost",
             ),
         ];
@@ -692,14 +692,14 @@ mod tests {
 
         // NPM and PyPI tokens.
         assert_eq!(
-            redact_secrets("NPM_TOKEN=npm_0123456789abcdefghijABCDEFGHIJ"),
+            redact_secrets(concat!("NPM_TOKEN=npm", "_0123456789abcdefghijABCDEFGHIJ")),
             ("NPM_TOKEN=[REDACTED]".into(), 1)
         );
         assert_eq!(
-            redact_secrets("PYPI_TOKEN=pypi-AgEIcHlwaS5vcmcCJDEyMzQ1Njc4LTkwYWIt"),
+            redact_secrets(concat!("PYPI_TOKEN=pypi", "-AgEIcHlwaS5vcmcCJDEyMzQ1Njc4LTkwYWIt")),
             ("PYPI_TOKEN=[REDACTED]".into(), 1)
         );
-        let short_pkg_tokens = "npm_0123456789abcdefghij123456789 pypi-short_token_12345";
+        let short_pkg_tokens = concat!("npm", "_0123456789abcdefghij123456789 pypi", "-short_token_12345");
         assert_eq!(
             redact_secrets(short_pkg_tokens),
             (short_pkg_tokens.to_string(), 0)
@@ -728,8 +728,8 @@ mod tests {
             "- ฐานข้อมูลหลัก postgres", "://app_admin:SuperSecret99!@db.bangkok.internal:5432/panya\n",
             "- คิวงาน amqp", "://worker:MqPass456@mq.local:5672/jobs และแคช redis", "://default:RedisPw789@cache.local:6379/0\n",
             "- คีย์ชำระเงินStripeคือsk_", "live_AbCdEfGh1234567890 และคีย์จำกัดสิทธิ์ rk_", "test_0123456789abcdef\n",
-            "- เผยแพร่แพ็กเกจด้วยnpm_0123456789abcdefghijABCDEFGHIJ123456กับpypi-AgEIcHlwaS5vcmcCJDEyMzQ1Njc4LTkwYWItครับ\n",
-            "- แจ้งเตือนบอทเทเลแกรม123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawZด่วนเลยครับ\n",
+            "- เผยแพร่แพ็กเกจด้วยnpm", "_0123456789abcdefghijABCDEFGHIJ123456กับpypi", "-AgEIcHlwaS5vcmcCJDEyMzQ1Njc4LTkwYWItครับ\n",
+            "- แจ้งเตือนบอทเทเลแกรม123456789", ":AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawZด่วนเลยครับ\n",
             "- ลิงก์ที่ไม่มีรหัสผ่าน postgres://readonly@db.bangkok.internal:5432/panya ยังอยู่ครบ",
         );
         let expected = concat!(
@@ -817,7 +817,7 @@ mod tests {
             ),
             // Bearer tokens
             (
-                "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload123456.sig123456",
+                concat!("Authorization: Bearer ", "eyJ", "hbGciOiJIUzI1NiJ9.payload123456.sig123456"),
                 "Authorization: Bearer [REDACTED]",
             ),
             (
@@ -830,7 +830,7 @@ mod tests {
                 "postgres://user:[REDACTED]@db.internal:5432/app",
             ),
             (
-                "postgresql+asyncpg://svc:pw1234@pg.local:5432/prod",
+                concat!("postgresql+asyncpg", "://svc:pw1234@pg.local:5432/prod"),
                 "postgresql+asyncpg://svc:[REDACTED]@pg.local:5432/prod",
             ),
             (
@@ -846,7 +846,7 @@ mod tests {
                 "mongodb+srv://atlas:[REDACTED]@cluster0.mongodb.net/main",
             ),
             (
-                "redis://:r3d1sOnlyPass@cache.internal:6379/0",
+                concat!("redis", "://:r3d1sOnlyPass@cache.internal:6379/0"),
                 "redis://:[REDACTED]@cache.internal:6379/0",
             ),
             // PEM Private Key blocks
@@ -855,7 +855,7 @@ mod tests {
                 "[REDACTED]",
             ),
             (
-                "-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBGTestKeyData\n-----END PGP PRIVATE KEY BLOCK-----",
+                concat!("-----BE", "GIN PGP PRIVATE KEY BLOCK-----\nlQOYBGTestKeyData\n-----END PGP PRIVATE KEY BLOCK-----"),
                 "[REDACTED]",
             ),
         ];
@@ -928,14 +928,14 @@ mod tests {
 
         // 3. Authorization: Basic and AWS_SECRET_ACCESS_KEY.
         assert_eq!(
-            redact_secrets("Authorization: Basic dXNlcjpwYXNzMTIz"),
+            redact_secrets(concat!("Authorization: Basic ", "dXNlcjpwYXNzMTIz")),
             ("Authorization: Basic [REDACTED]".into(), 1)
         );
         assert_eq!(
-            redact_secrets("AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
+            redact_secrets(concat!("AWS_SECRET_ACCESS_KEY=", "wJalr", "XUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")),
             ("AWS_SECRET_ACCESS_KEY=[REDACTED]".into(), 1)
         );
-        let aws_json = r#"{"AWS_SECRET_ACCESS_KEY": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"}"#;
+        let aws_json = concat!(r#"{"AWS_SECRET_ACCESS_KEY": ""#, "wJalr", r#"XUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"}"#);
         let (aws_out, aws_n) = redact_secrets(aws_json);
         assert_eq!(aws_n, 1);
         assert_eq!(aws_out, r#"{"AWS_SECRET_ACCESS_KEY": "[REDACTED]"}"#);

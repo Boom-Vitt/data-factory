@@ -2776,7 +2776,7 @@ fn e2e_cli_phase30_bridge_benchmark() {
     let dir = tempdir().expect("create tempdir");
     let store = dir.path().join("store");
 
-    // 1. Run the 6-architecture Beyond-Paper benchmark on an isolated store.
+    // 1. Run the 8-architecture Beyond-Paper benchmark on an isolated store.
     let run_out = run_ok(
         &store,
         &["bridge", "benchmark", "--action", "run", "--json"],
@@ -2801,17 +2801,17 @@ fn e2e_cli_phase30_bridge_benchmark() {
         .expect("bridge benchmark --action run --json missing 'architectures' array");
     assert_eq!(
         architectures.len(),
-        6,
-        "bridge benchmark --action run --json expected 6 architectures: {run_json}"
+        8,
+        "bridge benchmark --action run --json expected 8 architectures: {run_json}"
     );
 
     let total_cases = run_root
         .get("total_cases")
         .and_then(Value::as_u64)
         .expect("bridge benchmark --action run --json missing numeric 'total_cases'");
-    assert!(
-        total_cases >= 16,
-        "bridge benchmark --action run --json expected total_cases >= 16, got {total_cases}: {run_json}"
+    assert_eq!(
+        total_cases, 28,
+        "bridge benchmark --action run --json expected total_cases == 28, got {total_cases}: {run_json}"
     );
 
     let winner = run_root
@@ -3862,5 +3862,908 @@ fn e2e_cli_phase35_brain_workflows_and_gaps() {
     assert!(
         !gaps.is_empty(),
         "brain gaps --json expected non-empty 'gaps' array: {gaps_json}"
+    );
+}
+
+#[test]
+fn e2e_cli_phase41_42_hippo_build_and_query() {
+    let dir = tempdir().expect("create tempdir");
+    let store = dir.path().join("store");
+    let notes_dir = dir.path().join("notes");
+    fs::create_dir_all(&notes_dir).expect("create notes dir");
+
+    // 1. Ingest a small bilingual EN+TH note into the isolated store via CLI.
+    fs::write(
+        notes_dir.join("postgres_architecture.md"),
+        "# PostgreSQL Database Architecture (สถาปัตยกรรมฐานข้อมูล PostgreSQL)\n\n\
+         PostgreSQL is the primary relational database used by PanyaForge analytics.\n\
+         PostgreSQL uses pgvector and HNSW indexes for fast vector search.\n\
+         ระบบฐานข้อมูล PostgreSQL รองรับการจัดเก็บข้อมูลความรู้และดัชนีเวกเตอร์สำหรับทีมวิศวกรรม\n\
+         ฐานข้อมูลหลักใช้ PostgreSQL ร่วมกับ WAL replication เพื่อความเสถียรของระบบ\n",
+    )
+    .expect("write postgres_architecture.md");
+
+    let notes_dir_str = notes_dir.to_string_lossy().into_owned();
+    let ingest_out = run_ok(
+        &store,
+        &["brain", "ingest", "--path", &notes_dir_str, "--json"],
+    );
+    let ingest_json: Value = serde_json::from_str(&stdout_str(&ingest_out))
+        .expect("brain ingest --path --json must be valid JSON");
+    assert!(
+        ingest_json["ingest"]["documents_total"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 1,
+        "brain ingest --json expected >= 1 ingested note: {ingest_json}"
+    );
+
+    let hippo_graph_path = store.join("graph").join("hippo_dual_graph.json");
+
+    // 2. Dry-run Hippo dual-graph build: succeeds with passage_count >= 1 and ZERO disk write.
+    let dry_out = run_ok(&store, &["graph", "hippo-build", "--dry-run", "--json"]);
+    let dry_json: Value = serde_json::from_str(&stdout_str(&dry_out))
+        .expect("graph hippo-build --dry-run --json must be valid JSON");
+    let dry_passages = dry_json["passage_count"]
+        .as_u64()
+        .expect("graph hippo-build --dry-run --json missing numeric 'passage_count'");
+    assert!(
+        dry_passages >= 1,
+        "graph hippo-build --dry-run --json expected passage_count >= 1, got {dry_passages}: {dry_json}"
+    );
+    assert!(
+        !hippo_graph_path.exists(),
+        "graph hippo-build --dry-run must NOT create {} on disk",
+        hippo_graph_path.display()
+    );
+
+    // 3. Full Hippo dual-graph build: persists hippo_dual_graph.json with phrase_count >= 1.
+    let build_out = run_ok(&store, &["graph", "hippo-build", "--json"]);
+    let build_json: Value = serde_json::from_str(&stdout_str(&build_out))
+        .expect("graph hippo-build --json must be valid JSON");
+    assert!(
+        hippo_graph_path.is_file(),
+        "graph hippo-build must create {} on disk",
+        hippo_graph_path.display()
+    );
+    let phrase_count = build_json["phrase_count"]
+        .as_u64()
+        .expect("graph hippo-build --json missing numeric 'phrase_count'");
+    assert!(
+        phrase_count >= 1,
+        "graph hippo-build --json expected phrase_count >= 1, got {phrase_count}: {build_json}"
+    );
+
+    // 4. Query dual-graph in enhanced mode with bilingual EN+TH query.
+    let enhanced_out = run_ok(
+        &store,
+        &[
+            "graph",
+            "hippo-query",
+            "PostgreSQL ฐานข้อมูล",
+            "--mode",
+            "enhanced",
+            "--json",
+        ],
+    );
+    let enhanced_json: Value = serde_json::from_str(&stdout_str(&enhanced_out))
+        .expect("graph hippo-query --mode enhanced --json must be valid JSON");
+    let hits = enhanced_json["hits"]
+        .as_array()
+        .expect("graph hippo-query --mode enhanced --json missing 'hits' array");
+    assert!(
+        !hits.is_empty(),
+        "graph hippo-query --mode enhanced --json expected non-empty hits: {enhanced_json}"
+    );
+    let ppr_iterations = enhanced_json["ppr_iterations"]
+        .as_u64()
+        .expect("graph hippo-query --mode enhanced --json missing numeric 'ppr_iterations'");
+    assert!(
+        ppr_iterations >= 1,
+        "graph hippo-query --mode enhanced --json expected ppr_iterations >= 1, got {ppr_iterations}: {enhanced_json}"
+    );
+
+    // 5. Query dual-graph in faithful HippoRAG v2 mode.
+    let v2_out = run_ok(
+        &store,
+        &[
+            "graph",
+            "hippo-query",
+            "PostgreSQL",
+            "--mode",
+            "v2",
+            "--json",
+        ],
+    );
+    let v2_json: Value = serde_json::from_str(&stdout_str(&v2_out))
+        .expect("graph hippo-query --mode v2 --json must be valid JSON");
+    assert_eq!(
+        v2_json["mode"].as_str(),
+        Some("hippo_v2_faithful"),
+        "graph hippo-query --mode v2 --json expected mode == 'hippo_v2_faithful': {v2_json}"
+    );
+}
+
+#[test]
+fn e2e_cli_phase44_predict_links_and_conductance_time_travel() {
+    let dir = tempdir().expect("create tempdir");
+    let store = dir.path().join("store");
+    let notes_dir = dir.path().join("notes");
+    fs::create_dir_all(&notes_dir).expect("create notes dir");
+
+    // 1. Ingest 2 structurally linked notes sharing TokenBucket and RedisCluster,
+    //    without mentioning EdgeGateway and QuotaEnforcer in the same note.
+    fs::write(
+        notes_dir.join("edge_gateway.md"),
+        "# EdgeGateway Rate Limiting\n\n\
+         EdgeGateway uses TokenBucket.\n\
+         EdgeGateway uses RedisCluster.\n\
+         EdgeGateway depends on TokenBucket.\n\
+         EdgeGateway depends on RedisCluster.\n\
+         EdgeGateway decided to use RedisCluster because distributed counters prevent split-brain throttling.\n",
+    )
+    .expect("write edge_gateway.md");
+
+    fs::write(
+        notes_dir.join("quota_enforcer.md"),
+        "# QuotaEnforcer Rate Limiting\n\n\
+         QuotaEnforcer uses TokenBucket.\n\
+         QuotaEnforcer uses RedisCluster.\n\
+         QuotaEnforcer depends on TokenBucket.\n\
+         QuotaEnforcer depends on RedisCluster.\n\
+         QuotaEnforcer decided to use TokenBucket because shared burst buckets stabilize traffic spikes.\n",
+    )
+    .expect("write quota_enforcer.md");
+
+    let notes_dir_str = notes_dir.to_string_lossy().into_owned();
+    let ingest_out = run_ok(
+        &store,
+        &["brain", "ingest", "--path", &notes_dir_str, "--json"],
+    );
+    let ingest_json: Value = serde_json::from_str(&stdout_str(&ingest_out))
+        .expect("brain ingest --path --json must be valid JSON");
+    assert!(
+        ingest_json["ingest"]["documents_total"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 2,
+        "brain ingest --json expected >= 2 ingested notes: {ingest_json}"
+    );
+
+    // 2. Run conductance-enabled hippo-query and verify causal intent + non-empty hits.
+    let conductance_out = run_ok(
+        &store,
+        &[
+            "graph",
+            "hippo-query",
+            "Why does EdgeGateway use RedisCluster?",
+            "--conductance",
+            "--json",
+        ],
+    );
+    let conductance_json: Value = serde_json::from_str(&stdout_str(&conductance_out))
+        .expect("graph hippo-query --conductance --json must be valid JSON");
+    assert_eq!(
+        conductance_json["detected_intent"].as_str(),
+        Some("causal"),
+        "graph hippo-query --conductance --json expected detected_intent == 'causal': {conductance_json}"
+    );
+    let conductance_hits = conductance_json["response"]["hits"]
+        .as_array()
+        .expect("graph hippo-query --conductance --json missing 'response.hits' array");
+    assert!(
+        !conductance_hits.is_empty(),
+        "graph hippo-query --conductance --json expected non-empty response.hits: {conductance_json}"
+    );
+
+    // 3. Run CA3 latent link prediction for EdgeGateway and verify latent link involving quotaenforcer.
+    let predict_out = run_ok(
+        &store,
+        &[
+            "graph",
+            "predict-links",
+            "--target",
+            "EdgeGateway",
+            "--json",
+        ],
+    );
+    let predict_json: Value = serde_json::from_str(&stdout_str(&predict_out))
+        .expect("graph predict-links --target EdgeGateway --json must be valid JSON");
+    let predicted_links = predict_json["predicted_links"]
+        .as_array()
+        .expect("graph predict-links --json missing 'predicted_links' array");
+    let has_quota_enforcer = predicted_links.iter().any(|link| {
+        ["phrase_a", "surface_a", "phrase_b", "surface_b"]
+            .iter()
+            .any(|field| {
+                link.get(*field)
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.to_ascii_lowercase().contains("quotaenforcer"))
+            })
+    });
+    assert!(
+        has_quota_enforcer,
+        "graph predict-links --target EdgeGateway --json expected latent prediction involving 'quotaenforcer': {predict_json}"
+    );
+}
+
+#[test]
+fn e2e_cli_phase45_plasticity_stats_train_and_reset() {
+    let dir = tempdir().expect("create tempdir");
+    let store = dir.path().join("store");
+    let vault_dir = dir.path().join("vault");
+    fs::create_dir_all(&vault_dir).expect("create vault dir");
+
+    // 1. Write 2 simple notes and ingest them into the isolated Second Brain store.
+    fs::write(
+        vault_dir.join("note_a.md"),
+        "# AlphaCache Architecture\n\n\
+         AlphaCache uses RedisCluster for distributed eviction.\n\
+         AlphaCache depends on ConsistentHashRing for shard routing.\n\
+         AlphaCache reduces read latency for hot metadata lookups.\n",
+    )
+    .expect("write note_a.md");
+
+    fs::write(
+        vault_dir.join("note_b.md"),
+        "# BetaWorker Pipeline\n\n\
+         BetaWorker uses AlphaCache to avoid duplicate database queries.\n\
+         BetaWorker depends on RedisCluster for shared rate counters.\n",
+    )
+    .expect("write note_b.md");
+
+    let vault_dir_str = vault_dir.to_string_lossy().into_owned();
+    let ingest_out = run_ok(
+        &store,
+        &["brain", "ingest", "--path", &vault_dir_str, "--json"],
+    );
+    let ingest_json: Value = serde_json::from_str(&stdout_str(&ingest_out))
+        .expect("brain ingest --path --json must be valid JSON");
+    assert!(
+        ingest_json["ingest"]["documents_total"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 2,
+        "brain ingest --json expected >= 2 ingested notes: {ingest_json}"
+    );
+
+    // 2. Query plasticity stats on a fresh store: must report 0 tracked edges with zero disk writes.
+    let weights_path = store.join("graph").join("synaptic_weights.json");
+    let stats_out = run_ok(&store, &["graph", "plasticity", "--action", "stats", "--json"]);
+    let stats_json: Value = serde_json::from_str(&stdout_str(&stats_out))
+        .expect("graph plasticity --action stats --json must be valid JSON");
+    assert_eq!(
+        stats_json["total_tracked_edges"].as_u64(),
+        Some(0),
+        "graph plasticity --action stats --json expected total_tracked_edges == 0: {stats_json}"
+    );
+    assert!(
+        !weights_path.exists(),
+        "graph plasticity --action stats must NOT create {} on disk",
+        weights_path.display()
+    );
+
+    // 3. Look up an ingested chunk ID via hippo-query and log a positive retrieval feedback signal.
+    let query_out = run_ok(&store, &["graph", "hippo-query", "AlphaCache", "--json"]);
+    let query_json: Value = serde_json::from_str(&stdout_str(&query_out))
+        .expect("graph hippo-query AlphaCache --json must be valid JSON");
+    let chunk_id = query_json["hits"]
+        .as_array()
+        .or_else(|| query_json["response"]["hits"].as_array())
+        .and_then(|hits| hits.first())
+        .and_then(|hit| hit["chunk_id"].as_str())
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| {
+            panic!("graph hippo-query AlphaCache --json expected hit with chunk_id: {query_json}")
+        });
+
+    let feedback_out = run_ok(
+        &store,
+        &[
+            "bridge",
+            "feedback",
+            "--action",
+            "log",
+            "--kind",
+            "positive_signal",
+            "--query",
+            "AlphaCache",
+            "--correct-chunks",
+            chunk_id,
+            "--json",
+        ],
+    );
+    let feedback_json: Value = serde_json::from_str(&stdout_str(&feedback_out))
+        .expect("bridge feedback --action log --json must be valid JSON");
+    assert!(
+        feedback_json.is_object(),
+        "bridge feedback --action log --json must return a JSON object: {feedback_json}"
+    );
+
+    // 4. Train Hebbian synaptic plasticity weights and assert persistence to synaptic_weights.json.
+    let train_out = run_ok(&store, &["graph", "plasticity", "--action", "train", "--json"]);
+    let train_json: Value = serde_json::from_str(&stdout_str(&train_out))
+        .expect("graph plasticity --action train --json must be valid JSON");
+    assert_eq!(
+        train_json["persisted"].as_bool(),
+        Some(true),
+        "graph plasticity --action train --json expected persisted == true: {train_json}"
+    );
+    assert!(
+        weights_path.is_file(),
+        "graph plasticity --action train must create {} on disk",
+        weights_path.display()
+    );
+
+    // 5. Reset plasticity weights and assert tracked edges return to 0 and disk file is removed.
+    let reset_out = run_ok(&store, &["graph", "plasticity", "--action", "reset", "--json"]);
+    let reset_json: Value = serde_json::from_str(&stdout_str(&reset_out))
+        .expect("graph plasticity --action reset --json must be valid JSON");
+    assert_eq!(
+        reset_json["total_tracked_edges"].as_u64(),
+        Some(0),
+        "graph plasticity --action reset --json expected total_tracked_edges == 0: {reset_json}"
+    );
+    assert!(
+        !weights_path.exists(),
+        "graph plasticity --action reset must remove {} from disk",
+        weights_path.display()
+    );
+}
+
+#[test]
+fn e2e_cli_phase46_wave2_and_prospective_prefetch() {
+    let dir = tempdir().expect("create tempdir");
+    let store = dir.path().join("store");
+    let vault_dir = dir.path().join("vault");
+    fs::create_dir_all(&vault_dir).expect("create vault dir");
+
+    // 1. Write 2 linked notes and ingest them into the isolated Second Brain store.
+    fs::write(
+        vault_dir.join("naga_gateway.md"),
+        "# NagaGateway Architecture\n\n\
+         [[NagaGateway]] routes authenticated edge traffic and delegates signing verification to [[KraitVault]].\n\
+         [[NagaGateway]] depends on [[KraitVault]] for coordinated Ed25519 rotation across gateway nodes.\n",
+    )
+    .expect("write naga_gateway.md");
+
+    fs::write(
+        vault_dir.join("krait_vault.md"),
+        "# KraitVault Ed25519 Rotation & ADR\n\n\
+         [[KraitVault]] orchestrates automated Ed25519 rotation schedules for [[NagaGateway]].\n\n\
+         ## Architecture Decision Record\n\
+         Decision: chose Ed25519 over RSA because deterministic signatures simplify audit verification during rotation.\n",
+    )
+    .expect("write krait_vault.md");
+
+    let vault_dir_str = vault_dir.to_string_lossy().into_owned();
+    let ingest_out = run_ok(
+        &store,
+        &["brain", "ingest", "--path", &vault_dir_str, "--json"],
+    );
+    let ingest_json: Value = serde_json::from_str(&stdout_str(&ingest_out))
+        .expect("brain ingest --path --json must be valid JSON");
+    assert!(
+        ingest_json["ingest"]["documents_total"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 2,
+        "brain ingest --json expected >= 2 ingested notes: {ingest_json}"
+    );
+
+    let graph_dir = store.join("graph");
+    let hippo_graph_path = graph_dir.join("hippo_dual_graph.json");
+    let snapshot_graph_dir = |path: &Path| -> Vec<(String, Vec<u8>)> {
+        if !path.is_dir() {
+            return Vec::new();
+        }
+        let mut entries: Vec<(String, Vec<u8>)> = fs::read_dir(path)
+            .expect("read store/graph directory")
+            .map(|entry| {
+                let entry = entry.expect("read store/graph dir entry");
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let entry_path = entry.path();
+                let bytes = if entry_path.is_file() {
+                    fs::read(&entry_path).expect("read file inside store/graph")
+                } else {
+                    Vec::new()
+                };
+                (name, bytes)
+            })
+            .collect();
+        entries.sort();
+        entries
+    };
+    let graph_dir_before = snapshot_graph_dir(&graph_dir);
+    assert!(
+        !hippo_graph_path.exists(),
+        "brain ingest must NOT create {} on disk before read queries",
+        hippo_graph_path.display()
+    );
+
+    // 2. Run Wave-2 Inhibitory Re-Seeded PPR query: must succeed with hits, sufficiency reports, and zero disk writes.
+    let wave2_out = run_ok(
+        &store,
+        &[
+            "graph",
+            "hippo-query",
+            "NagaGateway Ed25519 rotation",
+            "--wave2",
+            "--json",
+        ],
+    );
+    let wave2_json: Value = serde_json::from_str(&stdout_str(&wave2_out))
+        .expect("graph hippo-query --wave2 --json must be valid JSON");
+    let wave2_hits = wave2_json["hits"]
+        .as_array()
+        .expect("graph hippo-query --wave2 --json missing 'hits' array");
+    assert!(
+        !wave2_hits.is_empty(),
+        "graph hippo-query --wave2 --json expected non-empty 'hits': {wave2_json}"
+    );
+    assert!(
+        wave2_json["sufficiency_before"].is_object(),
+        "graph hippo-query --wave2 --json missing 'sufficiency_before' object: {wave2_json}"
+    );
+    assert!(
+        wave2_json["sufficiency_after"].is_object(),
+        "graph hippo-query --wave2 --json missing 'sufficiency_after' object: {wave2_json}"
+    );
+    assert!(
+        !hippo_graph_path.exists(),
+        "graph hippo-query --wave2 must NOT create {} on disk",
+        hippo_graph_path.display()
+    );
+    assert_eq!(
+        snapshot_graph_dir(&graph_dir),
+        graph_dir_before,
+        "graph hippo-query --wave2 must perform zero disk writes to {}",
+        graph_dir.display()
+    );
+
+    // 3. Run Prospective / Anticipatory Next-Hop Context Prefetch: must succeed with passages, EN/TH briefs, and zero disk writes.
+    let prospective_out = run_ok(
+        &store,
+        &[
+            "rag",
+            "prospective",
+            "NagaGateway Ed25519 rotation",
+            "--json",
+        ],
+    );
+    let prospective_json: Value = serde_json::from_str(&stdout_str(&prospective_out))
+        .expect("rag prospective --json must be valid JSON");
+    let next_hop_passages = prospective_json["next_hop_passages"]
+        .as_array()
+        .expect("rag prospective --json missing 'next_hop_passages' array");
+    assert!(
+        !next_hop_passages.is_empty(),
+        "rag prospective --json expected non-empty 'next_hop_passages': {prospective_json}"
+    );
+    let brief_en = prospective_json["anticipatory_brief_en"]
+        .as_str()
+        .expect("rag prospective --json missing 'anticipatory_brief_en' string");
+    assert!(
+        !brief_en.trim().is_empty(),
+        "rag prospective --json expected non-empty 'anticipatory_brief_en': {prospective_json}"
+    );
+    let brief_th = prospective_json["anticipatory_brief_th"]
+        .as_str()
+        .expect("rag prospective --json missing 'anticipatory_brief_th' string");
+    assert!(
+        !brief_th.trim().is_empty(),
+        "rag prospective --json expected non-empty 'anticipatory_brief_th': {prospective_json}"
+    );
+    assert!(
+        !hippo_graph_path.exists(),
+        "rag prospective must NOT create {} on disk",
+        hippo_graph_path.display()
+    );
+    assert_eq!(
+        snapshot_graph_dir(&graph_dir),
+        graph_dir_before,
+        "rag prospective must perform zero disk writes to {}",
+        graph_dir.display()
+    );
+}
+
+#[test]
+fn e2e_cli_phase47_8arch_benchmark_beats_hipporag_v2_and_v3() {
+    let dir = tempdir().expect("create tempdir");
+    let store = dir.path().join("store");
+
+    let run_out = run_ok(
+        &store,
+        &["bridge", "benchmark", "--action", "run", "--no-save", "--json"],
+    );
+    assert_eq!(
+        run_out.status.code(),
+        Some(0),
+        "bridge benchmark --action run --no-save --json must exit 0"
+    );
+
+    let run_json: Value = serde_json::from_str(&stdout_str(&run_out))
+        .expect("bridge benchmark --action run --no-save --json must be valid JSON");
+    let run_root = run_json.get("report").unwrap_or(&run_json);
+
+    let architectures = run_root
+        .get("architectures")
+        .and_then(Value::as_array)
+        .expect("bridge benchmark --action run --no-save --json missing 'architectures' array");
+    assert_eq!(
+        architectures.len(),
+        8,
+        "expected 8 benchmark architectures: {run_json}"
+    );
+
+    let category_breakdown = run_root
+        .get("category_breakdown")
+        .and_then(Value::as_array)
+        .expect(
+            "bridge benchmark --action run --no-save --json missing 'category_breakdown' array",
+        );
+    assert_eq!(
+        category_breakdown.len(),
+        7,
+        "expected 7 benchmark categories: {run_json}"
+    );
+
+    let total_cases = run_root
+        .get("total_cases")
+        .and_then(Value::as_u64)
+        .expect("bridge benchmark --action run --no-save --json missing numeric 'total_cases'");
+    assert_eq!(
+        total_cases, 28,
+        "expected total_cases == 28, got {total_cases}: {run_json}"
+    );
+
+    let winner = run_root
+        .get("winner")
+        .and_then(Value::as_str)
+        .expect("bridge benchmark --action run --no-save --json missing 'winner' string");
+    assert_eq!(
+        winner, "panyaforge_full_stack",
+        "expected winner == 'panyaforge_full_stack', got '{winner}': {run_json}"
+    );
+
+    let v2_gain = run_root
+        .get("panyaforge_vs_hipporag_v2_gain")
+        .and_then(Value::as_f64)
+        .expect(
+            "bridge benchmark --action run --no-save --json missing numeric 'panyaforge_vs_hipporag_v2_gain'",
+        );
+    assert!(
+        v2_gain > 0.0,
+        "expected panyaforge_vs_hipporag_v2_gain > 0.0, got {v2_gain}: {run_json}"
+    );
+
+    let v3_gain = run_root
+        .get("panyaforge_vs_hipporag_v3_gain")
+        .and_then(Value::as_f64)
+        .expect(
+            "bridge benchmark --action run --no-save --json missing numeric 'panyaforge_vs_hipporag_v3_gain'",
+        );
+    assert!(
+        v3_gain > 0.0,
+        "expected panyaforge_vs_hipporag_v3_gain > 0.0, got {v3_gain}: {run_json}"
+    );
+
+    let latest_benchmark_path = store.join("evals").join("latest_benchmark.json");
+    assert!(
+        !latest_benchmark_path.exists(),
+        "--no-save must NOT create {} on disk",
+        latest_benchmark_path.display()
+    );
+}
+
+#[test]
+fn e2e_cli_phase48_doctor_and_v5_neuro_hippo_read_only_surface() {
+    let dir = tempdir().expect("create tempdir");
+    let store = dir.path().join("store");
+    let graph_dir = store.join("graph");
+    let hippo_graph_path = graph_dir.join("hippo_dual_graph.json");
+    let synaptic_weights_path = graph_dir.join("synaptic_weights.json");
+
+    // 1. Run `doctor --json` on an empty isolated store: must report v5 neuro-hippo readiness
+    //    with zero disk writes outside the test harness's `_isolated_home` directory.
+    let doctor_empty_out = run_ok(&store, &["doctor", "--json"]);
+    assert_eq!(
+        doctor_empty_out.status.code(),
+        Some(0),
+        "doctor --json must exit 0"
+    );
+    let doctor_empty_json: Value = serde_json::from_str(&stdout_str(&doctor_empty_out))
+        .expect("doctor --json must be valid JSON");
+    let bp_empty = &doctor_empty_json["beyond_paper"];
+    assert_eq!(
+        bp_empty["wave2_sufficiency_ready"],
+        json!(true),
+        "doctor --json expected beyond_paper.wave2_sufficiency_ready == true: {doctor_empty_json}"
+    );
+    assert_eq!(
+        bp_empty["prospective_prefetch_ready"],
+        json!(true),
+        "doctor --json expected beyond_paper.prospective_prefetch_ready == true: {doctor_empty_json}"
+    );
+    assert_eq!(
+        bp_empty["synaptic_weights_persisted"],
+        json!(false),
+        "doctor --json expected beyond_paper.synaptic_weights_persisted == false: {doctor_empty_json}"
+    );
+    assert_eq!(
+        bp_empty["synaptic_tracked_edges"],
+        json!(0),
+        "doctor --json expected beyond_paper.synaptic_tracked_edges == 0: {doctor_empty_json}"
+    );
+    assert_eq!(
+        bp_empty["hippo_dual_graph_built"],
+        json!(false),
+        "doctor --json expected beyond_paper.hippo_dual_graph_built == false: {doctor_empty_json}"
+    );
+
+    let store_entries_after_doctor: Vec<String> = fs::read_dir(&store)
+        .expect("read store directory after doctor --json")
+        .map(|entry| {
+            entry
+                .expect("read store dir entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name != "_isolated_home")
+        .collect();
+    assert!(
+        store_entries_after_doctor.is_empty(),
+        "doctor --json must perform zero disk writes to store, found: {store_entries_after_doctor:?}"
+    );
+    assert!(
+        !graph_dir.exists(),
+        "doctor --json must NOT create {} on disk",
+        graph_dir.display()
+    );
+    assert!(
+        !synaptic_weights_path.exists(),
+        "doctor --json must NOT create {} on disk",
+        synaptic_weights_path.display()
+    );
+    assert!(
+        !hippo_graph_path.exists(),
+        "doctor --json must NOT create {} on disk",
+        hippo_graph_path.display()
+    );
+
+    // 2. Seed the isolated store with 2 linked notes and a pinned standing rule.
+    let vault_dir = dir.path().join("vault");
+    fs::create_dir_all(&vault_dir).expect("create vault directory");
+    fs::write(
+        vault_dir.join("garuda_router.md"),
+        "# GarudaRouter Architecture\n\n\
+         [[GarudaRouter]] coordinates read-only semantic queries and fetches shard metadata from [[LotusCache]].\n\
+         [[GarudaRouter]] keeps diagnostic endpoints side-effect free.\n",
+    )
+    .expect("write garuda_router.md");
+    fs::write(
+        vault_dir.join("lotus_cache.md"),
+        "# LotusCache Telemetry Notes\n\n\
+         [[LotusCache]] stores immutable index snapshots consumed by [[GarudaRouter]].\n\
+         Decision: read-only status checks must never persist graph or synaptic weight files.\n",
+    )
+    .expect("write lotus_cache.md");
+
+    let vault_dir_str = vault_dir.to_string_lossy().into_owned();
+    let ingest_out = run_ok(
+        &store,
+        &["brain", "ingest", "--path", &vault_dir_str, "--json"],
+    );
+    let ingest_json: Value = serde_json::from_str(&stdout_str(&ingest_out))
+        .expect("brain ingest --path --json must be valid JSON");
+    assert!(
+        ingest_json["ingest"]["documents_total"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 2,
+        "brain ingest --json expected >= 2 ingested notes: {ingest_json}"
+    );
+
+    let remember_out = run_ok(
+        &store,
+        &[
+            "brain",
+            "remember",
+            "Keep v5 neuro-hippo read endpoints side-effect free.",
+            "--title",
+            "Read-Only Neuro-Hippo Rule",
+            "--kind",
+            "decision",
+            "--namespace",
+            "alpha",
+            "--pin",
+            "--json",
+        ],
+    );
+    let remember_json: Value = serde_json::from_str(&stdout_str(&remember_out))
+        .expect("brain remember --json must be valid JSON");
+    assert!(
+        remember_json["id"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "brain remember --json missing non-empty id: {remember_json}"
+    );
+    assert_eq!(remember_json["pinned"], json!(true));
+
+    let snapshot_graph_dir = |path: &Path| -> Vec<(String, Vec<u8>)> {
+        if !path.is_dir() {
+            return Vec::new();
+        }
+        let mut entries: Vec<(String, Vec<u8>)> = fs::read_dir(path)
+            .expect("read store/graph directory")
+            .map(|entry| {
+                let entry = entry.expect("read store/graph dir entry");
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let entry_path = entry.path();
+                let bytes = if entry_path.is_file() {
+                    fs::read(&entry_path).expect("read file inside store/graph")
+                } else {
+                    Vec::new()
+                };
+                (name, bytes)
+            })
+            .collect();
+        entries.sort();
+        entries
+    };
+    let graph_dir_before = snapshot_graph_dir(&graph_dir);
+    assert!(
+        !synaptic_weights_path.exists(),
+        "seeding store must NOT create {} on disk",
+        synaptic_weights_path.display()
+    );
+    assert!(
+        !hippo_graph_path.exists(),
+        "seeding store must NOT create {} on disk",
+        hippo_graph_path.display()
+    );
+
+    // 3. Verify `brain start --json` works cleanly on the seeded store with zero graph disk writes.
+    let start_out = run_ok(&store, &["brain", "start", "--json"]);
+    assert_eq!(
+        start_out.status.code(),
+        Some(0),
+        "brain start --json must exit 0"
+    );
+    let start_json: Value = serde_json::from_str(&stdout_str(&start_out))
+        .expect("brain start --json must be valid JSON");
+    assert!(
+        start_json["scope"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty()),
+        "brain start --json missing non-empty 'scope': {start_json}"
+    );
+    let standing_rules = start_json["standing_rules"]
+        .as_array()
+        .expect("brain start --json missing 'standing_rules' array");
+    assert!(
+        standing_rules
+            .iter()
+            .any(|rule| rule["title"].as_str() == Some("Read-Only Neuro-Hippo Rule")),
+        "brain start --json standing_rules missing seeded rule: {start_json}"
+    );
+    assert!(
+        start_json["instructions"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty()),
+        "brain start --json missing non-empty 'instructions': {start_json}"
+    );
+    assert!(
+        start_json["rendered_markdown"]
+            .as_str()
+            .is_some_and(|s| s.contains("Read-Only Neuro-Hippo Rule")),
+        "brain start --json rendered_markdown missing seeded rule: {start_json}"
+    );
+    assert_eq!(
+        snapshot_graph_dir(&graph_dir),
+        graph_dir_before,
+        "brain start --json must perform zero disk writes to {}",
+        graph_dir.display()
+    );
+
+    // 4. Verify `graph plasticity --action stats --json` works cleanly with zero disk writes.
+    let stats_out = run_ok(&store, &["graph", "plasticity", "--action", "stats", "--json"]);
+    assert_eq!(
+        stats_out.status.code(),
+        Some(0),
+        "graph plasticity --action stats --json must exit 0"
+    );
+    let stats_json: Value = serde_json::from_str(&stdout_str(&stats_out))
+        .expect("graph plasticity --action stats --json must be valid JSON");
+    assert_eq!(
+        stats_json["total_tracked_edges"].as_u64(),
+        Some(0),
+        "graph plasticity --action stats --json expected total_tracked_edges == 0: {stats_json}"
+    );
+    assert_eq!(
+        stats_json["potentiated_edges"].as_u64(),
+        Some(0),
+        "graph plasticity --action stats --json expected potentiated_edges == 0: {stats_json}"
+    );
+    assert_eq!(
+        stats_json["depressed_edges"].as_u64(),
+        Some(0),
+        "graph plasticity --action stats --json expected depressed_edges == 0: {stats_json}"
+    );
+    assert!(
+        stats_json["trace_en"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty()),
+        "graph plasticity --action stats --json missing non-empty 'trace_en': {stats_json}"
+    );
+    assert!(
+        stats_json["trace_th"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty()),
+        "graph plasticity --action stats --json missing non-empty 'trace_th': {stats_json}"
+    );
+    assert!(
+        !synaptic_weights_path.exists(),
+        "graph plasticity --action stats must NOT create {} on disk",
+        synaptic_weights_path.display()
+    );
+    assert!(
+        !hippo_graph_path.exists(),
+        "graph plasticity --action stats must NOT create {} on disk",
+        hippo_graph_path.display()
+    );
+    assert_eq!(
+        snapshot_graph_dir(&graph_dir),
+        graph_dir_before,
+        "graph plasticity --action stats must perform zero disk writes to {}",
+        graph_dir.display()
+    );
+
+    // 5. Re-run `doctor --json` on the seeded store and confirm v5 telemetry and zero graph writes.
+    let doctor_seeded_out = run_ok(&store, &["doctor", "--json"]);
+    assert_eq!(
+        doctor_seeded_out.status.code(),
+        Some(0),
+        "doctor --json on seeded store must exit 0"
+    );
+    let doctor_seeded_json: Value = serde_json::from_str(&stdout_str(&doctor_seeded_out))
+        .expect("doctor --json on seeded store must be valid JSON");
+    let bp_seeded = &doctor_seeded_json["beyond_paper"];
+    assert_eq!(
+        bp_seeded["wave2_sufficiency_ready"],
+        json!(true),
+        "doctor --json (seeded) expected wave2_sufficiency_ready == true: {doctor_seeded_json}"
+    );
+    assert_eq!(
+        bp_seeded["prospective_prefetch_ready"],
+        json!(true),
+        "doctor --json (seeded) expected prospective_prefetch_ready == true: {doctor_seeded_json}"
+    );
+    assert_eq!(
+        bp_seeded["synaptic_weights_persisted"],
+        json!(false),
+        "doctor --json (seeded) expected synaptic_weights_persisted == false: {doctor_seeded_json}"
+    );
+    assert_eq!(
+        bp_seeded["synaptic_tracked_edges"],
+        json!(0),
+        "doctor --json (seeded) expected synaptic_tracked_edges == 0: {doctor_seeded_json}"
+    );
+    assert!(
+        !synaptic_weights_path.exists(),
+        "doctor --json (seeded) must NOT create {} on disk",
+        synaptic_weights_path.display()
+    );
+    assert!(
+        !hippo_graph_path.exists(),
+        "doctor --json (seeded) must NOT create {} on disk",
+        hippo_graph_path.display()
+    );
+    assert_eq!(
+        snapshot_graph_dir(&graph_dir),
+        graph_dir_before,
+        "doctor --json (seeded) must perform zero disk writes to {}",
+        graph_dir.display()
     );
 }

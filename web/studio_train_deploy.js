@@ -453,6 +453,33 @@
       descEn: 'Architect causal ADR decision lineage + Agentic multi-hop RAG proxy.',
       descTh: 'พร็อกซีลำดับเหตุผล ADR เชิงสถาปัตยกรรมผสาน Agentic RAG หลายทอด',
     },
+    {
+      id: 'panyaforge-budget',
+      mode: 'budget',
+      group: 'beyond',
+      badgeEn: 'Beyond-Paper · Budget',
+      badgeTh: 'Beyond-Paper · คุมงบโทเคน',
+      descEn: 'Budget-aware knapsack token-packing proxy with salience + provenance.',
+      descTh: 'พร็อกซีจัดแพ็กบริบทคุมงบโทเคนอัจฉริยะพร้อมความสำคัญและแหล่งอ้างอิง',
+    },
+    {
+      id: 'panyaforge-hippo',
+      mode: 'hippo',
+      group: 'beyond',
+      badgeEn: 'Beyond-Paper · Hippo v5',
+      badgeTh: 'Beyond-Paper · ฮิปโปแคมปัส v5',
+      descEn: 'Neuro-Hippocampal v5 Wave-2 Inhibitory PPR + Supernodes + CA3 + Hebbian Plasticity proxy.',
+      descTh: 'พร็อกซี Neuro-Hippocampal v5 Wave-2 ผสาน Inhibitory PPR, Supernodes, CA3 และ Hebbian Plasticity',
+    },
+    {
+      id: 'panyaforge-prospective',
+      mode: 'prospective',
+      group: 'beyond',
+      badgeEn: 'Beyond-Paper · Prospective',
+      badgeTh: 'Beyond-Paper · คาดการณ์บริบทล่วงหน้า',
+      descEn: 'Prospective / Anticipatory Next-Hop Context Prefetch proxy: Wave-2 + ADRs + Standing Rules + Code Blast-Radius.',
+      descTh: 'พร็อกซีดึงบริบทล่วงหน้าแบบคาดการณ์ (Wave-2 + ADRs + กฎประจำ + รัศมีผลกระทบโค้ด)',
+    },
   ];
 
   // Canonical category ordering and bilingual labels for the 15 Fine-Tuning Paradigms
@@ -2568,10 +2595,10 @@
         L(
           'Route requests through ' +
             proxyEndpoint +
-            ' with standard RAG/GraphRAG or Beyond-Paper virtual models (Agentic, RAPTOR, Architect).',
+            ' with standard RAG/GraphRAG or Beyond-Paper virtual models (Agentic, RAPTOR, Architect, Budget, Hippo v5, Prospective).',
           'ส่งคำขอผ่าน ' +
             proxyEndpoint +
-            ' ด้วยโมเดลเสมือน RAG/GraphRAG มาตรฐาน หรือโมเดล Beyond-Paper (Agentic, RAPTOR, Architect)'
+            ' ด้วยโมเดลเสมือน RAG/GraphRAG มาตรฐาน หรือโมเดล Beyond-Paper (Agentic, RAPTOR, Architect, Budget, Hippo v5, Prospective)'
         )
       ) +
       '</div>' +

@@ -6,8 +6,10 @@ use panyaforge::brain::types::{
 use panyaforge::config::StorePaths;
 use panyaforge::graphrag::{
     community, export_graph_graphml, export_graph_mermaid, find_bridges, find_entity_path, graph,
-    graph_health, list_communities, load_or_build_graph, query_graphrag, search,
-    search_graph_entities, temporal_graph_payload, ui_graph_payload,
+    graph_health, hippo_dual_graph_path, list_communities, load_or_build_graph, query_graphrag,
+    query_hippo_multiresolution_scoped, search, search_graph_entities, temporal_graph_payload,
+    ui_graph_payload, verify_overlay_scope_isolation, ConductanceQueryRequest, HippoQueryIntent,
+    HippoQueryRequest, HippoRetrievalMode, PatternCompletionConfig, SupernodeConfig,
 };
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -1240,4 +1242,221 @@ fn e2e_graph_paths_bridges_temporal_diff_and_exports() {
 
     let graphml = export_graph_graphml(&paths).expect("export GraphML");
     assert_valid_graphml_xml(&graphml, snapshot_v1.entities.len(), snapshot_v1.edges.len());
+}
+
+#[test]
+fn e2e_phase49_graphrag_vs_hippo_multiresolution_zero_write_parity() {
+    let store_dir = tempdir().expect("create temp store dir");
+    let vault_dir = tempdir().expect("create temp bilingual vault dir");
+    let paths = StorePaths::from_root(store_dir.path().to_path_buf());
+    paths.ensure_dirs().expect("ensure store dirs");
+
+    // 1. Multi-hop bilingual (TH <-> EN) vault in the `default` namespace:
+    //    Hop 1 (Thai): ChaoPhrayaGateway + ฐานข้อมูล -> SiamBridge
+    //    Hop 2 (Bilingual bridge): SiamBridge -> LannaLedger + database + ความปลอดภัย
+    //    Hop 3 (Target passage): LannaLedger + DuckDB + security + LannaVaultCheckpoint49
+    //    Plus unrelated distractors so top_k = 5 must genuinely rank the target passage.
+    write_text(
+        &vault_dir.path().join("hop1-gateway-th.md"),
+        r#"---
+title: เกตเวย์เจ้าพระยา
+project: ChaoPhrayaGateway
+depends_on:
+  - SiamBridge
+related:
+  - "[[SiamBridge Router]]"
+tags: [เกตเวย์, ฐานข้อมูล, ภาษาไทย]
+date: 2026-04-01
+---
+# เกตเวย์เจ้าพระยา
+
+[[ChaoPhrayaGateway]] เชื่อมต่อระบบ [[ฐานข้อมูล]] ผ่าน [[SiamBridge]] เพื่อส่งต่อคำร้องแบบหลายขั้นตอน
+Decision: Route [[ChaoPhrayaGateway]] queries through [[SiamBridge]] for bilingual knowledge indexing.
+"#,
+    );
+
+    write_text(
+        &vault_dir.path().join("hop2-bridge.md"),
+        r#"---
+title: SiamBridge Router
+project: SiamBridge
+depends_on:
+  - LannaLedger
+related:
+  - "[[LannaLedger Storage]]"
+tags: [bridge, database, routing]
+date: 2026-04-05
+---
+# SiamBridge Router
+
+[[SiamBridge]] connects [[ChaoPhrayaGateway]] to [[LannaLedger]] and synchronizes [[database]] snapshots with [[ความปลอดภัย]].
+[[SiamBridge]] uses [[LannaLedger]] for verified multi-hop replication streams.
+"#,
+    );
+
+    write_text(
+        &vault_dir.path().join("hop3-target-ledger.md"),
+        r#"---
+title: LannaLedger Storage
+project: LannaLedger
+depends_on:
+  - DuckDB
+related:
+  - "[[SiamBridge Router]]"
+tags: [storage, database, security]
+date: 2026-04-10
+---
+# LannaLedger Storage
+
+[[LannaLedger]] persists immutable audit trails using [[DuckDB]] and enforces [[security]] checksums via LannaVaultCheckpoint49.
+Decision: Finalize [[LannaLedger]] checkpoint recovery with LannaVaultCheckpoint49 for Thai and English vault durability.
+"#,
+    );
+
+    write_text(
+        &vault_dir.path().join("distractor-audio.md"),
+        r#"---
+title: Acoustic Studio Notes
+project: ChiangMaiAudio
+tags: [audio, acoustics]
+date: 2026-03-01
+---
+# Acoustic Studio Notes
+
+[[ChiangMaiAudio]] calibrates microphone gain and room acoustics for podcast mastering.
+"#,
+    );
+
+    write_text(
+        &vault_dir.path().join("distractor-botany.md"),
+        r#"---
+title: Orchid Greenhouse Log
+project: DoiSuthepFlora
+tags: [botany, greenhouse]
+date: 2026-03-05
+---
+# Orchid Greenhouse Log
+
+[[DoiSuthepFlora]] records misting schedules and humidity readings for highland orchids.
+"#,
+    );
+
+    write_text(
+        &vault_dir.path().join("distractor-marine.md"),
+        r#"---
+title: Andaman Tide Almanac
+project: PhuketTides
+tags: [oceanography, tides]
+date: 2026-03-08
+---
+# Andaman Tide Almanac
+
+[[PhuketTides]] publishes coastal swell forecasts and harbor tide tables.
+"#,
+    );
+
+    // 2. Sync vault into Second Brain (Ingest -> Hybrid RAG -> Knowledge Graph).
+    let cfg = BrainIngestConfig {
+        namespace: "default".to_string(),
+        include_sessions: false,
+        include_memories: false,
+        include_ocr_asr: false,
+        paths: vec![vault_dir.path().to_string_lossy().into_owned()],
+        ..BrainIngestConfig::default()
+    };
+    let sync_result = sync_second_brain(&paths, &cfg).expect("sync_second_brain should succeed");
+    assert!(sync_result["ingest"]["documents_total"].as_u64().unwrap_or(0) >= 6);
+
+    let hippo_path = hippo_dual_graph_path(&paths);
+    assert!(
+        !hippo_path.exists(),
+        "precondition: sync_second_brain must not create hippo_dual_graph.json"
+    );
+
+    // 3. Query with bilingual multi-hop terms that do NOT name the target passage directly.
+    let query = "ChaoPhrayaGateway SiamBridge ฐานข้อมูล";
+    let graph_resp = query_graphrag(
+        &paths,
+        &GraphQueryRequest {
+            query: query.to_string(),
+            mode: "hybrid".to_string(),
+            top_k: 5,
+            max_hops: 2,
+            namespace: Some("default".to_string()),
+            max_context_tokens: 2048,
+        },
+    )
+    .expect("GraphRAG hybrid query should succeed");
+
+    assert!(
+        !hippo_path.exists(),
+        "query_graphrag must not create hippo_dual_graph.json"
+    );
+
+    // 4. Run scoped multi-resolution Hippo retrieval with allowed_scopes = Some(&["default"]).
+    let default_scope = ["default".to_string()];
+    let hippo_req = ConductanceQueryRequest {
+        base: HippoQueryRequest {
+            query: query.to_string(),
+            mode: HippoRetrievalMode::PanyaForgeEnhanced,
+            top_k: 5,
+            namespace: None,
+            ..HippoQueryRequest::default()
+        },
+        intent_override: Some(HippoQueryIntent::MultiHop),
+        ..ConductanceQueryRequest::default()
+    };
+    let (hippo_resp, overlay) = query_hippo_multiresolution_scoped(
+        &paths,
+        &hippo_req,
+        &SupernodeConfig::default(),
+        &PatternCompletionConfig::default(),
+        Some(&default_scope),
+    )
+    .expect("scoped Hippo multi-resolution query should succeed");
+
+    // 5. Verify both engines surface the exact same multi-hop target passage.
+    let graph_target_hit = graph_resp
+        .supporting_chunks
+        .iter()
+        .find(|hit| {
+            hit.chunk.doc_title == "LannaLedger Storage"
+                || hit.chunk.text.contains("LannaVaultCheckpoint49")
+        })
+        .expect("query_graphrag must surface multi-hop target passage `LannaLedger Storage`");
+
+    let hippo_target_hit = hippo_resp
+        .response
+        .hits
+        .iter()
+        .find(|hit| {
+            hit.doc_title == "LannaLedger Storage"
+                || hit.preview.contains("LannaVaultCheckpoint49")
+        })
+        .expect(
+            "query_hippo_multiresolution_scoped must surface multi-hop target passage `LannaLedger Storage`",
+        );
+
+    assert_eq!(
+        graph_target_hit.chunk.id, hippo_target_hit.chunk_id,
+        "GraphRAG and Hippo multi-resolution must agree on the target chunk_id"
+    );
+    assert!(
+        hippo_resp
+            .response
+            .hits
+            .iter()
+            .all(|hit| hit.namespace == "default"),
+        "all scoped Hippo hits must stay within namespace `default`"
+    );
+    assert!(
+        verify_overlay_scope_isolation(&overlay, &default_scope),
+        "multi-resolution overlay must remain strictly isolated to `default`"
+    );
+
+    // 6. Verify query_hippo_multiresolution_scoped performed zero disk writes to hippo_dual_graph.json.
+    assert!(
+        !hippo_path.exists(),
+        "query_hippo_multiresolution_scoped must perform zero disk writes to hippo_dual_graph.json"
+    );
 }

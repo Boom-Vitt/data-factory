@@ -1181,6 +1181,24 @@ pub fn flywheel_counts(paths: &StorePaths) -> (usize, usize) {
     (feedback_count, ledger_count)
 }
 
+/// Bridges persisted flywheel retrieval feedback into the Hebbian Synaptic Plasticity engine,
+/// applying bounded LTP/LTD updates (or homeostatic decay when `decay_only` is true) and
+/// persisting `<store>/graph/synaptic_weights.json`.
+pub fn sync_flywheel_feedback_to_plasticity(
+    paths: &StorePaths,
+    namespace: Option<&str>,
+    decay_only: bool,
+) -> Result<crate::graphrag::hippo::PlasticityUpdateSummary> {
+    let namespace = validate_optional_namespace_filter(namespace)?;
+    let req = crate::graphrag::hippo::PlasticityTrainRequest {
+        namespace,
+        decay_only,
+        signals: Vec::new(),
+        config: None,
+    };
+    crate::graphrag::hippo::train_plasticity_from_store(paths, &req)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2340,5 +2358,111 @@ mod tests {
             .sft_samples
             .iter()
             .all(|s| !s.context.contains("payroll")));
+    }
+
+    #[test]
+    fn test_phase45_sync_flywheel_feedback_to_plasticity() {
+        let dir = tempdir().unwrap();
+        let paths = test_paths(&dir);
+
+        let notes_dir = dir.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        fs::write(
+            notes_dir.join("aurora_gateway.md"),
+            "# AuroraGateway Architecture\n\n\
+             AuroraGateway connects directly to RedisCluster for low-latency session caching \
+             and validates requests through RequestVerifier before forwarding to PostgresLedger.\n",
+        )
+        .unwrap();
+        fs::write(
+            notes_dir.join("legacy_proxy.md"),
+            "# LegacyProxy Runbook\n\n\
+             LegacyProxy routes deprecated requests to ArchiveCache and relies on OldSessionStore \
+             for historical audit logs unrelated to AuroraGateway caching.\n",
+        )
+        .unwrap();
+
+        crate::brain::ingest::ingest_single_path(&paths, &notes_dir, "default", false).unwrap();
+
+        let chunks = load_chunks(&paths).unwrap();
+        let good_chunk_id = chunks
+            .iter()
+            .find(|c| c.text.contains("RedisCluster"))
+            .expect("ingested aurora gateway chunk")
+            .id
+            .clone();
+        let wrong_chunk_id = chunks
+            .iter()
+            .find(|c| c.text.contains("ArchiveCache"))
+            .expect("ingested legacy proxy chunk")
+            .id
+            .clone();
+
+        log_retrieval_feedback(
+            &paths,
+            LogFeedbackRequest {
+                kind: FeedbackKind::PositiveSignal,
+                query: "How does AuroraGateway use RedisCluster?".to_string(),
+                namespace: Some("default".to_string()),
+                expected_answer: Some(
+                    "AuroraGateway connects directly to RedisCluster for session caching."
+                        .to_string(),
+                ),
+                correct_chunk_ids: vec![good_chunk_id],
+                wrong_chunk_ids: Vec::new(),
+                bad_answer: None,
+                top_score: Some(0.92),
+                agent_id: Some("phase45-test".to_string()),
+                note: Some("verified helpful citation".to_string()),
+            },
+        )
+        .unwrap();
+
+        log_retrieval_feedback(
+            &paths,
+            LogFeedbackRequest {
+                kind: FeedbackKind::WrongCitation,
+                query: "How does AuroraGateway use RedisCluster?".to_string(),
+                namespace: Some("default".to_string()),
+                expected_answer: None,
+                correct_chunk_ids: Vec::new(),
+                wrong_chunk_ids: vec![wrong_chunk_id],
+                bad_answer: Some(
+                    "LegacyProxy serves AuroraGateway caching via ArchiveCache.".to_string(),
+                ),
+                top_score: Some(0.35),
+                agent_id: Some("phase45-test".to_string()),
+                note: Some("wrong citation pointing to legacy proxy".to_string()),
+            },
+        )
+        .unwrap();
+
+        let summary = sync_flywheel_feedback_to_plasticity(&paths, Some("default"), false).unwrap();
+        assert!(summary.signals_applied >= 2);
+        assert!(summary.ltp_updates >= 1);
+        assert!(summary.ltd_updates >= 1);
+        assert!(summary.total_tracked_edges >= 2);
+        assert!(summary.persisted);
+
+        let weights_path = paths.graph.join("synaptic_weights.json");
+        assert!(weights_path.exists());
+        let raw_weights = fs::read_to_string(&weights_path).unwrap();
+        let store: crate::graphrag::hippo::SynapticWeightStore =
+            serde_json::from_str(&raw_weights).unwrap();
+        assert_eq!(
+            store.version,
+            crate::graphrag::hippo::SYNAPTIC_WEIGHT_STORE_VERSION
+        );
+        assert!(store.total_ltp_events >= 1);
+        assert!(store.total_ltd_events >= 1);
+        assert!(store
+            .edges
+            .values()
+            .any(|edge| edge.multiplier > 1.0 && edge.ltp_count >= 1));
+        assert!(store
+            .edges
+            .values()
+            .any(|edge| edge.multiplier < 1.0 && edge.ltd_count >= 1));
+        assert!(store.edges.values().all(|edge| edge.namespace == "default"));
     }
 }

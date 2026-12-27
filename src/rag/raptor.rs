@@ -1225,6 +1225,49 @@ fn elapsed_millis_u64(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
+/// Extracts Level-2 (`Cluster`) summaries from `tree` as deterministically sorted
+/// `(cluster_title_or_id, sorted_unique_doc_ids)` pairs, optionally filtered
+/// case-insensitively by `namespace`, for cross-checking against community supernodes.
+pub fn raptor_cluster_bridge_hints(
+    tree: &RaptorTree,
+    namespace: Option<&str>,
+) -> Vec<(String, Vec<String>)> {
+    let ns_filter = namespace
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase);
+
+    let mut hints: Vec<(String, Vec<String>)> = tree
+        .nodes
+        .iter()
+        .filter(|node| node.level == RaptorLevel::Cluster)
+        .filter(|node| {
+            ns_filter
+                .as_ref()
+                .is_none_or(|target| normalize_namespace_key(&node.namespace) == *target)
+        })
+        .map(|node| {
+            let label = match node.title.trim() {
+                "" => node.id.trim().to_string(),
+                title => title.to_string(),
+            };
+            let doc_ids: Vec<String> = node
+                .source_doc_ids
+                .iter()
+                .map(|id| id.trim())
+                .filter(|id| !id.is_empty())
+                .map(String::from)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            (label, doc_ids)
+        })
+        .collect();
+
+    hints.sort();
+    hints
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2001,5 +2044,109 @@ mod tests {
             Some(eng_scope.as_slice()),
         );
         assert!(cross_scope.is_err());
+    }
+
+    #[test]
+    fn test_raptor_cluster_bridge_hints_filtering_and_sorting() {
+        let make_node =
+            |id: &str, level: RaptorLevel, namespace: &str, title: &str, docs: &[&str]| {
+                RaptorNode {
+                    id: id.to_string(),
+                    level,
+                    namespace: namespace.to_string(),
+                    title: title.to_string(),
+                    summary: String::new(),
+                    keywords: Vec::new(),
+                    child_ids: Vec::new(),
+                    source_doc_ids: docs.iter().map(|s| (*s).to_string()).collect(),
+                    token_estimate: 0,
+                    created_at: "2026-12-27T00:00:00Z".to_string(),
+                }
+            };
+
+        let nodes = vec![
+            make_node("rap0-1", RaptorLevel::Leaf, "engineering", "Leaf Node", &["doc-x"]),
+            make_node("rap1-1", RaptorLevel::Document, "engineering", "Doc Node", &["doc-y"]),
+            make_node(
+                "rap2-fallback",
+                RaptorLevel::Cluster,
+                "engineering",
+                "   ",
+                &["doc-d", "doc-c", "doc-d"],
+            ),
+            make_node(
+                "rap2-zeta",
+                RaptorLevel::Cluster,
+                "Engineering",
+                "Zeta Cluster",
+                &["doc-b", "doc-a", "doc-b", ""],
+            ),
+            make_node(
+                "rap2-alpha",
+                RaptorLevel::Cluster,
+                "product",
+                "Alpha Product",
+                &["doc-p2", "doc-p1"],
+            ),
+        ];
+
+        let tree = RaptorTree {
+            version: RAPTOR_TREE_VERSION,
+            built_at: "2026-12-27T00:00:00Z".to_string(),
+            total_chunks_covered: 0,
+            level1_count: 1,
+            level2_count: 3,
+            nodes,
+        };
+        let mut reversed_tree = tree.clone();
+        reversed_tree.nodes.reverse();
+
+        let expected_all = vec![
+            (
+                "Alpha Product".to_string(),
+                vec!["doc-p1".to_string(), "doc-p2".to_string()],
+            ),
+            (
+                "Zeta Cluster".to_string(),
+                vec!["doc-a".to_string(), "doc-b".to_string()],
+            ),
+            (
+                "rap2-fallback".to_string(),
+                vec!["doc-c".to_string(), "doc-d".to_string()],
+            ),
+        ];
+        assert_eq!(raptor_cluster_bridge_hints(&tree, None), expected_all);
+        assert_eq!(
+            raptor_cluster_bridge_hints(&reversed_tree, None),
+            expected_all
+        );
+
+        let expected_eng = vec![
+            (
+                "Zeta Cluster".to_string(),
+                vec!["doc-a".to_string(), "doc-b".to_string()],
+            ),
+            (
+                "rap2-fallback".to_string(),
+                vec!["doc-c".to_string(), "doc-d".to_string()],
+            ),
+        ];
+        assert_eq!(
+            raptor_cluster_bridge_hints(&tree, Some("ENGINEERING")),
+            expected_eng
+        );
+        assert_eq!(
+            raptor_cluster_bridge_hints(&reversed_tree, Some("  engineering ")),
+            expected_eng
+        );
+
+        assert_eq!(
+            raptor_cluster_bridge_hints(&tree, Some("Product")),
+            vec![(
+                "Alpha Product".to_string(),
+                vec!["doc-p1".to_string(), "doc-p2".to_string()],
+            )]
+        );
+        assert!(raptor_cluster_bridge_hints(&tree, Some("unknown")).is_empty());
     }
 }

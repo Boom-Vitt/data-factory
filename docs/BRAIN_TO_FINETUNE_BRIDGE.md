@@ -35,6 +35,7 @@
    - [6.2 Automatic Hard-Negative Mining, Causal Decision-Lineage SFT & Workflow Skill SFT · การขุด Hard Negative และสังเคราะห์ชุดฝึกเชิงเหตุผลและเวิร์กโฟลว์](#62-automatic-hard-negative-mining-causal-decision-lineage-sft--workflow-skill-sft--การขุด-hard-negative-และสังเคราะห์ชุดฝึกเชิงเหตุผลและเวิร์กโฟลว์)
    - [6.3 Closed-Loop A/B Regression Gate & Cycle Ledger · เกณฑ์ตรวจ Regression แบบ A/B และสมุดบัญชีรอบ Flywheel](#63-closed-loop-ab-regression-gate--cycle-ledger--เกณฑ์ตรวจ-regression-แบบ-ab-และสมุดบัญชีรอบ-flywheel)
    - [6.4 Reproducible 6-Architecture Benchmark Harness · ชุดทดสอบ 6 สถาปัตยกรรมแบบทำซ้ำได้](#64-reproducible-6-architecture-benchmark-harness--ชุดทดสอบ-6-สถาปัตยกรรมแบบทำซ้ำได้)
+7. [Dual Continual-Learning Loop (Non-Parametric Hebbian Plasticity + Parametric Fine-Tune Flywheel) · วงจรเรียนรู้ต่อเนื่องแบบคู่](#7-dual-continual-learning-loop-non-parametric-hebbian-plasticity--parametric-fine-tune-flywheel--วงจรเรียนรู้ต่อเนื่องแบบคู่)
 
 ---
 
@@ -434,7 +435,7 @@ Implemented in [`src/bridge/proxy.rs`](../src/bridge/proxy.rs) and mounted by [`
 
 | Method & Path | Purpose | Key Request / Response Details |
 |---|---|---|
-| `GET /v1/models` | List available proxy, embedding & local models | Returns 5 virtual proxy models (`panyaforge-brain`, `panyaforge-rag`, `panyaforge-graphrag`, `panyaforge-graph-local`, `panyaforge-graph-global`), 1 offline embedding model (`panyaforge-local-hash-256`), plus all local models discovered by `hf::local::list_local_models`. |
+| `GET /v1/models` | List available proxy, embedding & local models | Returns 5 core virtual proxy models (`panyaforge-brain`, `panyaforge-rag`, `panyaforge-graphrag`, `panyaforge-graph-local`, `panyaforge-graph-global`), 6 Beyond-Paper virtual proxy models (`panyaforge-agentic`, `panyaforge-raptor`, `panyaforge-architect`, `panyaforge-budget`, `panyaforge-hippo`, `panyaforge-prospective`), 1 offline embedding model (`panyaforge-local-hash-256`), plus all local models discovered by `hf::local::list_local_models`. |
 | `POST /v1/chat/completions` | Second-Brain-augmented chat completions | Accepts standard OpenAI fields (`model`, `messages`, `temperature`, `max_tokens`) plus PanyaForge extensions (`upstream_base_url`, `retrieval_mode`, `namespace`, `top_k` default `6`, `max_context_tokens` default `2048`, `dry_run`). Attaches `panyaforge_context` metadata (citations, mode, query, latency, augmented messages) to every response. |
 | `POST /v1/embeddings` | Offline deterministic embeddings | Pure-Rust signed feature-hashing (`embed_local_hash`), default model `panyaforge-local-hash-256`, `dimensions` `32..=2048` (default `256`), accepts single string or array up to `128` strings (`MAX_EMBEDDING_INPUTS`). |
 
@@ -648,7 +649,7 @@ print("Embedding vector dim:", len(emb.data[0].embedding))
 | `panyaforge bridge compare-modes` | Benchmark all 6 retrieval modes side-by-side | `--top-k` (5), `--max-cases` (12), `--json` |
 | `panyaforge bridge feedback` | Log or inspect retrieval feedback telemetry events | `--action` (`list`\|`log`), `--query`, `--kind`, `--expected-answer`, `--bad-answer`, `--namespace`, `--correct-chunks`, `--wrong-chunks`, `--note`, `--limit` (50), `--json` |
 | `panyaforge bridge flywheel` | Run closed-loop hard-negative mining, A/B regression gate & cycle ledger | `--action` (`run`\|`mine`\|`ledger`), `--namespace`, `--max-eval-cases` (16), `--dry-run`, `--limit` (20), `--json` |
-| `panyaforge bridge benchmark` | Run or inspect the reproducible 6-architecture Beyond-Paper benchmark | `--action` (`run`\|`latest`), `--top-k` (5), `--no-save`, `--details`, `--markdown`, `--json` |
+| `panyaforge bridge benchmark` | Run or inspect the reproducible 8-architecture Beyond-Paper benchmark suite | `--action` (`run`\|`latest`), `--top-k` (5), `--no-save`, `--details`, `--markdown`, `--json` |
 
 ### HTTP Endpoints
 
@@ -664,8 +665,8 @@ print("Embedding vector dim:", len(emb.data[0].embedding))
 | `/api/bridge/feedback` | `GET` / `POST` | `routes_brain.rs` | List or log scoped, secret-redacted retrieval feedback telemetry events |
 | `/api/bridge/flywheel/run` | `POST` | `routes_brain.rs` | Master-only trigger for full flywheel mining + A/B regression gate cycle |
 | `/api/bridge/flywheel/ledger` | `GET` | `routes_brain.rs` | Inspect historical flywheel cycle ledger (strictly scoped for guests) |
-| `/api/bridge/benchmark` | `POST` | `routes_brain.rs` | Master-only execution of the 6-architecture Beyond-Paper benchmark suite |
-| `/api/bridge/benchmark/latest` | `GET` | `routes_brain.rs` | Read the latest persisted benchmark report (Master & valid scoped guests) |
+| `/api/bridge/benchmark` | `POST` | `routes_brain.rs` | Master-only execution of the 8-architecture Beyond-Paper benchmark suite |
+| `/api/bridge/benchmark/latest` | `GET` | `routes_brain.rs` | Read the latest persisted benchmark report (**Master / Admin only**, `403` for scoped guests) |
 | `/v1/models` | `GET` | `routes_brain.rs` | OpenAI-compatible list of virtual proxy, embedding & local models |
 | `/v1/chat/completions` | `POST` | `routes_brain.rs` | Second-Brain-augmented chat completions (`dry_run`, `"auto"`, or explicit upstream) |
 | `/v1/embeddings` | `POST` | `routes_brain.rs` | Offline deterministic feature-hashing embeddings (`32..=2048` dims) |
@@ -685,7 +686,7 @@ print("Embedding vector dim:", len(emb.data[0].embedding))
 | `evals/rag_eval_history.jsonl` | `evaluate_rag_cases` | Bounded 50-entry JSONL history of compact `RagEvalReport` snapshots |
 | `evals/retrieval_feedback.jsonl` | `log_retrieval_feedback_scoped` / verifier / proxy hook | Bounded 2,000-entry secret-redacted JSONL stream of retrieval feedback events |
 | `evals/flywheel_ledger.jsonl` | `run_flywheel_cycle` | Bounded 200-entry append-only ledger of flywheel A/B regression gate cycles |
-| `evals/latest_benchmark.json` | `run_beyond_paper_benchmark` | Latest persisted 6-architecture Beyond-Paper benchmark report (16 MiB read cap) |
+| `evals/latest_benchmark.json` | `run_beyond_paper_benchmark` | Latest persisted 8-architecture Beyond-Paper benchmark suite report (16 MiB read cap) |
 | `deployments/serve_*.json` | Deploy Hub / `panyaforge deploy` | Local serving `DeployConfig` manifests inspected by proxy `"auto"` discovery |
 
 ---
@@ -811,5 +812,69 @@ Implemented in [`src/bridge/benchmark.rs`](../src/bridge/benchmark.rs) (`run_bey
     panyaforge bridge benchmark --action latest --json
     ```
   - **MCP Tool:** `panyaforge_run_benchmark` (`action: "latest" | "run"`, `top_k` clamped `1..=20`, `save_report`, `include_case_details`). Running (`action: "run"`) is **Master-only**; reading (`action: "latest"`) is available to Master and valid scoped guests.
-  - **HTTP API:** `POST /api/bridge/benchmark` (Master-only) and `GET /api/bridge/benchmark/latest` (Master & valid scoped guests; empty-scope guests fail closed with `403`).
+  - **HTTP API:** `POST /api/bridge/benchmark` (Master / Admin only) and `GET /api/bridge/benchmark/latest` (**Master / Admin only**, `403` for scoped guests via `require_admin_auth`).
 - **Further Reading:** See [BEYOND_PAPER_ARCHITECTURE.md](BEYOND_PAPER_ARCHITECTURE.md) for the complete architecture specification, per-category benchmark breakdown, and Beyond-Paper retrieval design.
+
+---
+
+## 7. Dual Continual-Learning Loop (Non-Parametric Hebbian Plasticity + Parametric Fine-Tune Flywheel) · วงจรเรียนรู้ต่อเนื่องแบบคู่
+
+**EN:** PanyaForge pairs **fast non-parametric memory adaptation** with **slow parametric model fine-tuning** over the same bounded, secret-redacted feedback stream (`evals/retrieval_feedback.jsonl`). Retrieval corrections immediately reshape Hippocampal dual-graph routing via bounded Hebbian Long-Term Potentiation / Depression (LTP/LTD) weights without waiting for GPU retraining, while the parametric flywheel periodically consolidates those same signals into hard-negative, DPO, and SFT datasets for local model updates.
+
+**TH:** PanyaForge ผสาน **การปรับน้ำหนักไซแนปส์แบบ Non-Parametric (Hebbian Plasticity)** ที่เห็นผลทันทีหลังได้รับฟีดแบ็ก เข้ากับ **วงจร Fine-Tune Flywheel แบบ Parametric** ที่นำฟีดแบ็กชุดเดียวกันไปขุดเป็นชุดฝึก Hard Negatives / DPO / SFT เพื่อปรับปรุงโมเดลระยะยาว
+
+```mermaid
+flowchart LR
+    FB["evals/retrieval_feedback.jsonl<br/>Proxy · Verifier · User Signals"] -->|"Fast Loop (Non-Parametric)<br/>sync_flywheel_feedback_to_plasticity"| PL["graph/synaptic_weights.json<br/>Bounded Hebbian LTP/LTD + Decay"]
+    PL -->|"Immediate routing shift"| HIP["Neuro-Hippocampal PPR<br/>Conductance · Multi-Res · Wave-2"]
+    FB -->|"Slow Loop (Parametric)<br/>mine_hard_negatives_scoped"| FT["Hard-Negative / DPO / SFT Tracks<br/>A/B Gate -> Local Fine-Tuning"]
+    HIP --> EV["run_hippo_ablation_matrix_scoped<br/>4-Gen Zero-Write Ablation"]
+    FT --> ARENA["8-Architecture x 7-Category Arena<br/>PanyaForge v5: 0.896"]
+    HIP --> ARENA
+```
+
+### Fast-Loop Bridge & CLI Controls (`sync_flywheel_feedback_to_plasticity` & `panyaforge graph plasticity`)
+
+- **Flywheel-to-Plasticity Bridge ([`src/bridge/flywheel.rs`](../src/bridge/flywheel.rs)):** `sync_flywheel_feedback_to_plasticity(paths, namespace, decay_only)` builds a `PlasticityTrainRequest` and invokes `crate::graphrag::hippo::train_plasticity_from_store` ([`src/graphrag/hippo/plasticity.rs`](../src/graphrag/hippo/plasticity.rs)). It translates persisted retrieval feedback into bounded LTP/LTD edge multipliers (or applies Ebbinghaus homeostatic decay only when `decay_only = true`), atomically persisting `<PANYAFORGE_HOME>/graph/synaptic_weights.json` and returning a `PlasticityUpdateSummary`.
+- **CLI Subcommand ([`src/cli_brain.rs`](../src/cli_brain.rs)):** Manage synaptic weights directly with `panyaforge graph plasticity --action stats|train|reset`:
+  ```bash
+  # Read-only scoped inspection (zero disk writes; alias: status)
+  panyaforge graph plasticity --action stats --namespace default --json
+
+  # Apply feedback-driven LTP/LTD updates (or add --decay-only for homeostatic decay; alias: consolidate)
+  panyaforge graph plasticity --action train --namespace default
+  panyaforge graph plasticity --action train --namespace default --decay-only
+
+  # Reset tracked synaptic edge weights globally or for a single namespace (alias: clear)
+  panyaforge graph plasticity --action reset --namespace default
+  ```
+- **HTTP & MCP Governance ([`src/server/routes_brain.rs`](../src/server/routes_brain.rs), [VPS_AND_GUEST_TOKENS.md](VPS_AND_GUEST_TOKENS.md)):**
+  - **Read-Only Scoped (zero writes):** `GET /api/graph/hippo/plasticity` and MCP `panyaforge_hippo_graph` (`action="plasticity"`).
+  - **Admin / Master-Only Writes:** `POST /api/graph/hippo/plasticity/train`, `POST /api/graph/hippo/plasticity/reset`, and MCP `panyaforge_hippo_graph` (`action="plasticity_train" | "plasticity_reset"`).
+
+### 4-Generation Zero-Write Ablation Matrix (`run_hippo_ablation_matrix_scoped`)
+
+Implemented in [`src/bridge/eval.rs`](../src/bridge/eval.rs), `run_hippo_ablation_matrix_scoped(paths, cases, top_k, allowed_scopes)` evaluates an identical set of `RagEvalCase`s across the four progressive Neuro-Hippocampal retrieval generations (`HIPPO_ABLATION_MODES`) in deterministic order, returning `Vec<(String, RagEvalReport)>`:
+
+1. `hippo_v2` — Bipartite Phrase+Passage+Synonymy dual-graph with Recognition Memory + Dual-Seeded PPR.
+2. `hippo_conductance` — Relation-Typed Bi-Temporal Conductance + Dentate-Gyrus Pattern Separation PPR.
+3. `hippo_multires` — Multi-Resolution Community Supernodes modulated by Hebbian Synaptic Plasticity weights.
+4. `hippo_wave2` — Iterative Evidence-Sufficiency Wave-2 Inhibitory Re-Seeded PPR.
+
+The ablation runner enforces fail-closed namespace narrowing via `narrow_scopes` and performs **zero disk writes** (neither graph stores nor evaluation files are modified).
+
+### 8-Architecture × 7-Category Benchmark Arena
+
+Implemented in [`src/bridge/benchmark.rs`](../src/bridge/benchmark.rs), the reproducible benchmark harness extends the earlier 6-architecture suite (Section 6.4) into an isolated, deterministic **8-Architecture × 7-Category (28-case)** Neuro-Hippocampal Benchmark Arena verified by SHA-256 determinism fingerprinting:
+
+- **8 Architectures Evaluated:** `bm25_plain` (BM25 Plain), `dense_vector` (Dense Vector), `naive_hybrid_rrf` (Naive Hybrid RRF), `graphrag_standard` (GraphRAG Standard), `hipporag_ppr` (HippoRAG v1 PPR), `hipporag_v2` (HippoRAG v2, ICML'25), `hipporag_v3_predicted` (Predicted HippoRAG v3), and `panyaforge_full_stack` (PanyaForge v5 Full-Stack).
+- **7 Categories (28 Cases):** `multihop_bridge`, `bitemporal_evolution`, `proximity_thai_compound`, `thematic_and_code_impact`, `associative_synonym_multihop`, `continual_conflict_revision`, and `anticipatory_causal_synthesis`.
+- **Headline Arena Comparison:**
+
+| Architecture | Overall Score | PanyaForge v5 Gain |
+|---|---:|---:|
+| **PanyaForge v5 Full-Stack** (`panyaforge_full_stack`) | **`0.896`** | *(baseline winner)* |
+| HippoRAG v2 (ICML'25) (`hipporag_v2`) | `0.792` | **`+0.104`** |
+| Predicted HippoRAG v3 (`hipporag_v3_predicted`) | `0.791` | **`+0.104`** |
+
+Run or inspect the arena via `panyaforge bridge benchmark --action run --top-k 5 --markdown`, `POST /api/bridge/benchmark`, or MCP `panyaforge_run_benchmark`. See [BEYOND_PAPER_ARCHITECTURE.md](BEYOND_PAPER_ARCHITECTURE.md) for the full Neuro-Hippocampal v5 design and per-category analysis.

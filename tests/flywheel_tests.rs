@@ -12,11 +12,12 @@ use panyaforge::brain::types::{BrainChunk, BrainIngestConfig, RagEvalReport};
 use panyaforge::bridge::flywheel::{
     flywheel_counts, list_flywheel_ledger_scoped, list_retrieval_feedback,
     list_retrieval_feedback_scoped, log_retrieval_feedback, log_retrieval_feedback_scoped,
-    mine_hard_negatives_from_feedback, run_flywheel_cycle, CorrectionDpoPair, FeedbackKind,
-    FlywheelLedgerEntry, FlywheelRunConfig, HardNegativeTriplet, LogFeedbackRequest,
-    RetrievalFeedbackEvent, RetrievalSftSample,
+    mine_hard_negatives_from_feedback, run_flywheel_cycle, sync_flywheel_feedback_to_plasticity,
+    CorrectionDpoPair, FeedbackKind, FlywheelLedgerEntry, FlywheelRunConfig, HardNegativeTriplet,
+    LogFeedbackRequest, RetrievalFeedbackEvent, RetrievalSftSample,
 };
 use panyaforge::config::StorePaths;
+use panyaforge::graphrag::hippo::{get_plasticity_stats_scoped, synaptic_weights_path};
 use panyaforge::rag::planner::retrieve_agentic_with_feedback;
 use panyaforge::rag::{index_brain, AgenticRagRequest};
 use serde::de::DeserializeOwned;
@@ -793,4 +794,161 @@ citrus acidity when rested for seven days after roasting.\n",
     assert_eq!(listed[0].id, logged.id);
     assert_eq!(listed[0].agent_id.as_deref(), Some("agentic_planner"));
     assert_eq!(flywheel_counts(&paths), (1, 0));
+}
+
+#[test]
+fn e2e_phase49_flywheel_feedback_syncs_to_hebbian_plasticity_store() {
+    let store_dir = tempdir().expect("create isolated temp store dir");
+    let vault_dir = tempdir().expect("create isolated temp vault dir");
+    let paths = StorePaths::from_root(store_dir.path().to_path_buf());
+    paths.ensure_dirs().expect("ensure isolated store dirs");
+
+    write_note(
+        &vault_dir.path().join("aurora_gateway.md"),
+        "---\n\
+title: \"AuroraGateway Architecture\"\n\
+---\n\
+AuroraGateway connects directly to RedisCluster for low-latency session caching \
+and validates requests through RequestVerifier before forwarding to PostgresLedger.\n",
+    );
+    write_note(
+        &vault_dir.path().join("legacy_proxy.md"),
+        "---\n\
+title: \"LegacyProxy Runbook\"\n\
+---\n\
+LegacyProxy routes deprecated traffic to ArchiveCache and relies on OldSessionStore \
+for historical audit logs unrelated to AuroraGateway caching.\n",
+    );
+
+    ingest_dir_into_namespace(&paths, vault_dir.path(), "default");
+
+    let chunks = load_chunks(&paths).expect("load ingested default-namespace chunks");
+    let good_chunk = chunks
+        .iter()
+        .find(|chunk| chunk_matches_filename(chunk, "aurora_gateway.md"))
+        .expect("aurora_gateway.md chunk must exist");
+    let wrong_chunk = chunks
+        .iter()
+        .find(|chunk| chunk_matches_filename(chunk, "legacy_proxy.md"))
+        .expect("legacy_proxy.md chunk must exist");
+
+    log_retrieval_feedback(
+        &paths,
+        LogFeedbackRequest {
+            kind: FeedbackKind::PositiveSignal,
+            query: "How does AuroraGateway use RedisCluster?".to_string(),
+            namespace: Some("default".to_string()),
+            expected_answer: Some(
+                "AuroraGateway connects directly to RedisCluster for session caching.".to_string(),
+            ),
+            correct_chunk_ids: vec![good_chunk.id.clone()],
+            wrong_chunk_ids: Vec::new(),
+            bad_answer: None,
+            top_score: Some(0.92),
+            agent_id: Some("phase49-flywheel-e2e".to_string()),
+            note: Some("verified helpful citation".to_string()),
+        },
+    )
+    .expect("log PositiveSignal feedback");
+
+    log_retrieval_feedback(
+        &paths,
+        LogFeedbackRequest {
+            kind: FeedbackKind::WrongCitation,
+            query: "How does AuroraGateway use RedisCluster?".to_string(),
+            namespace: Some("default".to_string()),
+            expected_answer: None,
+            correct_chunk_ids: Vec::new(),
+            wrong_chunk_ids: vec![wrong_chunk.id.clone()],
+            bad_answer: Some(
+                "LegacyProxy serves AuroraGateway caching via ArchiveCache.".to_string(),
+            ),
+            top_score: Some(0.35),
+            agent_id: Some("phase49-flywheel-e2e".to_string()),
+            note: Some("wrong citation pointing to legacy proxy".to_string()),
+        },
+    )
+    .expect("log WrongCitation feedback");
+
+    let summary = sync_flywheel_feedback_to_plasticity(&paths, Some("default"), false)
+        .expect("sync flywheel feedback to Hebbian plasticity store");
+    assert!(summary.persisted, "plasticity weights must be persisted");
+    assert!(
+        summary.signals_applied >= 2,
+        "expected >= 2 applied plasticity signals, got {}",
+        summary.signals_applied
+    );
+    assert!(
+        summary.ltp_updates >= 1,
+        "expected >= 1 LTP update from PositiveSignal, got {}",
+        summary.ltp_updates
+    );
+    assert!(
+        summary.ltd_updates >= 1,
+        "expected >= 1 LTD update from WrongCitation, got {}",
+        summary.ltd_updates
+    );
+    assert!(
+        summary.total_tracked_edges >= 2,
+        "expected >= 2 tracked synaptic edges, got {}",
+        summary.total_tracked_edges
+    );
+    assert!(
+        synaptic_weights_path(&paths).is_file(),
+        "synaptic_weights.json must be persisted on disk"
+    );
+
+    let stats = get_plasticity_stats_scoped(&paths, None)
+        .expect("read unscoped Hebbian plasticity stats");
+    assert_eq!(stats.total_tracked_edges, summary.total_tracked_edges);
+    assert!(
+        stats.potentiated_edges >= 1,
+        "expected potentiated edges from PositiveSignal, got {stats:?}"
+    );
+    assert!(
+        stats.depressed_edges >= 1,
+        "expected depressed edges from WrongCitation, got {stats:?}"
+    );
+    assert!(
+        stats.total_ltp_events >= 1,
+        "expected total_ltp_events >= 1, got {}",
+        stats.total_ltp_events
+    );
+    assert!(
+        stats.total_ltd_events >= 1,
+        "expected total_ltd_events >= 1, got {}",
+        stats.total_ltd_events
+    );
+    assert!(
+        stats.max_multiplier > 1.0,
+        "expected max_multiplier > 1.0, got {}",
+        stats.max_multiplier
+    );
+    assert!(
+        stats.min_multiplier < 1.0,
+        "expected min_multiplier < 1.0, got {}",
+        stats.min_multiplier
+    );
+    assert!(
+        !stats.top_potentiated.is_empty(),
+        "expected non-empty top_potentiated edges"
+    );
+    assert!(
+        !stats.top_depressed.is_empty(),
+        "expected non-empty top_depressed edges"
+    );
+    assert!(
+        stats
+            .top_potentiated
+            .iter()
+            .all(|edge| edge.multiplier > 1.0 && edge.ltp_count >= 1 && edge.namespace == "default"),
+        "all top_potentiated edges must be potentiated in namespace 'default'"
+    );
+    assert!(
+        stats
+            .top_depressed
+            .iter()
+            .all(|edge| edge.multiplier < 1.0 && edge.ltd_count >= 1 && edge.namespace == "default"),
+        "all top_depressed edges must be depressed in namespace 'default'"
+    );
 }

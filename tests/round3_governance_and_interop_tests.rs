@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use panyaforge::brain::exclude::{is_path_excluded, purge_excluded_everywhere};
@@ -30,11 +30,18 @@ use panyaforge::config::StorePaths;
 use panyaforge::corpus::license_gate::{evaluate_license_gate, LicenseCheckRequest, LicenseTier};
 use panyaforge::corpus::ocr_forge::import_staged_thai_ocr_into_store;
 use panyaforge::graphrag::build_graph_from_brain;
+use panyaforge::graphrag::hippo::{
+    get_plasticity_stats_scoped, hippo_dual_graph_path, load_or_build_hippo_dual_graph_scoped,
+    predict_links_scoped, synaptic_weights_path, train_plasticity_from_store,
+    LinkPredictionQueryRequest, PlasticityDirection, PlasticitySignal, PlasticityTrainRequest,
+};
 use panyaforge::mcp_http::MCP_SESSION_ID_HEADER;
 use panyaforge::media::load_all_ocr;
 use panyaforge::rag::bm25::Bm25Index;
 use panyaforge::rag::vector::VectorIndex;
-use panyaforge::rag::{index_brain, query_rag};
+use panyaforge::rag::{
+    index_brain, predict_next_context_scoped, query_rag, ProspectiveContextRequest,
+};
 use panyaforge::server::{build_router, AppState};
 use panyaforge::types::MessageRecord;
 use panyaforge::ui::render_live_app;
@@ -1230,5 +1237,596 @@ ConfidentialMantaRay acquisition schedule strictly restricted to secret_client.
     assert!(
         loaded_ocr.iter().all(|rec| !rec.image.contains("..")),
         "path traversal image rows must never be imported"
+    );
+}
+
+fn collect_store_tree(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
+    let entries = fs::read_dir(dir).expect("read store directory for zero-write snapshot");
+    for entry in entries {
+        let entry = entry.expect("read store directory entry");
+        let path = entry.path();
+        let rel = path
+            .strip_prefix(base)
+            .expect("strip store root prefix")
+            .to_path_buf();
+        if path.is_dir() {
+            out.insert(rel, None);
+            collect_store_tree(base, &path, out);
+        } else {
+            let bytes = fs::read(&path).expect("read store file bytes for snapshot");
+            out.insert(rel, Some(bytes));
+        }
+    }
+}
+
+fn snapshot_store_tree(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let mut tree = BTreeMap::new();
+    if root.exists() {
+        collect_store_tree(root, root, &mut tree);
+    }
+    tree
+}
+
+fn contains_any_marker(text: &str, lowercase_markers: &[&str]) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lowercase_markers
+        .iter()
+        .any(|&marker| lower.contains(marker))
+}
+
+#[test]
+fn e2e_phase49_v5_hippo_and_plasticity_governance_zero_write_interop() {
+    const ALPHA_MARKERS: &[&str] = &[
+        "solarisengine",
+        "chronoscache",
+        "kestrelrouter",
+        "nebulaqueue",
+        "tenant_alpha",
+    ];
+    const BETA_MARKERS: &[&str] = &[
+        "secretbetasentinel",
+        "obsidianvault",
+        "phantomledger",
+        "vortexbridge",
+        "tenant_beta",
+    ];
+
+    let tmp = tempdir().expect("create isolated tempdir for Phase 49 governance test");
+    let paths = StorePaths::from_root(tmp.path().join("store"));
+    paths.ensure_dirs().expect("ensure store directories");
+
+    // 1. Seed two strictly separate tenant workspaces (zero raw credentials).
+    let alpha_notes = tmp.path().join("notes_alpha");
+    let beta_notes = tmp.path().join("notes_beta");
+    fs::create_dir_all(&alpha_notes).expect("create tenant_alpha notes dir");
+    fs::create_dir_all(&beta_notes).expect("create tenant_beta notes dir");
+
+    fs::write(
+        alpha_notes.join("arch.md"),
+        r#"# SolarisEngine Caching Architecture
+
+SolarisEngine uses ChronosCache for low-latency reads and streams telemetry to KestrelRouter.
+"#,
+    )
+    .expect("write tenant_alpha arch.md");
+
+    fs::write(
+        alpha_notes.join("ops.md"),
+        r#"# ChronosCache Operations Runbook
+
+ChronosCache writes overflow batches to NebulaQueue and publishes health checks to KestrelRouter.
+"#,
+    )
+    .expect("write tenant_alpha ops.md");
+
+    fs::write(
+        beta_notes.join("vault.md"),
+        r#"# ObsidianVault Audit Protocol
+
+ObsidianVault isolates SecretBetaSentinel records and mirrors checksums into PhantomLedger.
+"#,
+    )
+    .expect("write tenant_beta vault.md");
+
+    fs::write(
+        beta_notes.join("ops.md"),
+        r#"# SecretBetaSentinel Escalation Runbook
+
+ObsidianVault forwards SecretBetaSentinel alerts across VortexBridge for tenant_beta reviewers.
+"#,
+    )
+    .expect("write tenant_beta ops.md");
+
+    remember(
+        &paths,
+        RememberRequest {
+            content: "Always warm ChronosCache before restarting SolarisEngine in tenant_alpha."
+                .to_string(),
+            title: Some("Tenant Alpha Cache Warmup Rule".to_string()),
+            kind: Some(MemoryKind::Decision),
+            namespace: Some("tenant_alpha".to_string()),
+            tags: vec!["standing_rule".to_string(), "caching".to_string()],
+            source_agent: Some("phase49-seed".to_string()),
+            source_ref: None,
+            importance: Some(0.95),
+            pinned: true,
+            ttl_days: None,
+            supersedes: None,
+            metadata: BTreeMap::new(),
+        },
+    )
+    .expect("remember tenant_alpha standing rule");
+
+    remember(
+        &paths,
+        RememberRequest {
+            content: "Never expose SecretBetaSentinel or ObsidianVault data outside tenant_beta."
+                .to_string(),
+            title: Some("Tenant Beta Vault Boundary Rule".to_string()),
+            kind: Some(MemoryKind::Decision),
+            namespace: Some("tenant_beta".to_string()),
+            tags: vec!["standing_rule".to_string(), "vault".to_string()],
+            source_agent: Some("phase49-seed".to_string()),
+            source_ref: None,
+            importance: Some(0.95),
+            pinned: true,
+            ttl_days: None,
+            supersedes: None,
+            metadata: BTreeMap::new(),
+        },
+    )
+    .expect("remember tenant_beta standing rule");
+
+    ingest_brain(
+        &paths,
+        &BrainIngestConfig {
+            namespace: "tenant_alpha".to_string(),
+            include_sessions: false,
+            include_memories: true,
+            include_ocr_asr: false,
+            paths: vec![alpha_notes.to_string_lossy().into_owned()],
+            ..BrainIngestConfig::default()
+        },
+    )
+    .expect("ingest tenant_alpha corpus and memories");
+
+    ingest_brain(
+        &paths,
+        &BrainIngestConfig {
+            namespace: "tenant_beta".to_string(),
+            include_sessions: false,
+            include_memories: false,
+            include_ocr_asr: false,
+            paths: vec![beta_notes.to_string_lossy().into_owned()],
+            ..BrainIngestConfig::default()
+        },
+    )
+    .expect("ingest tenant_beta corpus");
+
+    let alpha_scopes = ["tenant_alpha".to_string()];
+    let beta_scopes = ["tenant_beta".to_string()];
+    let empty_scopes: &[String] = &[];
+    let wildcard_scopes = ["*".to_string()];
+
+    // 2. Cold-cache scoped guest reads across all four APIs must perform ZERO disk writes
+    //    and strictly isolate tenant_alpha from tenant_beta.
+    assert!(
+        !hippo_dual_graph_path(&paths).exists(),
+        "hippo_dual_graph.json must not exist before unscoped build"
+    );
+    assert!(
+        !synaptic_weights_path(&paths).exists(),
+        "synaptic_weights.json must not exist before plasticity training"
+    );
+    let cold_snapshot = snapshot_store_tree(&paths.root);
+
+    let cold_alpha_graph = load_or_build_hippo_dual_graph_scoped(&paths, Some(alpha_scopes.as_slice()))
+        .expect("cold scoped hippo dual graph read for tenant_alpha");
+    assert!(
+        !cold_alpha_graph.passages.is_empty(),
+        "tenant_alpha scoped dual graph must contain tenant_alpha passages"
+    );
+    assert!(cold_alpha_graph
+        .passages
+        .iter()
+        .all(|p| p.namespace == "tenant_alpha" && !contains_any_marker(&p.preview, BETA_MARKERS)));
+    assert!(cold_alpha_graph
+        .triples
+        .iter()
+        .all(|t| t.namespace == "tenant_alpha"));
+    assert!(cold_alpha_graph.phrases.iter().all(|ph| {
+        ph.namespaces.iter().all(|ns| ns == "tenant_alpha")
+            && !contains_any_marker(&ph.surface, BETA_MARKERS)
+    }));
+    assert!(
+        cold_alpha_graph
+            .stats
+            .namespaces
+            .iter()
+            .all(|ns| ns == "tenant_alpha"),
+        "cold scoped stats must expose only tenant_alpha"
+    );
+
+    let cold_links = predict_links_scoped(
+        &paths,
+        &LinkPredictionQueryRequest {
+            target: Some("SolarisEngine".to_string()),
+            namespace: None,
+            top_k: 10,
+            min_score: None,
+        },
+        Some(alpha_scopes.as_slice()),
+    )
+    .expect("cold scoped link prediction for tenant_alpha");
+    assert!(cold_links.predicted_links.iter().all(|edge| {
+        edge.namespaces.iter().all(|ns| ns == "tenant_alpha")
+            && !contains_any_marker(&edge.surface_a, BETA_MARKERS)
+            && !contains_any_marker(&edge.surface_b, BETA_MARKERS)
+            && edge
+                .shared_witnesses
+                .iter()
+                .all(|w| !contains_any_marker(w, BETA_MARKERS))
+    }));
+    assert!(!contains_any_marker(&cold_links.trace_en, BETA_MARKERS));
+    assert!(!contains_any_marker(&cold_links.trace_th, BETA_MARKERS));
+
+    let cold_plasticity = get_plasticity_stats_scoped(&paths, Some(alpha_scopes.as_slice()))
+        .expect("cold scoped plasticity stats read for tenant_alpha");
+    assert_eq!(cold_plasticity.total_tracked_edges, 0);
+
+    let cold_prospective = predict_next_context_scoped(
+        &paths,
+        &ProspectiveContextRequest {
+            query: "SolarisEngine ChronosCache".to_string(),
+            active_file: Some("src/solaris_engine.rs".to_string()),
+            namespace: None,
+            top_k: 6,
+            include_code_impact: true,
+            include_workflows: true,
+            as_of: None,
+        },
+        Some(alpha_scopes.as_slice()),
+    )
+    .expect("cold scoped prospective context read for tenant_alpha");
+    assert!(cold_prospective
+        .next_hop_passages
+        .iter()
+        .all(|h| h.namespace == "tenant_alpha" && !contains_any_marker(&h.preview, BETA_MARKERS)));
+    assert!(cold_prospective
+        .workflow_and_rule_hints
+        .iter()
+        .all(|h| h.namespace == "tenant_alpha" && !contains_any_marker(&h.detail, BETA_MARKERS)));
+    assert!(
+        cold_prospective
+            .code_blast_hint
+            .as_ref()
+            .is_some_and(|blast| blast.omitted_for_scope && blast.direct_dependents.is_empty()),
+        "scoped guest prospective prefetch must omit repo-global code blast-radius"
+    );
+    assert!(!contains_any_marker(
+        &cold_prospective.anticipatory_brief_en,
+        BETA_MARKERS
+    ));
+    assert!(!contains_any_marker(
+        &cold_prospective.anticipatory_brief_th,
+        BETA_MARKERS
+    ));
+
+    // Fail-closed checks on forbidden scopes and cross-tenant namespace overrides.
+    assert!(
+        load_or_build_hippo_dual_graph_scoped(&paths, Some(empty_scopes)).is_err(),
+        "empty guest scope slice must fail closed"
+    );
+    assert!(
+        get_plasticity_stats_scoped(&paths, Some(wildcard_scopes.as_slice())).is_err(),
+        "wildcard guest scope must fail closed"
+    );
+    assert!(
+        predict_links_scoped(
+            &paths,
+            &LinkPredictionQueryRequest {
+                target: Some("ObsidianVault".to_string()),
+                namespace: Some("tenant_beta".to_string()),
+                top_k: 5,
+                min_score: None,
+            },
+            Some(alpha_scopes.as_slice()),
+        )
+        .is_err(),
+        "cross-tenant namespace override on predict_links_scoped must fail closed"
+    );
+    assert!(
+        predict_next_context_scoped(
+            &paths,
+            &ProspectiveContextRequest {
+                query: "ObsidianVault".to_string(),
+                namespace: Some("tenant_beta".to_string()),
+                ..ProspectiveContextRequest::default()
+            },
+            Some(alpha_scopes.as_slice()),
+        )
+        .is_err(),
+        "cross-tenant namespace override on predict_next_context_scoped must fail closed"
+    );
+
+    assert!(
+        !hippo_dual_graph_path(&paths).exists(),
+        "cold scoped reads must never persist hippo_dual_graph.json"
+    );
+    assert!(
+        !synaptic_weights_path(&paths).exists(),
+        "cold scoped reads must never persist synaptic_weights.json"
+    );
+    assert_eq!(
+        snapshot_store_tree(&paths.root),
+        cold_snapshot,
+        "cold scoped reads across all four APIs must perform zero disk writes"
+    );
+
+    // 3. Unscoped (Master) dual-graph build + Hebbian plasticity training persists both tenants.
+    let master_graph = load_or_build_hippo_dual_graph_scoped(&paths, None)
+        .expect("unscoped master hippo dual graph build");
+    assert!(
+        hippo_dual_graph_path(&paths).is_file(),
+        "unscoped build must persist hippo_dual_graph.json"
+    );
+    let alpha_passage_id = master_graph
+        .passages
+        .iter()
+        .find(|p| p.namespace == "tenant_alpha")
+        .map(|p| p.id.clone())
+        .expect("unscoped graph must contain a tenant_alpha passage");
+    let beta_passage_id = master_graph
+        .passages
+        .iter()
+        .find(|p| p.namespace == "tenant_beta")
+        .map(|p| p.id.clone())
+        .expect("unscoped graph must contain a tenant_beta passage");
+    assert!(master_graph
+        .stats
+        .namespaces
+        .iter()
+        .any(|ns| ns == "tenant_alpha"));
+    assert!(master_graph
+        .stats
+        .namespaces
+        .iter()
+        .any(|ns| ns == "tenant_beta"));
+
+    let train_summary = train_plasticity_from_store(
+        &paths,
+        &PlasticityTrainRequest {
+            namespace: None,
+            decay_only: false,
+            signals: vec![
+                PlasticitySignal {
+                    src_id: "phrase:chronoscache".to_string(),
+                    dst_id: alpha_passage_id.clone(),
+                    direction: PlasticityDirection::Ltp,
+                    strength: 0.85,
+                    namespace: "tenant_alpha".to_string(),
+                    reason: "verified_alpha_hit".to_string(),
+                },
+                PlasticitySignal {
+                    src_id: "phrase:nebulaqueue".to_string(),
+                    dst_id: alpha_passage_id,
+                    direction: PlasticityDirection::Ltd,
+                    strength: 0.55,
+                    namespace: "tenant_alpha".to_string(),
+                    reason: "stale_alpha_hit".to_string(),
+                },
+                PlasticitySignal {
+                    src_id: "phrase:secretbetasentinel".to_string(),
+                    dst_id: beta_passage_id,
+                    direction: PlasticityDirection::Ltp,
+                    strength: 0.90,
+                    namespace: "tenant_beta".to_string(),
+                    reason: "verified_beta_hit".to_string(),
+                },
+            ],
+            config: None,
+        },
+    )
+    .expect("train Hebbian plasticity signals across tenant_alpha and tenant_beta");
+    assert!(train_summary.persisted);
+    assert_eq!(train_summary.total_tracked_edges, 3);
+    assert!(
+        synaptic_weights_path(&paths).is_file(),
+        "plasticity training must persist synaptic_weights.json"
+    );
+
+    let master_plasticity = get_plasticity_stats_scoped(&paths, None)
+        .expect("unscoped master plasticity stats read");
+    assert_eq!(master_plasticity.total_tracked_edges, 3);
+    assert_eq!(master_plasticity.potentiated_edges, 2);
+    assert_eq!(master_plasticity.depressed_edges, 1);
+
+    // 4. Warm-cache scoped guest reads across all four APIs enforce strict bidirectional
+    //    tenant boundaries with ZERO disk writes.
+    let warm_snapshot = snapshot_store_tree(&paths.root);
+
+    let warm_alpha_graph = load_or_build_hippo_dual_graph_scoped(&paths, Some(alpha_scopes.as_slice()))
+        .expect("warm scoped dual graph read for tenant_alpha");
+    assert!(!warm_alpha_graph.passages.is_empty());
+    assert!(warm_alpha_graph
+        .passages
+        .iter()
+        .all(|p| p.namespace == "tenant_alpha" && !contains_any_marker(&p.preview, BETA_MARKERS)));
+    assert!(warm_alpha_graph
+        .phrases
+        .iter()
+        .all(|ph| !contains_any_marker(&ph.surface, BETA_MARKERS)));
+
+    let warm_beta_graph = load_or_build_hippo_dual_graph_scoped(&paths, Some(beta_scopes.as_slice()))
+        .expect("warm scoped dual graph read for tenant_beta");
+    assert!(!warm_beta_graph.passages.is_empty());
+    assert!(warm_beta_graph
+        .passages
+        .iter()
+        .all(|p| p.namespace == "tenant_beta" && !contains_any_marker(&p.preview, ALPHA_MARKERS)));
+    assert!(warm_beta_graph
+        .phrases
+        .iter()
+        .all(|ph| !contains_any_marker(&ph.surface, ALPHA_MARKERS)));
+
+    let warm_alpha_links = predict_links_scoped(
+        &paths,
+        &LinkPredictionQueryRequest {
+            target: None,
+            namespace: None,
+            top_k: 15,
+            min_score: None,
+        },
+        Some(alpha_scopes.as_slice()),
+    )
+    .expect("warm scoped global link prediction for tenant_alpha");
+    assert!(warm_alpha_links.predicted_links.iter().all(|edge| {
+        edge.namespaces.iter().all(|ns| ns == "tenant_alpha")
+            && !contains_any_marker(&edge.surface_a, BETA_MARKERS)
+            && !contains_any_marker(&edge.surface_b, BETA_MARKERS)
+    }));
+    assert!(!contains_any_marker(&warm_alpha_links.trace_en, BETA_MARKERS));
+
+    let foreign_link_probe = predict_links_scoped(
+        &paths,
+        &LinkPredictionQueryRequest {
+            target: Some("SecretBetaSentinel".to_string()),
+            namespace: None,
+            top_k: 10,
+            min_score: None,
+        },
+        Some(alpha_scopes.as_slice()),
+    )
+    .expect("foreign target probe in tenant_alpha link prediction must stay empty");
+    assert!(
+        foreign_link_probe.predicted_links.is_empty(),
+        "tenant_alpha guest probing tenant_beta phrase must receive zero predicted links"
+    );
+    assert!(!contains_any_marker(
+        &foreign_link_probe.trace_en,
+        &["obsidianvault", "phantomledger", "vortexbridge"]
+    ));
+
+    let alpha_plasticity = get_plasticity_stats_scoped(&paths, Some(alpha_scopes.as_slice()))
+        .expect("warm scoped plasticity stats for tenant_alpha");
+    assert_eq!(alpha_plasticity.total_tracked_edges, 2);
+    assert_eq!(alpha_plasticity.potentiated_edges, 1);
+    assert_eq!(alpha_plasticity.depressed_edges, 1);
+    assert_eq!(alpha_plasticity.total_ltp_events, 1);
+    assert_eq!(alpha_plasticity.total_ltd_events, 1);
+    assert!(alpha_plasticity
+        .top_potentiated
+        .iter()
+        .chain(alpha_plasticity.top_depressed.iter())
+        .all(|edge| {
+            edge.namespace == "tenant_alpha" && !contains_any_marker(&edge.edge_key, BETA_MARKERS)
+        }));
+
+    let beta_plasticity = get_plasticity_stats_scoped(&paths, Some(beta_scopes.as_slice()))
+        .expect("warm scoped plasticity stats for tenant_beta");
+    assert_eq!(beta_plasticity.total_tracked_edges, 1);
+    assert_eq!(beta_plasticity.potentiated_edges, 1);
+    assert_eq!(beta_plasticity.depressed_edges, 0);
+    assert_eq!(beta_plasticity.total_ltp_events, 1);
+    assert_eq!(beta_plasticity.total_ltd_events, 0);
+    assert!(beta_plasticity
+        .top_potentiated
+        .iter()
+        .chain(beta_plasticity.top_depressed.iter())
+        .all(|edge| {
+            edge.namespace == "tenant_beta" && !contains_any_marker(&edge.edge_key, ALPHA_MARKERS)
+        }));
+
+    let warm_alpha_prospective = predict_next_context_scoped(
+        &paths,
+        &ProspectiveContextRequest {
+            query: "SolarisEngine ChronosCache".to_string(),
+            active_file: Some("src/solaris_engine.rs".to_string()),
+            namespace: None,
+            top_k: 6,
+            include_code_impact: true,
+            include_workflows: true,
+            as_of: None,
+        },
+        Some(alpha_scopes.as_slice()),
+    )
+    .expect("warm scoped prospective context for tenant_alpha");
+    assert!(warm_alpha_prospective
+        .next_hop_passages
+        .iter()
+        .all(|h| h.namespace == "tenant_alpha" && !contains_any_marker(&h.preview, BETA_MARKERS)));
+    assert!(warm_alpha_prospective
+        .predicted_latent_links
+        .iter()
+        .all(|l| l.namespaces.iter().all(|ns| ns == "tenant_alpha")));
+    assert!(warm_alpha_prospective
+        .decision_warnings
+        .iter()
+        .all(|w| !contains_any_marker(&w.title, BETA_MARKERS)
+            && !contains_any_marker(&w.summary, BETA_MARKERS)));
+    assert!(warm_alpha_prospective
+        .workflow_and_rule_hints
+        .iter()
+        .all(|h| h.namespace == "tenant_alpha" && !contains_any_marker(&h.detail, BETA_MARKERS)));
+    assert!(!contains_any_marker(
+        &warm_alpha_prospective.anticipatory_brief_en,
+        BETA_MARKERS
+    ));
+    assert!(!contains_any_marker(
+        &warm_alpha_prospective.anticipatory_brief_th,
+        BETA_MARKERS
+    ));
+
+    let warm_beta_prospective = predict_next_context_scoped(
+        &paths,
+        &ProspectiveContextRequest {
+            query: "ObsidianVault SecretBetaSentinel".to_string(),
+            active_file: Some("src/obsidian_vault.rs".to_string()),
+            namespace: None,
+            top_k: 6,
+            include_code_impact: true,
+            include_workflows: true,
+            as_of: None,
+        },
+        Some(beta_scopes.as_slice()),
+    )
+    .expect("warm scoped prospective context for tenant_beta");
+    assert!(warm_beta_prospective
+        .next_hop_passages
+        .iter()
+        .all(|h| h.namespace == "tenant_beta" && !contains_any_marker(&h.preview, ALPHA_MARKERS)));
+    assert!(warm_beta_prospective
+        .predicted_latent_links
+        .iter()
+        .all(|l| l.namespaces.iter().all(|ns| ns == "tenant_beta")));
+    assert!(warm_beta_prospective
+        .decision_warnings
+        .iter()
+        .all(|w| !contains_any_marker(&w.title, ALPHA_MARKERS)
+            && !contains_any_marker(&w.summary, ALPHA_MARKERS)));
+    assert!(warm_beta_prospective
+        .workflow_and_rule_hints
+        .iter()
+        .all(|h| h.namespace == "tenant_beta" && !contains_any_marker(&h.detail, ALPHA_MARKERS)));
+    assert!(
+        warm_beta_prospective
+            .code_blast_hint
+            .as_ref()
+            .is_some_and(|blast| blast.omitted_for_scope && blast.direct_dependents.is_empty()),
+        "tenant_beta guest must also have repo-global code blast-radius omitted"
+    );
+    assert!(!contains_any_marker(
+        &warm_beta_prospective.anticipatory_brief_en,
+        ALPHA_MARKERS
+    ));
+    assert!(!contains_any_marker(
+        &warm_beta_prospective.anticipatory_brief_th,
+        ALPHA_MARKERS
+    ));
+
+    assert_eq!(
+        snapshot_store_tree(&paths.root),
+        warm_snapshot,
+        "warm scoped guest reads across all four APIs must perform zero disk writes"
     );
 }

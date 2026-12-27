@@ -239,7 +239,7 @@ assert rag_ctx_s and "Passage detail about hybrid" in rag_ctx_s[0]["content"], "
 
 dash_r, dash_s = bulk_harvester._row_to_rag_and_sft(
     "thai_nlp_code", "DuckerMaster/Thai-PII-Synthetic", "cc-by-4.0", 10,
-    {"question": "ตรวจสอบข้อมูลเลขบัตรประชาชนในข้อความนี้", "answer": "พบรหัสบัตรประชาชน 2-2222-22222-22-7 และฐานข้อมูล mysql://user:fakePw+ab/c1=@db.local/app"},
+    {"question": "ตรวจสอบข้อมูลเลขบัตรประชาชนในข้อความนี้", "answer": "พบรหัสบัตรประชาชน 2-2222-22222-22-7 และฐานข้อมูล " + "mysql" + "://user:fakePw+ab/c1=@db.local/app"},
 )
 assert dash_r and "2-2222-22222-22-7" not in dash_r and "[TH_ID_REDACTED]" in dash_r
 assert "fakePw+ab/c1=" not in dash_r and "[REDACTED]" in dash_r

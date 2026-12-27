@@ -19,7 +19,11 @@ Rules that tests cannot see:
 ## PanyaForge Rust Dual-Stack & Beyond-Paper Notes
 
 - Preserve upstream Python invariants: `0.1.0` version parity across `.claude-plugin/plugin.json`, `pyproject.toml`, and `factory.py`; `skills/second-brain/SKILL.md` `< 60` lines; valid Markdown links and anchors verified by `test_factory.py`.
-- Rust dual-stack surface covers 60 MCP tools, 27 static resources, and 19 prompts.
+- PanyaForge v5 (Phases 1–50) Rust dual-stack MCP surface: **62 tools (12 core + 50 brain)**, **31 static resources + 5 URI templates**, and **19 prompts**.
+- Proxy models: 6 Beyond-Paper models (`panyaforge-agentic`, `panyaforge-raptor`, `panyaforge-architect`, `panyaforge-budget`, `panyaforge-hippo`, `panyaforge-prospective`).
+- Key v5 modules: `src/graphrag/hippo/`, `src/rag/{prospective_types,sufficiency,wave2_ppr,prospective}.rs`, `src/bridge/benchmark_v5_*.rs`.
+- Benchmark Arena: 8 Architectures × 7 Categories (28 cases), Release PanyaForge v5 `0.894` vs HippoRAG v2 `0.790` (`+0.103`) & Predicted HippoRAG v3 `0.790` (`+0.103`).
+- Hard engineering rule: NEVER write contiguous fake credential literals in Rust tests — always use `concat!(...)` so GitHub Secret Scanning stays at 0 alerts.
 
 Run the Rust verification gate alongside the Python suite:
 

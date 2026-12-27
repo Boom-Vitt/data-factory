@@ -10,13 +10,19 @@
 //! 5. `verify_answer_scoped` enforces fail-closed guest namespace isolation (`Some(&[])` and
 //!    cross-namespace isolation) and secret redaction in returned claims.
 
-use panyaforge::brain::ingest::ingest_brain;
+use chrono::Utc;
+use panyaforge::brain::ingest::{ingest_brain, load_chunks};
 use panyaforge::brain::memory::remember;
 use panyaforge::brain::types::{BrainIngestConfig, MemoryKind, RememberRequest};
 use panyaforge::bridge::flywheel::{
     list_retrieval_feedback, log_verification_failures_as_feedback, FeedbackKind,
 };
 use panyaforge::config::StorePaths;
+use panyaforge::graphrag::hippo::{
+    apply_plasticity_signals, build_and_save_hippo_dual_graph,
+    extract_verification_plasticity_signals, passage_node_id, synaptic_edge_multiplier,
+    PlasticityConfig, PlasticityDirection, SynapticWeightStore,
+};
 use panyaforge::rag::index_brain;
 use panyaforge::rag::verifier::{
     extract_inline_citations, split_atomic_claims, verify_answer_against_passages,
@@ -605,4 +611,167 @@ fn e2e_verify_answer_scoped_enforces_guest_isolation_and_secret_redaction() {
         !probe_json.contains(FAKE_OPENAI_KEY) && !probe_json.contains("sk-live-"),
         "personal API key must never leak to work-scoped guest: {probe_json}"
     );
+}
+
+#[test]
+fn e2e_phase49_verifier_report_drives_hebbian_ltp_and_ltd() {
+    let (dir, paths) = setup_store();
+
+    let docs_dir = dir.path().join("docs");
+    write_note(
+        &docs_dir.join("kraitvault_policy.md"),
+        "# KraitVault Key Rotation Policy\n\n\
+         [[KraitVault]] rotates [[Ed25519]] keys every 14 days on port 9443.\n",
+    );
+    write_note(
+        &docs_dir.join("legacy_mongo_guide.md"),
+        "# Legacy PaymentService MongoDB Guide\n\n\
+         [[PaymentService]] previously deployed [[MongoDB]] 5.0 in legacy clusters.\n",
+    );
+
+    ingest_dir_into_namespace(&paths, &docs_dir, "work");
+    remember_standing_rule(
+        &paths,
+        "work",
+        "PaymentService Production Database Rule",
+        "Never use MongoDB in production; PaymentService migrated from MongoDB to PostgreSQL 17.",
+    );
+
+    let graph = build_and_save_hippo_dual_graph(&paths)
+        .expect("build dual-graph for verifier plasticity bridge");
+
+    let chunks = load_chunks(&paths).expect("load ingested chunks for evidence passages");
+    let grounded_chunk = chunks
+        .iter()
+        .find(|c| c.text.contains("KraitVault") && c.text.contains("9443"))
+        .expect("locate grounded KraitVault chunk");
+    let contradicted_chunk = chunks
+        .iter()
+        .find(|c| c.text.contains("PaymentService") && c.text.contains("MongoDB"))
+        .expect("locate legacy MongoDB chunk");
+
+    let grounded_passage_id = passage_node_id(&grounded_chunk.id);
+    let contradicted_passage_id = passage_node_id(&contradicted_chunk.id);
+
+    let passages = vec![
+        EvidencePassage {
+            index: 1,
+            chunk_id: Some(grounded_chunk.id.clone()),
+            title: Some("KraitVault Key Rotation Policy".to_string()),
+            text: "KraitVault rotates Ed25519 keys every 14 days on port 9443.".to_string(),
+        },
+        EvidencePassage {
+            index: 2,
+            chunk_id: Some(contradicted_chunk.id.clone()),
+            title: Some("Legacy PaymentService MongoDB Guide".to_string()),
+            text: "PaymentService previously deployed MongoDB 5.0 in legacy clusters.".to_string(),
+        },
+    ];
+
+    let candidate = "KraitVault rotates Ed25519 keys every 14 days on port 9443 [1]. \
+                     Deploy MongoDB 5.0 for PaymentService in production [2].";
+
+    let report = verify_answer_scoped(
+        &paths,
+        VerifyAnswerRequest {
+            answer: candidate.to_string(),
+            query: Some(
+                "How do KraitVault key rotation and PaymentService database deployment work?"
+                    .to_string(),
+            ),
+            namespace: Some("work".to_string()),
+            passages: passages.clone(),
+            top_k: 6,
+            check_standing_rules: true,
+        },
+        None,
+    )
+    .expect("scoped verification of grounded claim plus standing-rule contradiction");
+
+    assert_valid_report_invariants("phase49 verifier plasticity report", &report);
+    assert_eq!(
+        report.total_claims, 2,
+        "expected exactly 2 atomic claims, got {report:?}"
+    );
+    assert_eq!(
+        report.supported_claims, 1,
+        "expected 1 grounded supported claim, got {report:?}"
+    );
+    assert_eq!(
+        report.contradicted_claims, 1,
+        "expected 1 standing-rule contradicted claim, got {report:?}"
+    );
+    assert_eq!(
+        report.verdict, "hallucination_risk",
+        "standing-rule contradiction must trigger verdict == 'hallucination_risk', got {report:?}"
+    );
+
+    let signals = extract_verification_plasticity_signals(&graph, &report, &passages, "work");
+    let ltp_signals: Vec<_> = signals
+        .iter()
+        .filter(|s| s.direction == PlasticityDirection::Ltp)
+        .collect();
+    let ltd_signals: Vec<_> = signals
+        .iter()
+        .filter(|s| s.direction == PlasticityDirection::Ltd)
+        .collect();
+
+    assert!(
+        !ltp_signals.is_empty(),
+        "supported claim must produce Hebbian LTP plasticity signals"
+    );
+    assert!(
+        !ltd_signals.is_empty(),
+        "standing-rule contradiction must produce Hebbian LTD plasticity signals"
+    );
+    assert!(
+        ltp_signals
+            .iter()
+            .all(|s| s.src_id == grounded_passage_id && s.reason == "verifier_supported"),
+        "LTP signals must target grounded passage with verifier_supported reason: {ltp_signals:?}"
+    );
+    assert!(
+        ltd_signals
+            .iter()
+            .all(|s| s.src_id == contradicted_passage_id && s.reason == "verifier_contradicted"),
+        "LTD signals must target contradicted passage with verifier_contradicted reason: {ltd_signals:?}"
+    );
+
+    let mut store = SynapticWeightStore::default();
+    let summary = apply_plasticity_signals(
+        &mut store,
+        &signals,
+        &PlasticityConfig::default(),
+        Utc::now(),
+    );
+    assert_eq!(
+        summary.ltp_updates,
+        ltp_signals.len(),
+        "every LTP signal must be applied: {summary:?}"
+    );
+    assert_eq!(
+        summary.ltd_updates,
+        ltd_signals.len(),
+        "every LTD signal must be applied: {summary:?}"
+    );
+
+    for sig in &ltp_signals {
+        let mult = synaptic_edge_multiplier(&store, Some("work"), &sig.src_id, &sig.dst_id, None);
+        assert!(
+            mult > 1.0,
+            "grounded edge ({} <-> {}) must potentiate (> 1.0), got {mult}",
+            sig.src_id,
+            sig.dst_id
+        );
+    }
+
+    for sig in &ltd_signals {
+        let mult = synaptic_edge_multiplier(&store, Some("work"), &sig.src_id, &sig.dst_id, None);
+        assert!(
+            mult < 1.0,
+            "contradicted edge ({} <-> {}) must depress (< 1.0), got {mult}",
+            sig.src_id,
+            sig.dst_id
+        );
+    }
 }

@@ -174,3 +174,30 @@ Studio UI v4 and the Hub API enforce license visibility and distillation-taint c
   - `pill-dim` — unrecognized or missing license metadata
 - **On-Demand License Gate (`POST /api/hf/license-check`)**: validates `repo_id`, optional `card_license`, and `card_tags` (rejecting NUL/control characters and oversized inputs) and evaluates them via `check_hf_repo_license_safety()` (`src/corpus/license_gate.rs`).
 - **Studio UI v4 Governance Banner (`#hf-license-badge`)**: displays the `normalized_license`, `LicenseTier` (`free_commercial`, `share_alike`, `non_commercial`, `rag_only`, `quarantined`, `unknown`), explicit `allowed_for_training` and `allowed_for_rag` pills, bilingual rationale (`reason_en` / `reason_th`), and a high-visibility alert whenever `distillation_taint_risk` is flagged (e.g. ShareGPT or GPT-4 synthetic taint blocked from commercial weight training).
+
+---
+
+## 6. PanyaForge v5 Note: Pairing Local Models with `panyaforge-hippo` & `panyaforge-prospective`
+
+> **หมายเหตุ PanyaForge v5:** โมเดล HuggingFace ที่ดาวน์โหลดลงเครื่อง (เช่น ใน `~/.panyaforge/models`, `legacy_mlx` หรือ `hf_cache`) เมื่อเปิดเสิร์ฟผ่าน `panyaforge serve-model` สามารถจับคู่เป็น Upstream LLM ให้กับ Virtual Model รุ่น v5 บน OpenAI-compatible proxy (`/v1/chat/completions`) ได้ทันทีโดยตั้ง `"upstream_base_url": "auto"`
+
+Any local HuggingFace checkpoint downloaded via `panyaforge hf download` (or discovered by `panyaforge hf local`) and served locally with `panyaforge serve-model` pairs directly as the upstream LLM behind PanyaForge v5's OpenAI-compatible proxy (`GET /v1/models`, `POST /v1/chat/completions`):
+
+- **`panyaforge-hippo`** (`hippo` strategy) — **Neuro-Hippocampal Wave-2 Inhibitory Dual-Graph PPR** retrieval proxy: injects dual-graph Personalized PageRank context before forwarding to your locally served HuggingFace model.
+- **`panyaforge-prospective`** (`prospective` strategy) — **Prospective Anticipatory Next-Hop Context Prefetch** proxy: prefetches anticipatory next-hop context before forwarding to your locally served HuggingFace model.
+
+```bash
+# 1. Serve a locally downloaded HuggingFace model (writes deployments/serve_*.json for auto-discovery)
+panyaforge serve-model --engine mlx --model ~/.panyaforge/models/scb10x--typhoon2.1-gemma3-4b --port 8080
+
+# 2. Query PanyaForge v5 proxy with automatic local upstream discovery (or swap model to "panyaforge-prospective")
+curl -s http://127.0.0.1:7860/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "panyaforge-hippo",
+    "upstream_base_url": "auto",
+    "messages": [{"role": "user", "content": "Summarize the latest architecture decisions."}]
+  }'
+```
+
+Both virtual models enforce strict tenant scoping (`handle_chat_completions_scoped`), perform zero disk writes on read-only/guest proxy calls, and inherit PanyaForge's loopback-only SSRF guard by default. For full engine setup across all 9 local backends, `"auto"` discovery rules, and proxy SSRF hardening, see the [Multi-Platform Inference & Serving Guide (`MULTI_PLATFORM_SERVING.md`)](./MULTI_PLATFORM_SERVING.md).
