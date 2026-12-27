@@ -123,6 +123,12 @@ pub fn resources_list() -> Value {
                 "mimeType": MIME_JSON
             },
             {
+                "uri": "panyaforge://brain/rag/prospective-readiness",
+                "name": "Prospective Prefetch & Wave-2 Readiness",
+                "description": "Scoped readiness summary for Prospective Prefetch and Wave-2 dual-graph, Hebbian plasticity, and code-impact accelerators (zero disk writes for ReadOnly guests).",
+                "mimeType": MIME_JSON
+            },
+            {
                 "uri": "panyaforge://brain/memories",
                 "name": "Active Explicit Memories",
                 "description": "All active explicit memories across namespaces",
@@ -391,6 +397,9 @@ fn read_resource_inner(
         }
         "brain/graph/plasticity" => {
             return read_graph_plasticity(paths, uri, allowed_scopes);
+        }
+        "brain/rag/prospective-readiness" => {
+            return read_rag_prospective_readiness(paths, uri, allowed_scopes);
         }
         "brain/memories" => return read_all_memories(paths, uri, allowed_scopes),
         "brain/memories/markdown" => return read_memories_markdown(paths, uri, allowed_scopes),
@@ -1204,6 +1213,40 @@ fn read_graph_plasticity(
     json_resource(uri, payload)
 }
 
+fn read_rag_prospective_readiness(
+    paths: &StorePaths,
+    uri: &str,
+    allowed_scopes: Option<&[String]>,
+) -> std::result::Result<Value, String> {
+    let effective_scopes = crate::brain::tokens::narrow_scopes(None, allowed_scopes)
+        .map_err(|e| format!("failed to validate prospective-readiness scopes: {e}"))?;
+    let dual_graph_persisted = crate::graphrag::hippo::hippo_dual_graph_path(paths).exists();
+    let synaptic_weights_persisted =
+        crate::graphrag::hippo::synaptic_weights_path(paths).exists();
+    let plasticity_stats = crate::graphrag::hippo::get_plasticity_stats_scoped(
+        paths,
+        effective_scopes.as_deref(),
+    )
+    .map_err(|e| format!("failed to compute prospective-readiness plasticity stats: {e}"))?;
+    let code_impact_available = effective_scopes.is_none()
+        && crate::graphrag::code_impact::load_code_impact(paths)
+            .ok()
+            .flatten()
+            .is_some();
+
+    let payload = json!({
+        "ok": true,
+        "wave2_ready": true,
+        "prospective_ready": true,
+        "dual_graph_persisted": dual_graph_persisted,
+        "synaptic_weights_persisted": synaptic_weights_persisted,
+        "tracked_synaptic_edges": plasticity_stats.total_tracked_edges,
+        "code_impact_available": code_impact_available,
+        "scoped_guest": effective_scopes.is_some(),
+    });
+    json_resource(uri, payload)
+}
+
 fn read_all_memories(
     paths: &StorePaths,
     uri: &str,
@@ -1997,7 +2040,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 30);
+        assert_eq!(resources.len(), 31);
 
         let expected_static = [
             ("panyaforge://brain/overview", MIME_JSON),
@@ -2010,6 +2053,7 @@ mod tests {
             ("panyaforge://brain/graph/hippo-stats", MIME_JSON),
             ("panyaforge://brain/graph/predicted-links", MIME_JSON),
             ("panyaforge://brain/graph/plasticity", MIME_JSON),
+            ("panyaforge://brain/rag/prospective-readiness", MIME_JSON),
             ("panyaforge://brain/memories", MIME_JSON),
             ("panyaforge://brain/memories/markdown", MIME_MARKDOWN),
             ("panyaforge://brain/memory-stats", MIME_JSON),
@@ -2505,6 +2549,24 @@ mod tests {
         assert!(plasticity_json["top_depressed"].is_array());
         assert!(plasticity_json["trace_en"].is_string());
         assert!(plasticity_json["trace_th"].is_string());
+        assert!(!graphrag::hippo::synaptic_weights_path(&paths).exists());
+
+        // 31. brain/rag/prospective-readiness (read-only, zero disk writes)
+        let prospective_res =
+            read_resource(&paths, "panyaforge://brain/rag/prospective-readiness").unwrap();
+        let prospective_json = parse_json_content(
+            &prospective_res,
+            "panyaforge://brain/rag/prospective-readiness",
+        );
+        assert_eq!(prospective_json["ok"], true);
+        assert_eq!(prospective_json["wave2_ready"], true);
+        assert_eq!(prospective_json["prospective_ready"], true);
+        assert_eq!(prospective_json["dual_graph_persisted"], false);
+        assert_eq!(prospective_json["synaptic_weights_persisted"], false);
+        assert_eq!(prospective_json["tracked_synaptic_edges"], 0);
+        assert_eq!(prospective_json["code_impact_available"], false);
+        assert_eq!(prospective_json["scoped_guest"], false);
+        assert!(!graphrag::hippo_dual_graph_path(&paths).exists());
         assert!(!graphrag::hippo::synaptic_weights_path(&paths).exists());
     }
 
@@ -5354,7 +5416,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 30);
+        assert_eq!(resources.len(), 31);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -5425,7 +5487,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 30);
+        assert_eq!(resources.len(), 31);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -5542,7 +5604,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 30);
+        assert_eq!(resources.len(), 31);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -5721,7 +5783,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 30);
+        assert_eq!(resources.len(), 31);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -5957,12 +6019,12 @@ mod tests {
         let workflows_uri = "panyaforge://brain/workflows";
         let gaps_uri = "panyaforge://brain/gaps";
 
-        // 1. Static resource catalog metadata (30 static resources)
+        // 1. Static resource catalog metadata (31 static resources)
         let list = resources_list();
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 30);
+        assert_eq!(resources.len(), 31);
 
         let wf_entry = resources
             .iter()
@@ -6238,12 +6300,12 @@ mod tests {
         );
         assert!(over_err.len() < 256, "oversized error too long: {over_err}");
 
-        // 2. ALL 30 static resources must fail closed cleanly on empty-scope & blank-scope guests
+        // 2. ALL 31 static resources must fail closed cleanly on empty-scope & blank-scope guests
         let list = resources_list();
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 30, "expected exactly 30 static resources");
+        assert_eq!(resources.len(), 31, "expected exactly 31 static resources");
 
         for entry in resources {
             let uri = entry["uri"]
@@ -6359,12 +6421,12 @@ mod tests {
 
         let uri = "panyaforge://brain/graph/hippo-stats";
 
-        // 1. Static resource catalog metadata (30 static resources)
+        // 1. Static resource catalog metadata (31 static resources)
         let list = resources_list();
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 30);
+        assert_eq!(resources.len(), 31);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -6676,12 +6738,12 @@ mod tests {
 
         let uri = "panyaforge://brain/graph/predicted-links";
 
-        // 1. Static resource catalog metadata (30 static resources)
+        // 1. Static resource catalog metadata (31 static resources)
         let list = resources_list();
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 30);
+        assert_eq!(resources.len(), 31);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -6847,12 +6909,12 @@ mod tests {
 
         let uri = "panyaforge://brain/graph/plasticity";
 
-        // 1. Static resource catalog metadata (30 static resources)
+        // 1. Static resource catalog metadata (31 static resources)
         let list = resources_list();
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 30);
+        assert_eq!(resources.len(), 31);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -7028,6 +7090,191 @@ mod tests {
             let err = read_resource_scoped(&seeded_paths, uri, guest).unwrap_err();
             assert!(err.contains("forbidden"), "unexpected err: {err}");
             assert_eq!(std::fs::read(&store_path).unwrap(), before_bytes);
+        }
+    }
+
+    #[test]
+    fn test_phase46_prospective_readiness_resource_scoped_zero_writes() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        std::fs::create_dir_all(&paths.brain).unwrap();
+
+        let uri = "panyaforge://brain/rag/prospective-readiness";
+
+        // 1. Static resource catalog metadata (31 static resources)
+        let list = resources_list();
+        let resources = list["resources"]
+            .as_array()
+            .expect("resources must be an array");
+        assert_eq!(resources.len(), 31);
+        let entry = resources
+            .iter()
+            .find(|r| r["uri"] == uri)
+            .expect("missing prospective-readiness static resource");
+        assert_eq!(entry["name"], "Prospective Prefetch & Wave-2 Readiness");
+        assert!(!entry["description"].as_str().unwrap_or_default().is_empty());
+        assert_eq!(entry["mimeType"], MIME_JSON);
+
+        assert!(!paths.graph.exists());
+        assert!(!graphrag::hippo::hippo_dual_graph_path(&paths).exists());
+        assert!(!graphrag::hippo::synaptic_weights_path(&paths).exists());
+
+        let guest_work = AuthContext::Guest {
+            token_id: "tok-p46-work".to_string(),
+            label: "work-only".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_upper = AuthContext::Guest {
+            token_id: "tok-p46-work-upper".to_string(),
+            label: "work-upper".to_string(),
+            scopes: vec!["WORK".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_empty = AuthContext::Guest {
+            token_id: "tok-p46-empty".to_string(),
+            label: "empty".to_string(),
+            scopes: Vec::new(),
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_blank = AuthContext::Guest {
+            token_id: "tok-p46-blank".to_string(),
+            label: "blank".to_string(),
+            scopes: vec!["   ".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+
+        // 2. Empty store: LocalOpen, Master, and scoped ReadOnly guest succeed with ZERO disk writes
+        for (auth, expected_scoped) in [
+            (&AuthContext::LocalOpen, false),
+            (&AuthContext::Master, false),
+            (&guest_work, true),
+        ] {
+            let res = read_resource_scoped(&paths, uri, auth).unwrap();
+            let payload = parse_json_content(&res, uri);
+            assert_eq!(payload["ok"], true);
+            assert_eq!(payload["wave2_ready"], true);
+            assert_eq!(payload["prospective_ready"], true);
+            assert_eq!(payload["dual_graph_persisted"], false);
+            assert_eq!(payload["synaptic_weights_persisted"], false);
+            assert_eq!(payload["tracked_synaptic_edges"], 0);
+            assert_eq!(payload["code_impact_available"], false);
+            assert_eq!(payload["scoped_guest"], expected_scoped);
+            assert!(!paths.graph.exists());
+            assert!(!graphrag::hippo::hippo_dual_graph_path(&paths).exists());
+            assert!(!graphrag::hippo::synaptic_weights_path(&paths).exists());
+        }
+
+        // Empty-scope & blank-scope guests fail closed on empty store with ZERO disk writes
+        for guest in [&guest_empty, &guest_blank] {
+            let err = read_resource_scoped(&paths, uri, guest).unwrap_err();
+            assert!(err.contains("forbidden"), "unexpected err: {err}");
+            assert!(!paths.graph.exists());
+        }
+
+        // 3. Seeded store with dual-graph artifact, scoped synaptic weights, and repo-global code_impact
+        let seeded_dir = tempdir().unwrap();
+        let seeded_paths = StorePaths::from_root(seeded_dir.path().to_path_buf());
+        std::fs::create_dir_all(&seeded_paths.graph).unwrap();
+
+        let dual_graph_path = graphrag::hippo::hippo_dual_graph_path(&seeded_paths);
+        atomic_write(&dual_graph_path, b"{}").unwrap();
+        let dual_before = std::fs::read(&dual_graph_path).unwrap();
+
+        let mut edges = BTreeMap::new();
+        for (ns, a, b, multiplier) in [
+            ("work", "phrase:prefetch_a", "passage:chk-w1", 1.40),
+            ("work", "phrase:prefetch_b", "passage:chk-w2", 0.75),
+            ("secret", "phrase:secret_x", "passage:chk-s1", 1.95),
+        ] {
+            let (edge_key, node_a, node_b) =
+                graphrag::hippo::canonical_synaptic_edge_key(ns, a, b);
+            edges.insert(
+                edge_key.clone(),
+                graphrag::hippo::SynapticEdgeRecord {
+                    edge_key,
+                    node_a,
+                    node_b,
+                    namespace: ns.to_string(),
+                    multiplier,
+                    ltp_count: 1,
+                    ltd_count: 0,
+                    last_updated: "2026-12-27T05:15:00Z".to_string(),
+                    last_reason: "phase46_seed".to_string(),
+                },
+            );
+        }
+        let store = graphrag::hippo::SynapticWeightStore {
+            version: graphrag::hippo::SYNAPTIC_WEIGHT_STORE_VERSION,
+            updated_at: "2026-12-27T05:15:00Z".to_string(),
+            total_ltp_events: 3,
+            total_ltd_events: 0,
+            total_decay_runs: 0,
+            edges,
+        };
+        let weights_path = graphrag::hippo::synaptic_weights_path(&seeded_paths);
+        atomic_write(&weights_path, &serde_json::to_vec(&store).unwrap()).unwrap();
+        let weights_before = std::fs::read(&weights_path).unwrap();
+
+        let code_impact_index = crate::graphrag::code_impact::CodeImpactIndex {
+            version: 1,
+            built_at: "2026-12-27T05:15:00Z".to_string(),
+            root_dir: Some("/repo/private-topology".to_string()),
+            files_indexed: vec!["src/lib.rs".to_string()],
+            symbols: Vec::new(),
+            edges: Vec::new(),
+            routes: Vec::new(),
+            mcp_tools: Vec::new(),
+        };
+        crate::graphrag::code_impact::save_code_impact(&seeded_paths, &code_impact_index).unwrap();
+        let code_impact_path = crate::graphrag::code_impact::code_impact_path(&seeded_paths);
+        let code_impact_before = std::fs::read(&code_impact_path).unwrap();
+
+        // 4. Unscoped LocalOpen & Master see all 3 tracked edges and code_impact_available = true
+        for auth in [&AuthContext::LocalOpen, &AuthContext::Master] {
+            let res = read_resource_scoped(&seeded_paths, uri, auth).unwrap();
+            let payload = parse_json_content(&res, uri);
+            assert_eq!(payload["ok"], true);
+            assert_eq!(payload["wave2_ready"], true);
+            assert_eq!(payload["prospective_ready"], true);
+            assert_eq!(payload["dual_graph_persisted"], true);
+            assert_eq!(payload["synaptic_weights_persisted"], true);
+            assert_eq!(payload["tracked_synaptic_edges"], 3);
+            assert_eq!(payload["code_impact_available"], true);
+            assert_eq!(payload["scoped_guest"], false);
+            assert_eq!(std::fs::read(&dual_graph_path).unwrap(), dual_before);
+            assert_eq!(std::fs::read(&weights_path).unwrap(), weights_before);
+            assert_eq!(std::fs::read(&code_impact_path).unwrap(), code_impact_before);
+        }
+
+        // 5. Scoped ReadOnly guests see only "work" edges (2) and NEVER see repo-global code_impact
+        for guest in [&guest_work, &guest_upper] {
+            let res = read_resource_scoped(&seeded_paths, uri, guest).unwrap();
+            let text = res["contents"][0]["text"].as_str().unwrap();
+            assert!(!text.contains("secret"));
+            assert!(!text.contains("private-topology"));
+
+            let payload = parse_json_content(&res, uri);
+            assert_eq!(payload["ok"], true);
+            assert_eq!(payload["wave2_ready"], true);
+            assert_eq!(payload["prospective_ready"], true);
+            assert_eq!(payload["dual_graph_persisted"], true);
+            assert_eq!(payload["synaptic_weights_persisted"], true);
+            assert_eq!(payload["tracked_synaptic_edges"], 2);
+            assert_eq!(payload["code_impact_available"], false);
+            assert_eq!(payload["scoped_guest"], true);
+            assert_eq!(std::fs::read(&dual_graph_path).unwrap(), dual_before);
+            assert_eq!(std::fs::read(&weights_path).unwrap(), weights_before);
+            assert_eq!(std::fs::read(&code_impact_path).unwrap(), code_impact_before);
+        }
+
+        // 6. Empty-scope and blank-scope guests fail closed on seeded store with ZERO disk writes
+        for guest in [&guest_empty, &guest_blank] {
+            let err = read_resource_scoped(&seeded_paths, uri, guest).unwrap_err();
+            assert!(err.contains("forbidden"), "unexpected err: {err}");
+            assert_eq!(std::fs::read(&dual_graph_path).unwrap(), dual_before);
+            assert_eq!(std::fs::read(&weights_path).unwrap(), weights_before);
+            assert_eq!(std::fs::read(&code_impact_path).unwrap(), code_impact_before);
         }
     }
 }

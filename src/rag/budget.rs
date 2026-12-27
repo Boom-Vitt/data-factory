@@ -357,6 +357,33 @@ pub fn hippo_intent_to_budget_profile(
     }
 }
 
+/// Returns a concise English anticipatory prefetch summary line for `query`,
+/// or `None` when the prospective engine yields an empty brief.
+///
+/// Strictly fail-closed on `allowed_scopes` and read-only (zero disk writes):
+/// repository code-impact blast radius is enabled only for unscoped callers.
+pub fn prospective_prefetch_summary_line(
+    paths: &StorePaths,
+    query: &str,
+    active_file: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Option<String>> {
+    let req = crate::rag::prospective_types::ProspectiveContextRequest {
+        query: query.to_string(),
+        active_file: active_file.map(str::to_string),
+        top_k: 4,
+        include_code_impact: allowed_scopes.is_none(),
+        include_workflows: true,
+        ..Default::default()
+    };
+    let resp = crate::rag::prospective::predict_next_context_scoped(paths, &req, allowed_scopes)?;
+    if resp.anticipatory_brief_en.trim().is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(resp.anticipatory_brief_en))
+    }
+}
+
 /// Returns normalized weights summing to `1.0` across all six context strata
 /// for the requested profile (`"balanced"`, `"coding"`, `"research"`, `"compact"`;
 /// unknown values fall back to `"balanced"`) and `token_budget`.
@@ -2195,5 +2222,94 @@ mod tests {
             let sum: f64 = weights.iter().map(|(_, w)| *w).sum();
             assert!((sum - 1.0).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn test_phase46_prospective_prefetch_summary_line_scoped_zero_writes() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        let empty_scopes: [String; 0] = [];
+        let default_scopes = vec!["default".to_string()];
+
+        // 1. Fail-closed on empty guest scope allowlist with zero disk writes.
+        assert!(
+            prospective_prefetch_summary_line(
+                &paths,
+                "SQLite WAL storage architecture",
+                Some("src/rag/budget.rs"),
+                Some(&empty_scopes),
+            )
+            .is_err(),
+            "empty allowed_scopes must fail closed"
+        );
+
+        // 2. Empty store succeeds with zero disk writes (unscoped and scoped).
+        let empty_unscoped = prospective_prefetch_summary_line(
+            &paths,
+            "SQLite WAL storage architecture",
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(empty_unscoped.as_deref().is_none_or(|s| !s.trim().is_empty()));
+
+        let empty_scoped = prospective_prefetch_summary_line(
+            &paths,
+            "SQLite WAL storage architecture",
+            Some("src/rag/budget.rs"),
+            Some(&default_scopes),
+        )
+        .unwrap();
+        assert!(empty_scoped.as_deref().is_none_or(|s| !s.trim().is_empty()));
+
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            0,
+            "empty-store prospective prefetch must perform zero disk writes"
+        );
+        assert!(!paths.graph.exists());
+        assert!(!paths.rag.exists());
+        assert!(!paths.brain.exists());
+
+        // 3. Populated store returns non-empty anticipatory briefs, stays fail-closed,
+        // and performs zero Hippo dual-graph disk writes.
+        seed_rich_store(&paths);
+        let hippo_path = crate::graphrag::hippo::hippo_dual_graph_path(&paths);
+        assert!(!hippo_path.exists());
+
+        assert!(
+            prospective_prefetch_summary_line(
+                &paths,
+                "SQLite WAL storage architecture",
+                Some("src/rag/budget.rs"),
+                Some(&empty_scopes),
+            )
+            .is_err(),
+            "empty allowed_scopes must fail closed on populated store"
+        );
+
+        let populated_unscoped = prospective_prefetch_summary_line(
+            &paths,
+            "SQLite WAL storage architecture",
+            Some("src/rag/budget.rs"),
+            None,
+        )
+        .unwrap()
+        .expect("populated store should return an anticipatory brief");
+        assert!(!populated_unscoped.trim().is_empty());
+
+        let populated_scoped = prospective_prefetch_summary_line(
+            &paths,
+            "SQLite WAL storage architecture",
+            Some("src/rag/budget.rs"),
+            Some(&default_scopes),
+        )
+        .unwrap()
+        .expect("scoped populated store should return an anticipatory brief");
+        assert!(!populated_scoped.trim().is_empty());
+        assert!(
+            !hippo_path.exists(),
+            "prospective prefetch must remain read-only with zero dual-graph writes"
+        );
     }
 }

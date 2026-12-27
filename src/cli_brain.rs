@@ -681,6 +681,29 @@ pub enum RagCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Predict anticipatory next-hop context (Wave-2 PPR, CA3 bridges, ADRs, workflows & blast-radius)
+    Prospective {
+        /// Current query, task, or engineering question
+        query: String,
+        /// Optional active file path or symbol currently being worked on
+        #[arg(long)]
+        active_file: Option<String>,
+        /// Optional namespace filter
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Max next-hop passages to retrieve (default 8)
+        #[arg(long, default_value_t = 8)]
+        top_k: usize,
+        /// Skip repository code blast-radius lookup
+        #[arg(long)]
+        no_code_impact: bool,
+        /// Optional bi-temporal as-of date/timestamp cutoff (e.g. 2026-02-01)
+        #[arg(long)]
+        as_of: Option<String>,
+        /// Output machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -937,6 +960,9 @@ pub enum GraphCommand {
         /// Dentate-Gyrus hub inhibition strength [0.0..=0.9]
         #[arg(long, default_value_t = 0.65)]
         hub_inhibition: f64,
+        /// Enable Phase 46 iterative Evidence-Sufficiency Wave-2 Inhibitory Re-Seeded PPR
+        #[arg(long)]
+        wave2: bool,
         /// Output JSON
         #[arg(long)]
         json: bool,
@@ -3203,6 +3229,164 @@ pub async fn run_rag_command(paths: &StorePaths, cmd: RagCommand) -> Result<()> 
             print_verification_report(&report_val);
             Ok(())
         }
+        RagCommand::Prospective {
+            query,
+            active_file,
+            namespace,
+            top_k,
+            no_code_impact,
+            as_of,
+            json,
+        } => {
+            let req = crate::rag::ProspectiveContextRequest {
+                query,
+                active_file: active_file
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+                namespace: namespace
+                    .map(|ns| ns.trim().to_string())
+                    .filter(|ns| !ns.is_empty()),
+                top_k,
+                include_code_impact: !no_code_impact,
+                include_workflows: true,
+                as_of: as_of
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+            };
+            let resp = crate::rag::predict_next_context_scoped(paths, &req, None)?;
+            if json {
+                return print_json(&resp);
+            }
+            print_prospective_context_response(&resp);
+            Ok(())
+        }
+    }
+}
+
+fn print_prospective_context_response(resp: &crate::rag::ProspectiveContextResponse) {
+    let active_label = resp.active_file.as_deref().unwrap_or("none");
+    println!(
+        "Prospective Context [intent={}, active_file={active_label}] in {} ms",
+        resp.detected_intent.as_str(),
+        resp.elapsed_ms,
+    );
+    if !resp.anticipatory_brief_en.trim().is_empty() {
+        println!("Brief: {}", resp.anticipatory_brief_en.trim());
+    }
+    println!(
+        "Wave-2 PPR: triggered={} | coverage {:.0}% ({}/{}) -> {:.0}% ({}/{}) | entropy {:.3} -> {:.3}",
+        resp.wave2_triggered,
+        resp.sufficiency_before.facet_coverage_ratio * 100.0,
+        resp.sufficiency_before.covered_facets.len(),
+        resp.sufficiency_before.total_facets,
+        resp.sufficiency_after.facet_coverage_ratio * 100.0,
+        resp.sufficiency_after.covered_facets.len(),
+        resp.sufficiency_after.total_facets,
+        resp.sufficiency_before.ppr_entropy,
+        resp.sufficiency_after.ppr_entropy,
+    );
+    if !resp.sufficiency_before.trigger_reasons.is_empty() {
+        println!(
+            "Wave-2 reasons: {}",
+            resp.sufficiency_before.trigger_reasons.join(", ")
+        );
+    }
+
+    if resp.next_hop_passages.is_empty() {
+        println!("Next-hop passages: none");
+    } else {
+        println!("Next-hop passages ({}):", resp.next_hop_passages.len());
+        print_hippo_hit_list(&resp.next_hop_passages);
+    }
+
+    if !resp.predicted_latent_links.is_empty() {
+        println!(
+            "Predicted latent links ({}):",
+            resp.predicted_latent_links.len()
+        );
+        for (idx, edge) in resp.predicted_latent_links.iter().enumerate() {
+            let witnesses = if edge.shared_witnesses.is_empty() {
+                "-".to_string()
+            } else {
+                edge.shared_witnesses.join(", ")
+            };
+            println!(
+                "  {}. {} <~> {} (score={:.3}, reason={}, witnesses={witnesses})",
+                idx + 1,
+                edge.surface_a,
+                edge.surface_b,
+                edge.score,
+                edge.reason,
+            );
+        }
+    }
+
+    if !resp.decision_warnings.is_empty() {
+        println!("ADR / Decision warnings ({}):", resp.decision_warnings.len());
+        for (idx, warn) in resp.decision_warnings.iter().enumerate() {
+            println!(
+                "  {}. [{}] {}: {}",
+                idx + 1,
+                warn.status,
+                warn.title,
+                one_line_snippet(&warn.summary, SNIPPET_MAX_CHARS),
+            );
+            if !warn.rejected_alternatives.is_empty() {
+                println!(
+                    "     Rejected alternatives: {}",
+                    warn.rejected_alternatives.join(", ")
+                );
+            }
+            if !warn.related_files.is_empty() {
+                println!("     Related files: {}", warn.related_files.join(", "));
+            }
+        }
+    }
+
+    if !resp.workflow_and_rule_hints.is_empty() {
+        println!(
+            "Workflow & rule hints ({}):",
+            resp.workflow_and_rule_hints.len()
+        );
+        for (idx, hint) in resp.workflow_and_rule_hints.iter().enumerate() {
+            println!(
+                "  {}. [{} / {}] {}: {}",
+                idx + 1,
+                hint.source_kind,
+                hint.namespace,
+                hint.title,
+                one_line_snippet(&hint.detail, SNIPPET_MAX_CHARS),
+            );
+        }
+    }
+
+    if let Some(blast) = &resp.code_blast_hint {
+        if blast.omitted_for_scope {
+            println!(
+                "Code blast-radius [{}]: omitted for scoped caller",
+                blast.target
+            );
+        } else {
+            println!(
+                "Code blast-radius [{}]: direct_dependents={}, transitive_dependents={}, recommended_tests={}",
+                blast.target,
+                blast.direct_dependents.len(),
+                blast.transitive_dependents.len(),
+                blast.recommended_tests.len(),
+            );
+            if !blast.direct_dependents.is_empty() {
+                println!(
+                    "  Direct dependents: {}",
+                    blast.direct_dependents.join(", ")
+                );
+            }
+            if !blast.recommended_tests.is_empty() {
+                println!(
+                    "  Recommended tests: {}",
+                    blast.recommended_tests.join(", ")
+                );
+            }
+        }
     }
 }
 
@@ -4083,6 +4267,7 @@ pub fn run_graph_command(paths: &StorePaths, cmd: GraphCommand) -> Result<()> {
             conductance,
             no_pattern_separation,
             hub_inhibition,
+            wave2,
             json,
         } => {
             let base_req = crate::graphrag::hippo::HippoQueryRequest {
@@ -4096,7 +4281,8 @@ pub fn run_graph_command(paths: &StorePaths, cmd: GraphCommand) -> Result<()> {
                 ..Default::default()
             };
 
-            if conductance || intent.is_some() || as_of.is_some() || no_pattern_separation {
+            if wave2 || conductance || intent.is_some() || as_of.is_some() || no_pattern_separation
+            {
                 let intent_override = match intent
                     .as_deref()
                     .map(str::trim)
@@ -4123,6 +4309,18 @@ pub fn run_graph_command(paths: &StorePaths, cmd: GraphCommand) -> Result<()> {
                         ..Default::default()
                     },
                 };
+                if wave2 {
+                    let w2_req = crate::rag::Wave2PprRequest {
+                        conductance: creq,
+                        wave2_config: crate::rag::Wave2PprConfig::default(),
+                    };
+                    let w2_resp = crate::rag::query_wave2_hippo_scoped(paths, &w2_req, None)?;
+                    if json {
+                        return print_json(&w2_resp);
+                    }
+                    print_wave2_hippo_response(&w2_resp);
+                    return Ok(());
+                }
                 let cresp =
                     crate::graphrag::hippo::query_hippo_conductance_scoped(paths, &creq, None)?;
                 if json {
@@ -4354,6 +4552,76 @@ pub fn run_graph_command(paths: &StorePaths, cmd: GraphCommand) -> Result<()> {
     }
 }
 
+fn print_hippo_hit_list(hits: &[crate::graphrag::hippo::HippoRetrievalHit]) {
+    for hit in hits {
+        let superseded_tag = if hit.is_superseded {
+            " [superseded]"
+        } else {
+            ""
+        };
+        println!(
+            "  #{}. {} [{}] score={:.4} (ppr={:.4}, direct={:.4}, bridge={:.4}){superseded_tag}",
+            hit.rank,
+            hit.doc_title,
+            hit.namespace,
+            hit.score,
+            hit.ppr_score,
+            hit.direct_passage_score,
+            hit.phrase_bridge_score,
+        );
+        if !hit.preview.trim().is_empty() {
+            println!("      {}", one_line_snippet(&hit.preview, SNIPPET_MAX_CHARS));
+        }
+    }
+}
+
+fn print_wave2_hippo_response(resp: &crate::rag::Wave2PprResponse) {
+    println!(
+        "HippoRAG Wave-2 Query [intent={}, wave2_triggered={}] in {} ms (wave1_hits={}, supernodes={}, latent_bridges={})",
+        resp.detected_intent.as_str(),
+        resp.wave2_triggered,
+        resp.elapsed_ms,
+        resp.wave1_hits_count,
+        resp.supernodes_used,
+        resp.latent_bridges_used,
+    );
+    println!(
+        "Sufficiency: coverage {:.0}% ({}/{}) -> {:.0}% ({}/{}) | entropy {:.3} -> {:.3} | temporal_conflict={} -> {}",
+        resp.sufficiency_before.facet_coverage_ratio * 100.0,
+        resp.sufficiency_before.covered_facets.len(),
+        resp.sufficiency_before.total_facets,
+        resp.sufficiency_after.facet_coverage_ratio * 100.0,
+        resp.sufficiency_after.covered_facets.len(),
+        resp.sufficiency_after.total_facets,
+        resp.sufficiency_before.ppr_entropy,
+        resp.sufficiency_after.ppr_entropy,
+        resp.sufficiency_before.temporal_conflict_detected,
+        resp.sufficiency_after.temporal_conflict_detected,
+    );
+    if !resp.sufficiency_before.trigger_reasons.is_empty() {
+        println!(
+            "Trigger reasons: {}",
+            resp.sufficiency_before.trigger_reasons.join(", ")
+        );
+    }
+    if !resp.newly_discovered_passages.is_empty() {
+        println!(
+            "Newly discovered passages ({}): {}",
+            resp.newly_discovered_passages.len(),
+            resp.newly_discovered_passages.join(", ")
+        );
+    }
+    if resp.hits.is_empty() {
+        println!("No matching passages found.");
+    } else {
+        println!("Top {} passage(s):", resp.hits.len());
+        print_hippo_hit_list(&resp.hits);
+    }
+    if !resp.trace_en.trim().is_empty() {
+        println!("Trace: {}", resp.trace_en);
+    }
+}
+
 fn print_hippo_query_body(resp: &crate::graphrag::hippo::HippoQueryResponse) {
     println!(
         "Recognition Memory: kept={} / candidates={} (pruned={}, hub_pruned={})",
@@ -4375,27 +4643,7 @@ fn print_hippo_query_body(resp: &crate::graphrag::hippo::HippoQueryResponse) {
         println!("No matching passages found.");
     } else {
         println!("Top {} passage(s):", resp.hits.len());
-        for hit in &resp.hits {
-            let superseded_tag = if hit.is_superseded {
-                " [superseded]"
-            } else {
-                ""
-            };
-            println!(
-                "  #{}. {} [{}] score={:.4} (ppr={:.4}, direct={:.4}, bridge={:.4}){}",
-                hit.rank,
-                hit.doc_title,
-                hit.namespace,
-                hit.score,
-                hit.ppr_score,
-                hit.direct_passage_score,
-                hit.phrase_bridge_score,
-                superseded_tag,
-            );
-            if !hit.preview.trim().is_empty() {
-                println!("      {}", one_line_snippet(&hit.preview, SNIPPET_MAX_CHARS));
-            }
-        }
+        print_hippo_hit_list(&resp.hits);
     }
     if !resp.trace_en.trim().is_empty() {
         println!("Trace: {}", resp.trace_en);
@@ -12616,5 +12864,128 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    #[test]
+    fn cli_rag_prospective_and_hippo_wave2_parse_flags() {
+        let parsed = TestCli::try_parse_from([
+            "panyaforge",
+            "rag",
+            "prospective",
+            "refactor auth middleware",
+            "--active-file",
+            "src/server/auth.rs",
+            "--namespace",
+            "backend",
+            "--top-k",
+            "12",
+            "--no-code-impact",
+            "--as-of",
+            "2026-02-01",
+            "--json",
+        ])
+        .unwrap();
+        match parsed.cmd {
+            TestRoot::Rag {
+                cmd:
+                    RagCommand::Prospective {
+                        query,
+                        active_file,
+                        namespace,
+                        top_k,
+                        no_code_impact,
+                        as_of,
+                        json,
+                    },
+            } => {
+                assert_eq!(query, "refactor auth middleware");
+                assert_eq!(active_file.as_deref(), Some("src/server/auth.rs"));
+                assert_eq!(namespace.as_deref(), Some("backend"));
+                assert_eq!(top_k, 12);
+                assert!(no_code_impact);
+                assert_eq!(as_of.as_deref(), Some("2026-02-01"));
+                assert!(json);
+            }
+            other => panic!("unexpected parsed rag prospective: {other:?}"),
+        }
+
+        let parsed_defaults = TestCli::try_parse_from([
+            "panyaforge",
+            "rag",
+            "prospective",
+            "deploy pipeline",
+        ])
+        .unwrap();
+        match parsed_defaults.cmd {
+            TestRoot::Rag {
+                cmd:
+                    RagCommand::Prospective {
+                        query,
+                        active_file,
+                        namespace,
+                        top_k,
+                        no_code_impact,
+                        as_of,
+                        json,
+                    },
+            } => {
+                assert_eq!(query, "deploy pipeline");
+                assert!(active_file.is_none());
+                assert!(namespace.is_none());
+                assert_eq!(top_k, 8);
+                assert!(!no_code_impact);
+                assert!(as_of.is_none());
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed rag prospective defaults: {other:?}"),
+        }
+
+        let parsed_wave2 = TestCli::try_parse_from([
+            "panyaforge",
+            "graph",
+            "hippo-query",
+            "trace causal chain",
+            "--wave2",
+            "--intent",
+            "causal",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_wave2.cmd {
+            TestRoot::Graph {
+                cmd:
+                    GraphCommand::HippoQuery {
+                        query,
+                        intent,
+                        wave2,
+                        json,
+                        ..
+                    },
+            } => {
+                assert_eq!(query, "trace causal chain");
+                assert_eq!(intent.as_deref(), Some("causal"));
+                assert!(wave2);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed hippo-query --wave2: {other:?}"),
+        }
+
+        let parsed_hippo_default = TestCli::try_parse_from([
+            "panyaforge",
+            "graph",
+            "hippo-query",
+            "simple lookup",
+        ])
+        .unwrap();
+        match parsed_hippo_default.cmd {
+            TestRoot::Graph {
+                cmd: GraphCommand::HippoQuery { query, wave2, json, .. },
+            } => {
+                assert_eq!(query, "simple lookup");
+                assert!(!wave2);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed hippo-query default: {other:?}"),
+        }
     }
 }

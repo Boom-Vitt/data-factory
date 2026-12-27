@@ -7,7 +7,7 @@ and stdio MCP configs) with zero overhead and zero stdout pollution, while
 
 Round 3 + Round 4 Beyond-Paper Rust commands (forwarded directly to `panyaforge`):
   brain:  workflows, gaps, sync-bundle, watch, blackboard, consolidate, skills
-  rag:    agentic, rerank, raptor, budget-pack, verify
+  rag:    agentic, rerank, raptor, budget-pack, verify, prospective
   graph:  code-impact, why, decisions, time-travel, contradictions, hippo-build, hippo-query, predict-links, plasticity
   bridge: feedback, flywheel, benchmark
 
@@ -63,6 +63,7 @@ BEYOND_PAPER_COMMANDS: dict[tuple[str, str], str] = {
     ("rag", "raptor"): "Build or query the hierarchical RAPTOR multi-resolution summary pyramid",
     ("rag", "budget-pack"): "Pack multi-stratum Second Brain context optimally within a target token budget",
     ("rag", "verify"): "Deterministically verify claims, inline [n] citations, and standing-rule guardrails",
+    ("rag", "prospective"): "Predict anticipatory next-hop context via Wave-2 Inhibitory PPR, CA3 bridges, ADRs, workflows & code blast-radius",
     ("graph", "code-impact"): "Build or query the multi-language Code Dependency & Blast-Radius Impact Graph",
     ("graph", "why"): "Reconstruct causal decision lineage ('Why was X chosen?') with rationales",
     ("graph", "decisions"): "List chronological architectural decision records (ADR timeline)",

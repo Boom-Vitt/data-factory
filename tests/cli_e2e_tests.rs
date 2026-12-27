@@ -4210,3 +4210,159 @@ fn e2e_cli_phase45_plasticity_stats_train_and_reset() {
         weights_path.display()
     );
 }
+
+#[test]
+fn e2e_cli_phase46_wave2_and_prospective_prefetch() {
+    let dir = tempdir().expect("create tempdir");
+    let store = dir.path().join("store");
+    let vault_dir = dir.path().join("vault");
+    fs::create_dir_all(&vault_dir).expect("create vault dir");
+
+    // 1. Write 2 linked notes and ingest them into the isolated Second Brain store.
+    fs::write(
+        vault_dir.join("naga_gateway.md"),
+        "# NagaGateway Architecture\n\n\
+         [[NagaGateway]] routes authenticated edge traffic and delegates signing verification to [[KraitVault]].\n\
+         [[NagaGateway]] depends on [[KraitVault]] for coordinated Ed25519 rotation across gateway nodes.\n",
+    )
+    .expect("write naga_gateway.md");
+
+    fs::write(
+        vault_dir.join("krait_vault.md"),
+        "# KraitVault Ed25519 Rotation & ADR\n\n\
+         [[KraitVault]] orchestrates automated Ed25519 rotation schedules for [[NagaGateway]].\n\n\
+         ## Architecture Decision Record\n\
+         Decision: chose Ed25519 over RSA because deterministic signatures simplify audit verification during rotation.\n",
+    )
+    .expect("write krait_vault.md");
+
+    let vault_dir_str = vault_dir.to_string_lossy().into_owned();
+    let ingest_out = run_ok(
+        &store,
+        &["brain", "ingest", "--path", &vault_dir_str, "--json"],
+    );
+    let ingest_json: Value = serde_json::from_str(&stdout_str(&ingest_out))
+        .expect("brain ingest --path --json must be valid JSON");
+    assert!(
+        ingest_json["ingest"]["documents_total"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 2,
+        "brain ingest --json expected >= 2 ingested notes: {ingest_json}"
+    );
+
+    let graph_dir = store.join("graph");
+    let hippo_graph_path = graph_dir.join("hippo_dual_graph.json");
+    let snapshot_graph_dir = |path: &Path| -> Vec<(String, Vec<u8>)> {
+        if !path.is_dir() {
+            return Vec::new();
+        }
+        let mut entries: Vec<(String, Vec<u8>)> = fs::read_dir(path)
+            .expect("read store/graph directory")
+            .map(|entry| {
+                let entry = entry.expect("read store/graph dir entry");
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let entry_path = entry.path();
+                let bytes = if entry_path.is_file() {
+                    fs::read(&entry_path).expect("read file inside store/graph")
+                } else {
+                    Vec::new()
+                };
+                (name, bytes)
+            })
+            .collect();
+        entries.sort();
+        entries
+    };
+    let graph_dir_before = snapshot_graph_dir(&graph_dir);
+    assert!(
+        !hippo_graph_path.exists(),
+        "brain ingest must NOT create {} on disk before read queries",
+        hippo_graph_path.display()
+    );
+
+    // 2. Run Wave-2 Inhibitory Re-Seeded PPR query: must succeed with hits, sufficiency reports, and zero disk writes.
+    let wave2_out = run_ok(
+        &store,
+        &[
+            "graph",
+            "hippo-query",
+            "NagaGateway Ed25519 rotation",
+            "--wave2",
+            "--json",
+        ],
+    );
+    let wave2_json: Value = serde_json::from_str(&stdout_str(&wave2_out))
+        .expect("graph hippo-query --wave2 --json must be valid JSON");
+    let wave2_hits = wave2_json["hits"]
+        .as_array()
+        .expect("graph hippo-query --wave2 --json missing 'hits' array");
+    assert!(
+        !wave2_hits.is_empty(),
+        "graph hippo-query --wave2 --json expected non-empty 'hits': {wave2_json}"
+    );
+    assert!(
+        wave2_json["sufficiency_before"].is_object(),
+        "graph hippo-query --wave2 --json missing 'sufficiency_before' object: {wave2_json}"
+    );
+    assert!(
+        wave2_json["sufficiency_after"].is_object(),
+        "graph hippo-query --wave2 --json missing 'sufficiency_after' object: {wave2_json}"
+    );
+    assert!(
+        !hippo_graph_path.exists(),
+        "graph hippo-query --wave2 must NOT create {} on disk",
+        hippo_graph_path.display()
+    );
+    assert_eq!(
+        snapshot_graph_dir(&graph_dir),
+        graph_dir_before,
+        "graph hippo-query --wave2 must perform zero disk writes to {}",
+        graph_dir.display()
+    );
+
+    // 3. Run Prospective / Anticipatory Next-Hop Context Prefetch: must succeed with passages, EN/TH briefs, and zero disk writes.
+    let prospective_out = run_ok(
+        &store,
+        &[
+            "rag",
+            "prospective",
+            "NagaGateway Ed25519 rotation",
+            "--json",
+        ],
+    );
+    let prospective_json: Value = serde_json::from_str(&stdout_str(&prospective_out))
+        .expect("rag prospective --json must be valid JSON");
+    let next_hop_passages = prospective_json["next_hop_passages"]
+        .as_array()
+        .expect("rag prospective --json missing 'next_hop_passages' array");
+    assert!(
+        !next_hop_passages.is_empty(),
+        "rag prospective --json expected non-empty 'next_hop_passages': {prospective_json}"
+    );
+    let brief_en = prospective_json["anticipatory_brief_en"]
+        .as_str()
+        .expect("rag prospective --json missing 'anticipatory_brief_en' string");
+    assert!(
+        !brief_en.trim().is_empty(),
+        "rag prospective --json expected non-empty 'anticipatory_brief_en': {prospective_json}"
+    );
+    let brief_th = prospective_json["anticipatory_brief_th"]
+        .as_str()
+        .expect("rag prospective --json missing 'anticipatory_brief_th' string");
+    assert!(
+        !brief_th.trim().is_empty(),
+        "rag prospective --json expected non-empty 'anticipatory_brief_th': {prospective_json}"
+    );
+    assert!(
+        !hippo_graph_path.exists(),
+        "rag prospective must NOT create {} on disk",
+        hippo_graph_path.display()
+    );
+    assert_eq!(
+        snapshot_graph_dir(&graph_dir),
+        graph_dir_before,
+        "rag prospective must perform zero disk writes to {}",
+        graph_dir.display()
+    );
+}

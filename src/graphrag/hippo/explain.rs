@@ -11,6 +11,7 @@ use super::completion_types::MultiResolutionOverlay;
 use super::conductance_types::ConductanceQueryResponse;
 use super::plasticity_types::{SynapticEdgeRecord, SynapticPlasticityStats};
 use super::query_types::{HippoQueryResponse, HippoRetrievalMode};
+use crate::rag::prospective_types::EvidenceSufficiencyReport;
 use crate::redact::redact_secrets;
 
 const MAX_TRACE_TRIPLES: usize = 3;
@@ -20,6 +21,7 @@ const MAX_TRACE_INHIBITED_HUBS: usize = 3;
 const MAX_TRACE_SUPERNODES: usize = 2;
 const MAX_TRACE_LATENT_BRIDGES: usize = 3;
 const MAX_TRACE_PLASTICITY_EDGES: usize = 2;
+const MAX_TRACE_WAVE2_BRIDGE_TERMS: usize = 3;
 
 fn mode_display_name(mode: HippoRetrievalMode) -> &'static str {
     match mode {
@@ -430,6 +432,77 @@ pub fn format_plasticity_trace(stats: &SynapticPlasticityStats) -> (String, Stri
 
     let (safe_en, _) = redact_secrets(&en_lines.join("\n"));
     let (safe_th, _) = redact_secrets(&th_lines.join("\n"));
+    (safe_en, safe_th)
+}
+
+fn coverage_pct(ratio: f64) -> f64 {
+    if ratio.is_finite() {
+        ratio.clamp(0.0, 1.0) * 100.0
+    } else {
+        0.0
+    }
+}
+
+/// Builds concise, secret-redacted bilingual reasoning traces `(trace_en, trace_th)`
+/// summarizing Phase 46 Evidence-Sufficiency diagnosis and Wave-2 Inhibitory PPR.
+pub fn format_wave2_trace(
+    before: &EvidenceSufficiencyReport,
+    after: &EvidenceSufficiencyReport,
+    triggered: bool,
+    newly_discovered: usize,
+) -> (String, String) {
+    let before_pct = coverage_pct(before.facet_coverage_ratio);
+    if !triggered {
+        let en = format!(
+            "Wave-1 evidence sufficient (facet coverage {before_pct:.0}%); Wave-2 skipped"
+        );
+        let th = format!(
+            "หลักฐาน Wave-1 เพียงพอ (ครอบคลุมประเด็น {before_pct:.0}%); ข้าม Wave-2"
+        );
+        let (safe_en, _) = redact_secrets(&en);
+        let (safe_th, _) = redact_secrets(&th);
+        return (safe_en, safe_th);
+    }
+
+    let after_pct = coverage_pct(after.facet_coverage_ratio);
+    let reasons: Vec<String> = before
+        .trigger_reasons
+        .iter()
+        .map(|r| inline_text(r))
+        .filter(|r| !r.is_empty())
+        .collect();
+    let bridge_terms: Vec<String> = before
+        .missing_bridge_terms
+        .iter()
+        .map(|t| inline_text(t))
+        .filter(|t| !t.is_empty())
+        .take(MAX_TRACE_WAVE2_BRIDGE_TERMS)
+        .collect();
+
+    let mut en_parts = vec![
+        format!("Wave-2 Inhibitory PPR: facet coverage {before_pct:.0}% -> {after_pct:.0}%"),
+        format!("+{newly_discovered} new passages"),
+    ];
+    if !reasons.is_empty() {
+        en_parts.push(format!("Reasons: {}", reasons.join(", ")));
+    }
+    if !bridge_terms.is_empty() {
+        en_parts.push(format!("Bridge terms: {}", bridge_terms.join(", ")));
+    }
+
+    let mut th_parts = vec![
+        format!("Wave-2 Inhibitory PPR: ครอบคลุมประเด็น {before_pct:.0}% -> {after_pct:.0}%"),
+        format!("เพิ่มย่อหน้าใหม่ +{newly_discovered}"),
+    ];
+    if !reasons.is_empty() {
+        th_parts.push(format!("เหตุผล: {}", reasons.join(", ")));
+    }
+    if !bridge_terms.is_empty() {
+        th_parts.push(format!("คำเชื่อมสะพาน: {}", bridge_terms.join(", ")));
+    }
+
+    let (safe_en, _) = redact_secrets(&en_parts.join(" | "));
+    let (safe_th, _) = redact_secrets(&th_parts.join(" | "));
     (safe_en, safe_th)
 }
 
@@ -858,6 +931,64 @@ mod tests {
         ));
         assert!(!th.contains("overflow_ltp"));
         assert!(!th.contains("overflow_ltd"));
+
+        for trace in [&en, &th] {
+            assert!(!trace.contains(secret));
+            assert!(trace.contains("[REDACTED]"));
+        }
+    }
+
+    #[test]
+    fn test_format_wave2_trace_skipped_triggered_and_redacted() {
+        let sufficient = EvidenceSufficiencyReport {
+            total_facets: 3,
+            facet_coverage_ratio: 1.0,
+            needs_wave2: false,
+            ..EvidenceSufficiencyReport::default()
+        };
+        let (skip_en, skip_th) = format_wave2_trace(&sufficient, &sufficient, false, 0);
+        assert!(skip_en.contains("Wave-1 evidence sufficient (facet coverage 100%)"));
+        assert!(skip_en.contains("Wave-2 skipped"));
+        assert!(skip_th.contains("หลักฐาน Wave-1 เพียงพอ (ครอบคลุมประเด็น 100%)"));
+        assert!(skip_th.contains("ข้าม Wave-2"));
+
+        let secret = concat!("sk-", "proj-wave2trace1234567890abcdefghij");
+        let before = EvidenceSufficiencyReport {
+            total_facets: 4,
+            facet_coverage_ratio: 0.50,
+            needs_wave2: true,
+            trigger_reasons: vec![
+                "low_facet_coverage".to_string(),
+                format!("leaked_reason:{secret}"),
+            ],
+            missing_bridge_terms: vec![
+                "sqlite_wal".to_string(),
+                "checkpoint".to_string(),
+                format!("vault {secret}"),
+                "overflow_fourth_bridge".to_string(),
+            ],
+            ..EvidenceSufficiencyReport::default()
+        };
+        let after = EvidenceSufficiencyReport {
+            total_facets: 4,
+            facet_coverage_ratio: 1.0,
+            needs_wave2: false,
+            ..EvidenceSufficiencyReport::default()
+        };
+
+        let (en, th) = format_wave2_trace(&before, &after, true, 3);
+
+        assert!(en.contains("Wave-2 Inhibitory PPR: facet coverage 50% -> 100%"));
+        assert!(en.contains("+3 new passages"));
+        assert!(en.contains("Reasons: low_facet_coverage, leaked_reason:[REDACTED]"));
+        assert!(en.contains("Bridge terms: sqlite_wal, checkpoint, vault [REDACTED]"));
+        assert!(!en.contains("overflow_fourth_bridge"));
+
+        assert!(th.contains("Wave-2 Inhibitory PPR: ครอบคลุมประเด็น 50% -> 100%"));
+        assert!(th.contains("เพิ่มย่อหน้าใหม่ +3"));
+        assert!(th.contains("เหตุผล: low_facet_coverage, leaked_reason:[REDACTED]"));
+        assert!(th.contains("คำเชื่อมสะพาน: sqlite_wal, checkpoint, vault [REDACTED]"));
+        assert!(!th.contains("overflow_fourth_bridge"));
 
         for trace in [&en, &th] {
             assert!(!trace.contains(secret));

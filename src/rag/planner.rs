@@ -15,10 +15,12 @@ use crate::brain::types::{
 use crate::config::StorePaths;
 use crate::graphrag::graph::{extract_khop_subgraph, resolve_entity_ids};
 use crate::graphrag::hippo::{
-    query_hippo_scoped, HippoQueryRequest, HippoRetrievalHit, HippoRetrievalMode,
+    query_hippo_scoped, ConductanceQueryRequest, HippoQueryRequest, HippoRetrievalHit,
+    HippoRetrievalMode,
 };
 use crate::graphrag::load_graph_snapshot_scoped;
 use crate::rag::packer::pack_agentic_context;
+use crate::rag::prospective_types::{Wave2PprConfig, Wave2PprRequest};
 use crate::rag::query_rag_scoped;
 use crate::rag::raptor::{load_raptor_tree, query_raptor_tree_scoped};
 use crate::rag::reranker::{rerank_hits_maxsim, RerankConfig};
@@ -1539,6 +1541,43 @@ pub fn collect_hippo_dual_graph_bridge_hits(
         .unwrap_or_default()
 }
 
+/// Queries the Phase 46 Evidence-Sufficiency Wave-2 Inhibitory PPR engine in
+/// scope-isolated, read-only mode to collect associative bridge hits without
+/// writing to disk.
+///
+/// Strictly fail-closed on empty or invalid `allowed_scopes`; returns an empty
+/// vector on blank queries with valid scopes.
+pub fn collect_wave2_sufficiency_bridge_hits(
+    paths: &StorePaths,
+    query: &str,
+    top_k: usize,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Vec<HippoRetrievalHit>> {
+    let effective_scopes = narrow_scopes(None, allowed_scopes)?;
+
+    let trimmed = sanitize_query(query);
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let req = Wave2PprRequest {
+        conductance: ConductanceQueryRequest {
+            base: HippoQueryRequest {
+                query: trimmed,
+                mode: HippoRetrievalMode::PanyaForgeEnhanced,
+                top_k: top_k.clamp(1, 20),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        wave2_config: Wave2PprConfig::default(),
+    };
+
+    let resp =
+        crate::rag::wave2_ppr::query_wave2_hippo_scoped(paths, &req, effective_scopes.as_deref())?;
+    Ok(resp.hits)
+}
+
 /// Inspects an [`AgenticRagResponse`] for retrieval misses or low top-hit confidence.
 ///
 /// Returns `Some("no_hits_found")` when `result.hits` is empty, or
@@ -2600,5 +2639,93 @@ mod tests {
         // Strictly zero disk writes in paths.graph across all scoped read calls.
         assert!(!hippo_path.exists());
         assert_eq!(std::fs::read_dir(&paths.graph).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn test_phase46_collect_wave2_sufficiency_bridge_hits_scoped_zero_writes() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        let docs = vec![
+            make_doc(
+                "doc-work",
+                "WorkGateway Telemetry",
+                "work",
+                "WorkGateway uses AuditRelay for telemetry routing and emits public health metrics.",
+            ),
+            make_doc(
+                "doc-secret",
+                "SecretVault Restricted",
+                "secret",
+                "SecretVault uses AuditRelay to guard classified_vault_sentinel_999 internal state.",
+            ),
+        ];
+        let chunks = vec![
+            make_chunk(
+                "chk-work",
+                "doc-work",
+                "WorkGateway Telemetry",
+                "work",
+                &docs[0].content,
+                &["work"],
+            ),
+            make_chunk(
+                "chk-secret",
+                "doc-secret",
+                "SecretVault Restricted",
+                "secret",
+                &docs[1].content,
+                &["secret"],
+            ),
+        ];
+        write_docs_and_chunks(&paths, &docs, &chunks);
+
+        let hippo_path = crate::graphrag::hippo::hippo_dual_graph_path(&paths);
+        assert!(!hippo_path.exists());
+        assert_eq!(std::fs::read_dir(&paths.graph).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(&paths.rag).unwrap().count(), 0);
+
+        let work_scopes = vec!["work".to_string()];
+
+        // Blank query returns empty without touching disk.
+        let blank_hits =
+            collect_wave2_sufficiency_bridge_hits(&paths, "   ", 5, Some(&work_scopes)).unwrap();
+        assert!(blank_hits.is_empty());
+
+        // Scoped query returns only authorized namespace hits with no cross-namespace leakage.
+        let hits = collect_wave2_sufficiency_bridge_hits(
+            &paths,
+            "WorkGateway AuditRelay telemetry",
+            5,
+            Some(&work_scopes),
+        )
+        .unwrap();
+        assert!(
+            !hits.is_empty(),
+            "expected at least one in-scope Wave-2 sufficiency bridge hit"
+        );
+        assert!(hits.len() <= 5);
+        assert!(
+            hits.iter().all(|h| {
+                h.namespace.eq_ignore_ascii_case("work")
+                    && h.doc_id != "doc-secret"
+                    && !h.preview.contains("classified_vault_sentinel_999")
+            }),
+            "out-of-scope hit leaked into Wave-2 bridge hits: {hits:?}"
+        );
+
+        // Fail-closed on empty allowed scopes (`Some(&[])`).
+        assert!(collect_wave2_sufficiency_bridge_hits(
+            &paths,
+            "WorkGateway AuditRelay telemetry",
+            5,
+            Some(&[]),
+        )
+        .is_err());
+
+        // Strictly zero disk writes in paths.graph and paths.rag across all calls.
+        assert!(!hippo_path.exists());
+        assert_eq!(std::fs::read_dir(&paths.graph).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(&paths.rag).unwrap().count(), 0);
     }
 }

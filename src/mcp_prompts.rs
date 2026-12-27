@@ -50,7 +50,9 @@ use crate::graphrag::{
     query_code_blast_radius, query_graph_scoped_from_store, FactStatus,
 };
 use crate::hardware::detect_hardware;
-use crate::rag::query_rag_scoped;
+use crate::rag::{
+    query_rag_scoped, query_wave2_hippo_scoped, Wave2PprRequest, Wave2PprResponse,
+};
 use crate::types::HardwareInfo;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -1445,6 +1447,27 @@ fn build_graphrag_deep_dive(
         )
         .ok()
     };
+    let wave2 = if query.trim().is_empty() {
+        None
+    } else {
+        query_wave2_hippo_scoped(
+            paths,
+            &Wave2PprRequest {
+                conductance: ConductanceQueryRequest {
+                    base: HippoQueryRequest {
+                        query: query.clone(),
+                        top_k: 4,
+                        namespace: namespace.clone(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            effective_scopes.as_deref(),
+        )
+        .ok()
+    };
 
     let display_ns = namespace
         .as_deref()
@@ -1457,6 +1480,7 @@ fn build_graphrag_deep_dive(
         &resp,
         &id_to_name,
         hippo.as_ref(),
+        wave2.as_ref(),
     );
     let description = format!("GraphRAG ({mode}) deep-dive prompt grounded in local entities, relationships, community reports, and citations");
 
@@ -1470,6 +1494,7 @@ fn render_graphrag_deep_dive(
     resp: &GraphQueryResponse,
     id_to_name: &HashMap<String, String>,
     hippo: Option<&HippoQueryResponse>,
+    wave2: Option<&Wave2PprResponse>,
 ) -> String {
     let is_th = contains_thai(query);
     let mut out = String::with_capacity(3072);
@@ -1650,8 +1675,15 @@ fn render_graphrag_deep_dive(
         let _ = writeln!(out, "{synthesis_hint}");
     }
 
+    let hippo_rendered = hippo.is_some_and(|h| !h.hits.is_empty());
     if let Some(hippo) = hippo {
         append_hippo_associative_trace(&mut out, hippo, is_th);
+    }
+    if let Some(wave2) = wave2 {
+        let can_open_section = wave2.wave2_triggered || !wave2.hits.is_empty();
+        if hippo_rendered || can_open_section {
+            append_wave2_sufficiency_summary(&mut out, wave2, is_th, !hippo_rendered);
+        }
     }
 
     let _ = writeln!(out);
@@ -1721,6 +1753,81 @@ fn append_hippo_associative_trace(out: &mut String, hippo: &HippoQueryResponse, 
             );
         }
     }
+}
+
+fn wave2_coverage_pct(ratio: f64) -> f64 {
+    if ratio.is_finite() {
+        ratio.clamp(0.0, 1.0) * 100.0
+    } else {
+        0.0
+    }
+}
+
+fn has_wave2_sufficiency_diagnostics(wave2: &Wave2PprResponse) -> bool {
+    wave2.wave2_triggered
+        || wave2.sufficiency_before.total_facets > 0
+        || wave2.sufficiency_after.total_facets > 0
+        || (wave2.sufficiency_before.facet_coverage_ratio.is_finite()
+            && wave2.sufficiency_before.facet_coverage_ratio > 0.0)
+        || (wave2.sufficiency_after.facet_coverage_ratio.is_finite()
+            && wave2.sufficiency_after.facet_coverage_ratio > 0.0)
+}
+
+fn append_wave2_sufficiency_summary(
+    out: &mut String,
+    wave2: &Wave2PprResponse,
+    is_th: bool,
+    needs_heading: bool,
+) {
+    if !has_wave2_sufficiency_diagnostics(wave2) {
+        return;
+    }
+
+    let before_pct = wave2_coverage_pct(wave2.sufficiency_before.facet_coverage_ratio);
+    let after_pct = wave2_coverage_pct(wave2.sufficiency_after.facet_coverage_ratio);
+    let new_passages = wave2.newly_discovered_passages.len();
+    let reasons: Vec<String> = wave2
+        .sufficiency_before
+        .trigger_reasons
+        .iter()
+        .map(|r| compact_snippet(&crate::redact::redact(&strip_bidi_controls(r)), 60))
+        .filter(|r| !r.is_empty())
+        .take(2)
+        .collect();
+    let reasons_suffix = if reasons.is_empty() {
+        String::new()
+    } else if is_th {
+        format!(" · เหตุผล: {}", reasons.join(", "))
+    } else {
+        format!(" · reasons: {}", reasons.join(", "))
+    };
+
+    let summary_line = if is_th {
+        if wave2.wave2_triggered {
+            format!(
+                "- **Wave-2 Sufficiency:** `wave2_triggered=true` · ครอบคลุมประเด็น {before_pct:.0}% -> {after_pct:.0}% · ย่อหน้าใหม่ +{new_passages}{reasons_suffix}"
+            )
+        } else {
+            format!(
+                "- **Wave-2 Sufficiency:** `wave2_triggered=false` · ครอบคลุมประเด็น {before_pct:.0}% (เพียงพอใน Wave-1)"
+            )
+        }
+    } else if wave2.wave2_triggered {
+        format!(
+            "- **Wave-2 Sufficiency:** `wave2_triggered=true` · facet_coverage={before_pct:.0}% -> {after_pct:.0}% · new_passages=+{new_passages}{reasons_suffix}"
+        )
+    } else {
+        format!(
+            "- **Wave-2 Sufficiency:** `wave2_triggered=false` · facet_coverage={before_pct:.0}% (Wave-1 sufficient)"
+        )
+    };
+
+    let clean_line = crate::redact::redact(&strip_bidi_controls(&summary_line));
+    if needs_heading {
+        let _ = writeln!(out);
+        let _ = writeln!(out, "### Neuro-Hippocampal Dual-Graph Associative Trace");
+    }
+    let _ = writeln!(out, "{clean_line}");
 }
 
 // ============================================================================
@@ -12334,5 +12441,168 @@ mod tests {
         assert!(!th_out.contains("Intent: temporal (95%)"));
         assert!(th_out.contains("superseded_edges_attenuated"));
         assert!(th_out.contains("**3**"));
+    }
+
+    #[test]
+    fn test_phase46_graphrag_deep_dive_includes_wave2_sufficiency_summary_zero_writes() {
+        use crate::rag::EvidenceSufficiencyReport;
+
+        fn snapshot_tree(root: &std::path::Path) -> BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
+            fn walk(
+                dir: &std::path::Path,
+                base: &std::path::Path,
+                acc: &mut BTreeMap<std::path::PathBuf, Option<Vec<u8>>>,
+            ) {
+                if let Ok(entries) = fs::read_dir(dir) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        let rel = path.strip_prefix(base).unwrap_or(&path).to_path_buf();
+                        if path.is_dir() {
+                            acc.insert(rel, None);
+                            walk(&path, base, acc);
+                        } else if let Ok(bytes) = fs::read(&path) {
+                            acc.insert(rel, Some(bytes));
+                        }
+                    }
+                }
+            }
+            let mut acc = BTreeMap::new();
+            walk(root, root, &mut acc);
+            acc
+        }
+
+        // 1. Prompt catalog count remains unchanged at 19.
+        assert_eq!(
+            prompts_list()["prompts"]
+                .as_array()
+                .expect("prompts list array")
+                .len(),
+            19
+        );
+
+        // 2. Direct rendering check: empty diagnostics omit line; triggered & sufficient render 1 redacted line.
+        let empty_wave2 = Wave2PprResponse {
+            query: String::new(),
+            detected_intent: HippoQueryIntent::Balanced,
+            wave1_hits_count: 0,
+            wave2_triggered: false,
+            newly_discovered_passages: Vec::new(),
+            sufficiency_before: EvidenceSufficiencyReport::default(),
+            sufficiency_after: EvidenceSufficiencyReport::default(),
+            supernodes_used: 0,
+            latent_bridges_used: 0,
+            hits: Vec::new(),
+            trace_en: String::new(),
+            trace_th: String::new(),
+            elapsed_ms: 0,
+        };
+        let mut empty_out = String::new();
+        append_wave2_sufficiency_summary(&mut empty_out, &empty_wave2, false, false);
+        assert!(empty_out.is_empty());
+
+        let secret_tok = concat!("sk-", "wave2secret12345678901234567890");
+        let triggered_wave2 = Wave2PprResponse {
+            query: "PanyaForge GraphRAG".to_string(),
+            detected_intent: HippoQueryIntent::MultiHop,
+            wave1_hits_count: 1,
+            wave2_triggered: true,
+            newly_discovered_passages: vec!["passage:c2".to_string()],
+            sufficiency_before: EvidenceSufficiencyReport {
+                total_facets: 2,
+                facet_coverage_ratio: 0.5,
+                needs_wave2: true,
+                trigger_reasons: vec![format!("low facet coverage near {secret_tok}")],
+                ..Default::default()
+            },
+            sufficiency_after: EvidenceSufficiencyReport {
+                total_facets: 2,
+                facet_coverage_ratio: 1.0,
+                ..Default::default()
+            },
+            supernodes_used: 1,
+            latent_bridges_used: 1,
+            hits: Vec::new(),
+            trace_en: String::new(),
+            trace_th: String::new(),
+            elapsed_ms: 1,
+        };
+
+        let mut en_line = String::new();
+        append_wave2_sufficiency_summary(&mut en_line, &triggered_wave2, false, false);
+        assert_eq!(en_line.trim().lines().count(), 1);
+        assert!(en_line.contains("Wave-2 Sufficiency:"));
+        assert!(en_line.contains("wave2_triggered=true"));
+        assert!(en_line.contains("50% -> 100%"));
+        assert!(en_line.contains("+1"));
+        assert!(!en_line.contains(secret_tok));
+
+        let mut th_line = String::new();
+        append_wave2_sufficiency_summary(&mut th_line, &triggered_wave2, true, false);
+        assert_eq!(th_line.trim().lines().count(), 1);
+        assert!(th_line.contains("Wave-2 Sufficiency:"));
+        assert!(th_line.contains("ครอบคลุมประเด็น 50% -> 100%"));
+        assert!(!th_line.contains(secret_tok));
+
+        // 3. End-to-end scoped guest prompt call: renders Wave-2 summary cleanly, isolates scopes, ZERO disk writes.
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        remember(
+            &paths,
+            RememberRequest {
+                content: "PanyaForge GraphRAG BetaWave2SecretMarker internal rollout".to_string(),
+                title: Some("BetaWave2Secret".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("beta-secret-ns".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        seed_rich_store(&paths);
+
+        let before = snapshot_tree(&paths.root);
+        let guest_scopes = ["panyaforge".to_string()];
+
+        let resp = get_prompt_scoped(
+            &paths,
+            PROMPT_GRAPHRAG_DEEP_DIVE,
+            &make_args(&[("query", json!("PanyaForge GraphRAG"))]),
+            Some(&guest_scopes),
+        )
+        .unwrap();
+        let text = extract_prompt_text(&resp);
+        assert!(text.contains("# GraphRAG Deep Dive"));
+        assert!(text.contains("### Neuro-Hippocampal Dual-Graph Associative Trace"));
+        assert!(
+            text.contains("Wave-2 Sufficiency:"),
+            "expected Wave-2 Sufficiency summary in graphrag-deep-dive:\n{text}"
+        );
+        assert!(!text.contains("beta-secret-ns"));
+        assert!(!text.contains("BetaWave2SecretMarker"));
+
+        // Fail-closed guest scope rejections
+        assert!(get_prompt_scoped(
+            &paths,
+            PROMPT_GRAPHRAG_DEEP_DIVE,
+            &make_args(&[
+                ("query", json!("PanyaForge GraphRAG")),
+                ("namespace", json!("beta-secret-ns")),
+            ]),
+            Some(&guest_scopes),
+        )
+        .is_err());
+        assert!(get_prompt_scoped(
+            &paths,
+            PROMPT_GRAPHRAG_DEEP_DIVE,
+            &make_args(&[("query", json!("PanyaForge GraphRAG"))]),
+            Some(&[]),
+        )
+        .is_err());
+
+        let after = snapshot_tree(&paths.root);
+        assert_eq!(
+            before, after,
+            "scoped graphrag-deep-dive with Wave-2 diagnostics must perform zero disk writes"
+        );
     }
 }
