@@ -28,6 +28,263 @@ struct CliClient {
     add_args: Vec<String>,
 }
 
+/// Presence & auto-install capability for a supported local MCP client.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DetectedMcpClient {
+    pub client_id: String,
+    pub name: String,
+    pub detected: bool,
+    pub auto_installable: bool,
+    pub config_path: String,
+}
+
+/// Detect all 9 locally auto-installable MCP clients (`claude_code`, `codex`,
+/// `gemini_cli`, `claude_desktop`, `cursor`, `windsurf`, `zed`, `opencode`, `antigravity`)
+/// without modifying any file or executing client binaries.
+pub fn detect_all_mcp_clients(
+    home_override: Option<&Path>,
+    path_env_override: Option<&str>,
+) -> Vec<DetectedMcpClient> {
+    let home = home_override
+        .map(Path::to_path_buf)
+        .or_else(dirs::home_dir);
+
+    let desktop_path = home
+        .as_ref()
+        .map(|h| claude_desktop_config_path(h, home_override));
+    let desktop_detected = desktop_path
+        .as_ref()
+        .is_some_and(|p| p.parent().is_some_and(Path::is_dir));
+
+    let dir_check = |rel: &[&str]| -> (bool, String) {
+        let Some(ref h) = home else {
+            return (false, String::new());
+        };
+        let mut p = h.clone();
+        for seg in rel {
+            p.push(seg);
+        }
+        let detected = p.parent().is_some_and(Path::is_dir);
+        (detected, p.display().to_string())
+    };
+
+    let (cursor_det, cursor_path) = dir_check(&[".cursor", "mcp.json"]);
+    let (windsurf_det, windsurf_path) = dir_check(&[".codeium", "windsurf", "mcp_config.json"]);
+    let (zed_det, zed_path) = dir_check(&[".config", "zed", "settings.json"]);
+    let (opencode_det, opencode_path) = dir_check(&[".config", "opencode", "opencode.json"]);
+    let (ag_det, ag_path) = dir_check(&[".gemini", "antigravity", "mcp_config.json"]);
+    let (codex_dir_det, codex_path) = dir_check(&[".codex", "config.toml"]);
+
+    vec![
+        DetectedMcpClient {
+            client_id: "claude_code".to_string(),
+            name: "Claude Code".to_string(),
+            detected: find_in_path("claude", path_env_override).is_some(),
+            auto_installable: true,
+            config_path: "~/.claude.json".to_string(),
+        },
+        DetectedMcpClient {
+            client_id: "claude_desktop".to_string(),
+            name: "Claude Desktop".to_string(),
+            detected: desktop_detected,
+            auto_installable: true,
+            config_path: desktop_path
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+        },
+        DetectedMcpClient {
+            client_id: "codex".to_string(),
+            name: "OpenAI Codex CLI".to_string(),
+            detected: find_in_path("codex", path_env_override).is_some() || codex_dir_det,
+            auto_installable: true,
+            config_path: codex_path,
+        },
+        DetectedMcpClient {
+            client_id: "gemini_cli".to_string(),
+            name: "Gemini CLI".to_string(),
+            detected: find_in_path("gemini", path_env_override).is_some(),
+            auto_installable: true,
+            config_path: "~/.gemini/settings.json".to_string(),
+        },
+        DetectedMcpClient {
+            client_id: "cursor".to_string(),
+            name: "Cursor".to_string(),
+            detected: cursor_det,
+            auto_installable: true,
+            config_path: cursor_path,
+        },
+        DetectedMcpClient {
+            client_id: "windsurf".to_string(),
+            name: "Windsurf".to_string(),
+            detected: windsurf_det,
+            auto_installable: true,
+            config_path: windsurf_path,
+        },
+        DetectedMcpClient {
+            client_id: "antigravity".to_string(),
+            name: "Google Antigravity".to_string(),
+            detected: ag_det,
+            auto_installable: true,
+            config_path: ag_path,
+        },
+        DetectedMcpClient {
+            client_id: "zed".to_string(),
+            name: "Zed".to_string(),
+            detected: zed_det,
+            auto_installable: true,
+            config_path: zed_path,
+        },
+        DetectedMcpClient {
+            client_id: "opencode".to_string(),
+            name: "OpenCode".to_string(),
+            detected: opencode_det,
+            auto_installable: true,
+            config_path: opencode_path,
+        },
+    ]
+}
+
+/// Safely upsert PanyaForge into Google Antigravity's `~/.gemini/antigravity/mcp_config.json`.
+pub fn install_antigravity_mcp_in_home(
+    home: &Path,
+    bin_path: &Path,
+) -> Result<InstallTargetResult> {
+    install_antigravity_mcp_in_home_with_tag(home, bin_path, DEFAULT_SERVER_TAG)
+}
+
+fn install_antigravity_mcp_in_home_with_tag(
+    home: &Path,
+    bin_path: &Path,
+    server_tag: &str,
+) -> Result<InstallTargetResult> {
+    let config_path = home
+        .join(".gemini")
+        .join("antigravity")
+        .join("mcp_config.json");
+    install_json_mcp_target(
+        "antigravity",
+        "Google Antigravity",
+        &config_path,
+        bin_path,
+        server_tag,
+    )
+}
+
+/// Run structured 1-click MCP auto-installation across CLI clients (Claude Code, Codex,
+/// Gemini CLI, Claude Desktop) and extended file-based clients (Cursor, Windsurf, Zed,
+/// OpenCode, Google Antigravity). Used by both the Web UI (`POST /api/mcp/install`) and CLI.
+pub fn install_mcp_clients_structured(
+    only: &[String],
+    all_clients: bool,
+    exe_override: Option<&Path>,
+    home_override: Option<&Path>,
+    path_env_override: Option<&str>,
+    server_tag: Option<&str>,
+) -> Result<Vec<InstallTargetResult>> {
+    let tag = resolve_server_tag(server_tag)?;
+    let exe = match exe_override {
+        Some(p) => p.to_path_buf(),
+        None => env::current_exe().context("failed to determine current executable path")?,
+    };
+    let _ = validate_bin_path(&exe)?;
+    let home = match home_override {
+        Some(h) => h.to_path_buf(),
+        None => dirs::home_dir().ok_or_else(|| anyhow!("failed to determine home directory"))?,
+    };
+
+    let norm_only: Vec<String> = only
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    // Map canonical client_ids (e.g. `claude_code`, `claude_desktop`, `gemini_cli`) onto
+    // the filter tokens expected by `install_mcp` and extended file installers.
+    let mut core_filters: Vec<String> = Vec::new();
+    let mut ext_filters: Vec<String> = Vec::new();
+    for tok in &norm_only {
+        match tok.as_str() {
+            "claude_code" | "claude-code" => core_filters.push("claude code".to_string()),
+            "claude_desktop" | "claude-desktop" | "desktop" => {
+                core_filters.push("claude desktop".to_string())
+            }
+            "gemini_cli" | "gemini-cli" | "gemini" => {
+                core_filters.push("gemini".to_string())
+            }
+            "codex" => core_filters.push("codex".to_string()),
+            "cursor" | "windsurf" | "zed" | "opencode" | "antigravity" => {
+                ext_filters.push(tok.clone())
+            }
+            other => {
+                core_filters.push(other.to_string());
+                ext_filters.push(other.to_string());
+            }
+        }
+    }
+
+    let mut out: Vec<InstallTargetResult> = Vec::new();
+
+    if norm_only.is_empty() || !core_filters.is_empty() {
+        let lines = install_mcp(
+            &core_filters,
+            Some(&exe),
+            Some(&home),
+            path_env_override,
+            Some(tag),
+        )?;
+        for line in lines {
+            let lower = line.to_ascii_lowercase();
+            let (client_id, name, cfg_path) = if lower.starts_with("claude code") {
+                ("claude_code", "Claude Code", home.join(".claude.json"))
+            } else if lower.starts_with("codex") {
+                ("codex", "OpenAI Codex CLI", home.join(".codex").join("config.toml"))
+            } else if lower.starts_with("gemini") {
+                ("gemini_cli", "Gemini CLI", home.join(".gemini").join("settings.json"))
+            } else {
+                (
+                    "claude_desktop",
+                    "Claude Desktop",
+                    claude_desktop_config_path(&home, home_override),
+                )
+            };
+            let connected = lower.contains("connected.");
+            out.push(InstallTargetResult {
+                client_id: client_id.to_string(),
+                name: name.to_string(),
+                config_path: cfg_path,
+                installed: connected,
+                updated: connected,
+                backup_path: None,
+                message: line.trim().to_string(),
+            });
+        }
+    }
+
+    if all_clients || !ext_filters.is_empty() {
+        let ext_only = if norm_only.is_empty() {
+            Vec::new()
+        } else {
+            ext_filters
+        };
+        if norm_only.is_empty() || !ext_only.is_empty() {
+            let ext_results = install_extended_mcp_clients_with_options(
+                &home,
+                &exe,
+                &ext_only,
+                Some(tag),
+            )?;
+            out.extend(ext_results);
+            let want_ag = norm_only.is_empty()
+                || ext_only.iter().any(|s| s == "antigravity");
+            if want_ag {
+                out.push(install_antigravity_mcp_in_home_with_tag(&home, &exe, tag)?);
+            }
+        }
+    }
+
+    Ok(out)
+}
+
 /// Report which supported MCP clients (`Claude Code`, `Codex`, `Gemini CLI`, `Claude desktop`)
 /// are installed on this machine without modifying any config or executing client binaries.
 pub fn detect_installed_clients(
@@ -4486,5 +4743,28 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_detect_all_mcp_clients_and_install_antigravity_in_temp_home() {
+        let dir = tempdir().unwrap();
+        let ag_dir = dir.path().join(".gemini").join("antigravity");
+        fs::create_dir_all(&ag_dir).unwrap();
+        let cursor_dir = dir.path().join(".cursor");
+        fs::create_dir_all(&cursor_dir).unwrap();
+
+        let detected = detect_all_mcp_clients(Some(dir.path()), Some(""));
+        assert_eq!(detected.len(), 9);
+        assert!(detected.iter().any(|c| c.client_id == "antigravity" && c.detected));
+        assert!(detected.iter().any(|c| c.client_id == "cursor" && c.detected));
+        assert!(detected.iter().any(|c| c.client_id == "windsurf" && !c.detected));
+
+        let bin = PathBuf::from("/usr/local/bin/panyaforge");
+        let ag_res = install_antigravity_mcp_in_home(dir.path(), &bin).unwrap();
+        assert!(ag_res.installed);
+        let written = fs::read_to_string(ag_dir.join("mcp_config.json")).unwrap();
+        let parsed: Value = serde_json::from_str(&written).unwrap();
+        assert_eq!(parsed["mcpServers"]["panyaforge"]["command"], "/usr/local/bin/panyaforge");
+        assert_eq!(parsed["mcpServers"]["panyaforge"]["args"], json!(["mcp"]));
     }
 }

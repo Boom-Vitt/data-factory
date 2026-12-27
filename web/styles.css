@@ -5916,4 +5916,80 @@ a.readiness-badge:focus-visible {
   }
 }
 
+/* --- 1-Click MCP & Local API Hub Styling -------------------------------- */
+
+.mcp-endpoint-badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mcp-primary-actions {
+  margin-top: 10px;
+}
+
+.mcp-status-box {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(11, 28, 56, 0.78);
+  border: 1px solid rgba(127, 176, 255, 0.32);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.mcp-status-box.mcp-status-ok {
+  border-color: rgba(56, 217, 169, 0.55);
+  background: rgba(16, 56, 52, 0.45);
+}
+
+.mcp-status-box.mcp-status-warn {
+  border-color: rgba(255, 176, 32, 0.55);
+}
+
+.mcp-status-box.mcp-status-err {
+  border-color: rgba(255, 107, 107, 0.55);
+}
+
+.mcp-result-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.api-settings-box {
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: rgba(7, 18, 37, 0.62);
+  border: 1px solid rgba(127, 176, 255, 0.28);
+}
+
+:root[data-theme="light"] .api-settings-box,
+:root[data-theme="light"] .mcp-status-box {
+  background: rgba(242, 247, 253, 0.94);
+  border-color: var(--line);
+}
+
+.mcp-badge-detected {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: rgba(56, 217, 169, 0.16);
+  border: 1px solid rgba(56, 217, 169, 0.48);
+  color: var(--ok);
+}
+
+.mcp-card-detected {
+  border-color: rgba(56, 217, 169, 0.45) !important;
+  box-shadow: 0 0 18px rgba(56, 217, 169, 0.08);
+}
+
+
 

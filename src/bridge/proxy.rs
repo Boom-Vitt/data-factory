@@ -10,13 +10,14 @@ use crate::brain::types::{
     BrainChunk, BrainProxyChatRequest, BrainProxyMessage, GraphQueryRequest, PackedCitation,
     PackedContext, RagQueryRequest, RetrievalMode,
 };
-use crate::config::{truncate_chars, StorePaths};
+use crate::config::{atomic_write, truncate_chars, StorePaths};
 use crate::preprocess::quality::estimate_tokens;
 use crate::types::{DeployConfig, DeployEngine};
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Utc};
 use regex::{Captures, Regex};
 use reqwest::Url;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -62,6 +63,176 @@ const ENGLISH_FOLLOWUP_WORDS: &[&str] = &[
 const ENGLISH_FOLLOWUP_PHRASES: &[(&str, &str)] = &[("what", "about"), ("how", "about")];
 const THAI_FOLLOWUP_CUES: &[&str] = &["แล้ว", "อันนั้น", "อันนี้", "มัน", "ต่อ", "เพิ่มเติม"];
 const AUTO_UPSTREAM_FALLBACK_MODE: &str = "auto_fallback_dry_run: No local serve deployment found under deployments/serve_*.json; returned context-only dry-run response. (ไม่พบเซิร์ฟเวอร์โมเดลในเครื่องภายใต้ deployments/serve_*.json จึงสลับเป็นโหมด dry-run คืนเฉพาะบริบท — กรุณารัน panyaforge serve หรือระบุ upstream_base_url)";
+
+/// Persistent user-configured OpenAI proxy & upstream LLM settings editable from the Web UI.
+/// Saved atomically at `<store>/api_settings.json` with `0o600` permissions on Unix.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiProxySettings {
+    #[serde(default)]
+    pub upstream_base_url: Option<String>,
+    #[serde(default)]
+    pub upstream_model: Option<String>,
+    #[serde(default = "default_proxy_model_string")]
+    pub default_model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub allow_remote_upstream: bool,
+    #[serde(default = "default_proxy_top_k_val")]
+    pub default_top_k: usize,
+    #[serde(default = "default_context_budget_val")]
+    pub default_max_context_tokens: usize,
+}
+
+fn default_proxy_model_string() -> String {
+    DEFAULT_PROXY_MODEL.to_string()
+}
+
+fn default_proxy_top_k_val() -> usize {
+    DEFAULT_PROXY_TOP_K
+}
+
+fn default_context_budget_val() -> usize {
+    DEFAULT_CONTEXT_BUDGET
+}
+
+impl Default for ApiProxySettings {
+    fn default() -> Self {
+        Self {
+            upstream_base_url: None,
+            upstream_model: None,
+            default_model: DEFAULT_PROXY_MODEL.to_string(),
+            api_key: None,
+            allow_remote_upstream: false,
+            default_top_k: DEFAULT_PROXY_TOP_K,
+            default_max_context_tokens: DEFAULT_CONTEXT_BUDGET,
+        }
+    }
+}
+
+/// Incoming update payload from `POST /api/brain/api-settings`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ApiProxySettingsUpdate {
+    #[serde(default)]
+    pub upstream_base_url: Option<String>,
+    #[serde(default)]
+    pub upstream_model: Option<String>,
+    #[serde(default)]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub clear_api_key: bool,
+    #[serde(default)]
+    pub allow_remote_upstream: Option<bool>,
+    #[serde(default)]
+    pub default_top_k: Option<usize>,
+    #[serde(default)]
+    pub default_max_context_tokens: Option<usize>,
+}
+
+pub fn api_proxy_settings_path(paths: &StorePaths) -> PathBuf {
+    paths.root.join("api_settings.json")
+}
+
+pub fn load_api_proxy_settings(paths: &StorePaths) -> ApiProxySettings {
+    let path = api_proxy_settings_path(paths);
+    let Ok(bytes) = fs::read(&path) else {
+        return ApiProxySettings::default();
+    };
+    let mut parsed: ApiProxySettings = serde_json::from_slice(&bytes).unwrap_or_default();
+    if parsed.default_model.trim().is_empty() {
+        parsed.default_model = DEFAULT_PROXY_MODEL.to_string();
+    }
+    parsed.default_top_k = clamp_top_k(parsed.default_top_k);
+    parsed.default_max_context_tokens = clamp_max_context_tokens(parsed.default_max_context_tokens);
+    parsed
+}
+
+pub fn save_api_proxy_settings(
+    paths: &StorePaths,
+    update: &ApiProxySettingsUpdate,
+) -> Result<ApiProxySettings> {
+    let mut next = load_api_proxy_settings(paths);
+    if let Some(allow_remote) = update.allow_remote_upstream {
+        next.allow_remote_upstream = allow_remote;
+    }
+    if let Some(ref raw_url) = update.upstream_base_url {
+        let trimmed = raw_url.trim();
+        if trimmed.is_empty() {
+            next.upstream_base_url = None;
+        } else if trimmed.eq_ignore_ascii_case("auto") {
+            next.upstream_base_url = Some("auto".to_string());
+        } else {
+            let validated = validate_upstream_url(
+                trimmed,
+                allow_remote_proxy_from_env() || next.allow_remote_upstream,
+            )?;
+            next.upstream_base_url = Some(validated);
+        }
+    }
+    if let Some(ref raw_model) = update.upstream_model {
+        let trimmed = raw_model.trim();
+        if trimmed.chars().any(char::is_control) || trimmed.len() > 200 {
+            bail!("upstream_model must be <= 200 non-control characters");
+        }
+        next.upstream_model = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+    }
+    if let Some(ref raw_default) = update.default_model {
+        let trimmed = raw_default.trim();
+        if trimmed.chars().any(char::is_control) || trimmed.len() > 120 {
+            bail!("default_model must be <= 120 non-control characters");
+        }
+        if !trimmed.is_empty() {
+            next.default_model = trimmed.to_string();
+        }
+    }
+    if update.clear_api_key {
+        next.api_key = None;
+    } else if let Some(ref raw_key) = update.api_key {
+        let trimmed = raw_key.trim();
+        if !trimmed.is_empty() {
+            if trimmed.chars().any(char::is_control) || trimmed.len() > 512 {
+                bail!("api_key must not contain control characters or exceed 512 chars");
+            }
+            next.api_key = Some(trimmed.to_string());
+        }
+    }
+    if let Some(k) = update.default_top_k {
+        next.default_top_k = clamp_top_k(k);
+    }
+    if let Some(max_toks) = update.default_max_context_tokens {
+        next.default_max_context_tokens = clamp_max_context_tokens(max_toks);
+    }
+
+    paths.ensure_dirs()?;
+    let path = api_proxy_settings_path(paths);
+    let payload = serde_json::to_vec_pretty(&next)?;
+    atomic_write(&path, &payload)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(next)
+}
+
+/// Sanitized JSON view of `ApiProxySettings` safe to return over HTTP (never leaks `api_key`).
+pub fn api_proxy_settings_public_json(settings: &ApiProxySettings) -> Value {
+    json!({
+        "upstream_base_url": settings.upstream_base_url.as_deref().unwrap_or(""),
+        "upstream_model": settings.upstream_model.as_deref().unwrap_or(""),
+        "default_model": settings.default_model,
+        "has_api_key": settings.api_key.as_deref().is_some_and(|k| !k.trim().is_empty()),
+        "allow_remote_upstream": settings.allow_remote_upstream,
+        "default_top_k": settings.default_top_k,
+        "default_max_context_tokens": settings.default_max_context_tokens,
+    })
+}
 
 const BLOCKED_METADATA_EXACT_HOSTS: &[&str] = &["metadata", "instance-data"];
 
@@ -1125,10 +1296,19 @@ async fn handle_chat_completions_inner(
     let query = contextualize_followup_query(&req.messages)
         .ok_or_else(|| anyhow!("no non-empty user message found for Second Brain retrieval"))?;
 
-    let upstream_raw = req
+    let saved_settings = load_api_proxy_settings(paths);
+    let req_upstream_raw = req
         .upstream_base_url
         .as_deref()
         .filter(|s| !s.trim().is_empty() || s.chars().any(is_forbidden_url_char));
+    let using_saved_upstream = req_upstream_raw.is_none()
+        && saved_settings
+            .upstream_base_url
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+    let upstream_raw = req_upstream_raw.or(saved_settings.upstream_base_url.as_deref().filter(|s| !s.trim().is_empty()));
+    let allow_remote_upstream = allow_remote_proxy_from_env()
+        || (using_saved_upstream && saved_settings.allow_remote_upstream);
 
     // Fail fast on invalid / SSRF upstream URLs before running retrieval.
     let (validated_endpoint, upstream_mode) = if req.dry_run {
@@ -1149,9 +1329,16 @@ async fn handle_chat_completions_inner(
                 (None, AUTO_UPSTREAM_FALLBACK_MODE.to_string())
             }
         } else {
-            let base = validate_upstream_url(raw_url, allow_remote_proxy_from_env())?;
+            let base = validate_upstream_url(raw_url, allow_remote_upstream)?;
             let endpoint = append_chat_completions_path(&base);
-            (Some(endpoint), "explicit".to_string())
+            (
+                Some(endpoint),
+                if using_saved_upstream {
+                    "configured".to_string()
+                } else {
+                    "explicit".to_string()
+                },
+            )
         }
     } else {
         (None, "dry_run".to_string())
@@ -1222,8 +1409,17 @@ async fn handle_chat_completions_inner(
         ));
     };
 
+    let upstream_model_name = if using_saved_upstream {
+        saved_settings
+            .upstream_model
+            .as_deref()
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or(&model_name)
+    } else {
+        &model_name
+    };
     let payload = build_upstream_payload(
-        &model_name,
+        upstream_model_name,
         &augmented_messages,
         req.temperature,
         req.max_tokens,
@@ -1241,9 +1437,18 @@ async fn handle_chat_completions_inner(
         .build()
         .context("failed to build upstream proxy HTTP client")?;
 
-    let response = client
-        .post(&endpoint)
-        .json(&payload)
+    let mut req_builder = client.post(&endpoint).json(&payload);
+    if using_saved_upstream {
+        if let Some(key) = saved_settings
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+        {
+            req_builder = req_builder.bearer_auth(key);
+        }
+    }
+    let response = req_builder
         .send()
         .await
         .map_err(|err| {
@@ -6934,5 +7139,73 @@ mod tests {
             !synaptic_weights_file.exists(),
             "panyaforge-hippo and panyaforge-prospective must not persist synaptic_weights.json"
         );
+    }
+
+    #[test]
+    fn test_api_proxy_settings_save_ssrf_guard_and_key_redaction() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        // Metadata SSRF is always rejected even with allow_remote_upstream = true.
+        let ssrf_err = save_api_proxy_settings(
+            &paths,
+            &ApiProxySettingsUpdate {
+                upstream_base_url: Some("http://169.254.169.254/latest/meta-data".to_string()),
+                allow_remote_upstream: Some(true),
+                ..ApiProxySettingsUpdate::default()
+            },
+        );
+        assert!(ssrf_err.is_err(), "metadata SSRF URL must be rejected");
+
+        // Remote HTTPS rejected when allow_remote_upstream is false.
+        let remote_blocked = save_api_proxy_settings(
+            &paths,
+            &ApiProxySettingsUpdate {
+                upstream_base_url: Some("https://api.openai.com/v1".to_string()),
+                allow_remote_upstream: Some(false),
+                ..ApiProxySettingsUpdate::default()
+            },
+        );
+        assert!(remote_blocked.is_err(), "remote URL must require explicit opt-in");
+
+        // Local Ollama + synthetic demo key saves cleanly and public JSON never leaks key.
+        let saved = save_api_proxy_settings(
+            &paths,
+            &ApiProxySettingsUpdate {
+                upstream_base_url: Some("http://127.0.0.1:11434/v1".to_string()),
+                upstream_model: Some("qwen2.5:7b".to_string()),
+                default_model: Some("panyaforge-hippo-v5".to_string()),
+                api_key: Some("pf_test_demo_key_local_only".to_string()),
+                allow_remote_upstream: Some(false),
+                ..ApiProxySettingsUpdate::default()
+            },
+        )
+        .expect("local Ollama settings should save");
+        let public = api_proxy_settings_public_json(&saved);
+        assert_eq!(public["upstream_base_url"], "http://127.0.0.1:11434/v1");
+        assert_eq!(public["has_api_key"], true);
+        assert!(!public.to_string().contains("pf_test_demo_key_local_only"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(api_proxy_settings_path(&paths))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Clearing key removes it cleanly.
+        let cleared = save_api_proxy_settings(
+            &paths,
+            &ApiProxySettingsUpdate {
+                clear_api_key: true,
+                ..ApiProxySettingsUpdate::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(api_proxy_settings_public_json(&cleared)["has_api_key"], false);
     }
 }

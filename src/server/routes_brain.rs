@@ -326,6 +326,11 @@ where
         .route("/api/brain/workflows", get(get_brain_workflows))
         .route("/api/brain/knowledge-gaps", get(get_brain_knowledge_gaps))
         .route("/api/mcp/clients", get(get_mcp_clients))
+        .route("/api/mcp/install", post(post_mcp_install))
+        .route(
+            "/api/brain/api-settings",
+            get(get_brain_api_settings).post(post_brain_api_settings),
+        )
         .route("/v1/models", get(get_v1_models))
         .route("/v1/chat/completions", post(post_v1_chat_completions))
         .route("/v1/embeddings", post(post_v1_embeddings))
@@ -4239,6 +4244,16 @@ async fn get_brain_knowledge_gaps(
     })))
 }
 
+#[derive(Debug, Deserialize, Default)]
+struct McpInstallRequest {
+    #[serde(default)]
+    clients: Vec<String>,
+    #[serde(default = "default_true")]
+    all_clients: bool,
+    #[serde(default)]
+    tag: Option<String>,
+}
+
 async fn get_mcp_clients(Query(params): Query<McpClientsQuery>) -> Result<Json<Value>, ApiError> {
     let port = params.port.unwrap_or(DEFAULT_MCP_PORT);
     if port == 0 {
@@ -4251,7 +4266,109 @@ async fn get_mcp_clients(Query(params): Query<McpClientsQuery>) -> Result<Json<V
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "panyaforge".to_string());
 
-    Ok(Json(build_mcp_clients_payload(port, &exe_path)))
+    let payload = run_blocking(move || Ok(build_mcp_clients_payload(port, &exe_path))).await?;
+    Ok(Json(payload))
+}
+
+async fn post_mcp_install(
+    auth: Option<Extension<AuthContext>>,
+    Json(req): Json<McpInstallRequest>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    if req.clients.len() > 32 {
+        return Err(ApiError::bad_request("too many client entries (max 32)"));
+    }
+    for c in &req.clients {
+        if c.len() > 64 || c.chars().any(char::is_control) {
+            return Err(ApiError::bad_request("invalid client identifier"));
+        }
+    }
+
+    let clients = req.clients;
+    let all_clients = req.all_clients;
+    let tag = req.tag;
+
+    let results = run_blocking(move || {
+        crate::install::install_mcp_clients_structured(
+            &clients,
+            all_clients,
+            None,
+            None,
+            None,
+            tag.as_deref(),
+        )
+        .map_err(|err| ApiError::bad_request(sanitize_error_message(&format!("{err:#}"))))
+    })
+    .await?;
+
+    let connected_count = results.iter().filter(|r| r.installed).count();
+    let failed_count = results
+        .iter()
+        .filter(|r| !r.installed && r.message.to_ascii_lowercase().contains("failed"))
+        .count();
+    let skipped_count = results.len().saturating_sub(connected_count + failed_count);
+
+    Ok(Json(json!({
+        "ok": failed_count == 0,
+        "connected_count": connected_count,
+        "skipped_count": skipped_count,
+        "failed_count": failed_count,
+        "results": results,
+    })))
+}
+
+async fn get_brain_api_settings(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Query(params): Query<McpClientsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let port = params.port.unwrap_or(DEFAULT_MCP_PORT);
+    if port == 0 {
+        return Err(ApiError::bad_request("port must be between 1 and 65535"));
+    }
+    let settings = run_blocking(move || {
+        let s = crate::bridge::proxy::load_api_proxy_settings(&paths);
+        Ok(crate::bridge::proxy::api_proxy_settings_public_json(&s))
+    })
+    .await?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "mcp_http_url": format!("http://127.0.0.1:{port}/mcp"),
+        "mcp_info_url": format!("http://127.0.0.1:{port}/mcp/info"),
+        "openai_base_url": format!("http://127.0.0.1:{port}/v1"),
+        "models_url": format!("http://127.0.0.1:{port}/v1/models"),
+        "settings": settings,
+        "presets": [
+            { "id": "dry_run", "label_en": "Local Context Only (No LLM Key)", "label_th": "โหมดความจำล้วน (ไม่ต้องใช้ API Key)", "upstream_base_url": "", "upstream_model": "", "allow_remote_upstream": false },
+            { "id": "auto_local", "label_en": "Auto Local Model (Deployed Engine)", "label_th": "เชื่อมโมเดลในเครื่องอัตโนมัติ", "upstream_base_url": "auto", "upstream_model": "", "allow_remote_upstream": false },
+            { "id": "ollama", "label_en": "Ollama (127.0.0.1:11434)", "label_th": "Ollama ในเครื่อง (:11434)", "upstream_base_url": "http://127.0.0.1:11434/v1", "upstream_model": "qwen2.5:7b", "allow_remote_upstream": false },
+            { "id": "lmstudio", "label_en": "LM Studio (127.0.0.1:1234)", "label_th": "LM Studio ในเครื่อง (:1234)", "upstream_base_url": "http://127.0.0.1:1234/v1", "upstream_model": "", "allow_remote_upstream": false },
+            { "id": "vllm", "label_en": "vLLM / MLX / SGLang (:8000)", "label_th": "vLLM / MLX / SGLang (:8000)", "upstream_base_url": "http://127.0.0.1:8000/v1", "upstream_model": "", "allow_remote_upstream": false },
+            { "id": "openai", "label_en": "OpenAI API (Remote)", "label_th": "OpenAI API (ภายนอก)", "upstream_base_url": "https://api.openai.com/v1", "upstream_model": "gpt-4o-mini", "allow_remote_upstream": true },
+            { "id": "openrouter", "label_en": "OpenRouter (Remote)", "label_th": "OpenRouter (ภายนอก)", "upstream_base_url": "https://openrouter.ai/api/v1", "upstream_model": "google/gemini-2.5-flash", "allow_remote_upstream": true }
+        ]
+    })))
+}
+
+async fn post_brain_api_settings(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(update): Json<crate::bridge::proxy::ApiProxySettingsUpdate>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let saved = run_blocking(move || {
+        let s = crate::bridge::proxy::save_api_proxy_settings(&paths, &update)
+            .map_err(|err| ApiError::bad_request(sanitize_error_message(&format!("{err:#}"))))?;
+        Ok(crate::bridge::proxy::api_proxy_settings_public_json(&s))
+    })
+    .await?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "settings": saved,
+    })))
 }
 
 async fn get_v1_models(
@@ -6044,6 +6161,7 @@ fn build_mcp_clients_payload(port: u16, exe_path: &str) -> Value {
     let http_url = format!("http://127.0.0.1:{port}/mcp");
     let openai_proxy_url = format!("http://127.0.0.1:{port}/v1");
     let clients = crate::install::generate_mcp_client_configs(exe_path, port);
+    let detected_clients = crate::install::detect_all_mcp_clients(None, None);
 
     json!({
         "port": port,
@@ -6051,6 +6169,7 @@ fn build_mcp_clients_payload(port: u16, exe_path: &str) -> Value {
         "http_endpoint": http_url,
         "openai_proxy_base_url": openai_proxy_url,
         "clients": clients,
+        "detected_clients": detected_clients,
     })
 }
 

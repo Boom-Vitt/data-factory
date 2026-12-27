@@ -46,19 +46,29 @@
 - ไม่มี Cloud Account / ไม่มี Telemetry / มีระบบลบ Secret & API Key อัตโนมัติก่อนเก็บทุกครั้ง
 - เอาบทสนทนาเก่าทั้งหมดมาปั้นเป็น Dataset เทรน Local AI (Fine-Tune) ต่อได้เลยในตัวเดียว!
 
+✅ **เชื่อม AI ทุกตัว & ตั้งค่า MCP / API ได้เลยในหน้าเว็บ (1 คลิก ไม่ต้องแก้ไฟล์ JSON เอง!)**
+- กดปุ่ม **"เชื่อม AI อัตโนมัติ (1 คลิก)"** หน้าเว็บจะตรวจจับและเชื่อมต่อ Claude Code, Claude Desktop, Codex, Gemini CLI, Cursor, Windsurf, Antigravity, Zed และ OpenCode ให้อัตโนมัติทันที
+- **ใช้ได้ทั้ง MCP (`/mcp`) และ OpenAI API (`/v1`) พร้อมปุ่มทดสอบสด + ตั้งค่า Ollama / LM Studio / vLLM / OpenAI / สร้าง API Key ได้จากหน้าเว็บเลย!**
+
 ---
 
-### 🔥 อยากลองเล่น เริ่มยังไง? (แค่ 2 คำสั่ง)
+### 🔥 อยากลองเล่น เริ่มยังไง? (แค่ 1 บรรทัดผ่าน npm หรือ CLI!)
 
 ```bash
-git clone https://github.com/Boom-Vitt/data-factory.git
-cd data-factory && cargo run --release -- serve
+# วิธีที่ 1: ผ่าน npm / npx (ง่ายสุด!)
+npm install -g panyaforge
+panyaforge
+# หรือรันทันทีไม่ต้องลงเครื่อง: npx panyaforge
+
+# วิธีที่ 2: ผ่าน CLI 1 บรรทัด (macOS / Linux)
+curl -fsSL https://raw.githubusercontent.com/Boom-Vitt/panyaforge/main/install.sh | sh
+panyaforge
 ```
 
-เปิดเบราว์เซอร์ไปที่ `http://127.0.0.1:8765` แล้วเลือก **โหมดง่าย (Easy)** กดเชื่อม AI ได้เลยใน 1 คลิกครับ!
+พิมพ์แค่ **`panyaforge`** หน้าเว็บจะเปิดที่ `http://127.0.0.1:7860` เลือก **โหมดง่าย (Easy)** แล้วกดเชื่อม AI หรือตั้งค่า MCP/API ได้เลยใน 1 คลิกครับ!
 
 💎 **ลิงก์ GitHub (Open-Source ฟรี 100% — ฝากกด Star ⭐️ เป็นกำลังใจให้ด้วยนะครับ):**
-👉 https://github.com/Boom-Vitt/data-factory
+👉 https://github.com/Boom-Vitt/panyaforge
 
 ใครลองรันบน Mac หรือการ์ดจอ RTX แล้วเป็นยังไง หรืออยากให้เพิ่มฟีเจอร์อะไรต่อ คอมเมนต์มาคุยกันได้เลยครับ! 👇
 
@@ -77,8 +87,8 @@ cd data-factory && cargo run --release -- serve
 🌟 **ต่อได้ทุกค่าย**: Claude Code, Codex, Gemini CLI, Cursor, Windsurf, Local AI ผ่าน MCP ครบ 62 Tools
 🔒 **ส่วนตัว 100%**: ข้อมูลทุกบรรทัดอยู่บนเครื่องคุณ ลบ API Key/ความลับอัตโนมัติ
 
-💎 โหลดฟรีที่ GitHub (ฝากกด ⭐️ ด้วยนะครับ):
-👉 https://github.com/Boom-Vitt/data-factory
+💎 ติดตั้งง่ายแค่ `npm i -g panyaforge && panyaforge` (หรือ `npx panyaforge`) — โหลดฟรีที่ GitHub:
+👉 https://github.com/Boom-Vitt/panyaforge
 
 อยากให้ทำคลิปสอนตั้งค่าแบบจับมือทำ Step-by-Step ไหมครับ? พิมพ์ **"อยากดู"** ไว้ใต้โพสต์ได้เลย! 👇
 
