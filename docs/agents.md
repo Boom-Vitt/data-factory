@@ -94,3 +94,14 @@ claude plugin install noseknows@noseknows
 เริ่ม session ใหม่ plugin นี้มาพร้อม MCP server ของ noseknows ที่มีครบทั้งเจ็ด tool และ skill ชื่อ `second-brain` ที่บอก Claude ว่าเมื่อไหร่ควรค้นในสมอง และเมื่อไหร่ควรบันทึกลงไป server รันด้วย `python3` จึงต้องมี `python3` อยู่ใน `PATH` ถ้าคุณเคยต่อ Claude Code ด้วย `factory.py install` ไว้แล้ว ให้ลบตัวนั้นออก tool จะได้ไม่ขึ้นซ้ำสองชุด: `claude mcp remove noseknows -s user`
 
 Codex, Gemini CLI และแอป Claude desktop ใช้ server ตัวเดียวกัน: ต่อด้วย [`factory.py install`](#ต่อ-agent-ของคุณ)
+
+## PanyaForge Universal 60-Tool MCP Hub
+
+PanyaForge ขยายการเชื่อมต่อจาก local MCP พื้นฐานเป็น **Universal 60-Tool MCP Hub** ให้ AI client ทั้ง 12 ตัว (Claude Desktop, Claude Code, Codex, Cursor, Windsurf, Antigravity, Cline, Roo Code, Zed, VS Code Copilot, Gemini CLI, OpenCode) เชื่อมต่อผ่าน **stdio** (`panyaforge mcp`) หรือ **Streamable HTTP** (`/mcp`) เพื่อใช้ความสามารถต่อไปนี้ร่วมกันบนเครื่อง:
+
+- **Multi-Agent Blackboard** — กระดานกลางแชร์สถานะงาน ข้อค้นพบ และ handoff ระหว่าง agent ข้าม client
+- **Code Blast-Radius & Causal Lineage** — ประเมินขอบเขตผลกระทบจากการแก้โค้ดและติดตามสายเหตุ-ผลของการตัดสินใจย้อนกลับได้
+- **Adaptive Budget Pack** — จัดชุดบริบทให้พอดีกับ token budget ของแต่ละ client โดยยังคงสาระสำคัญครบถ้วน
+- **Claim-Level Citation Verification** — ตรวจสอบและผูกหลักฐานอ้างอิงระดับ claim เข้ากับแหล่งข้อมูลต้นทางโดยอัตโนมัติ
+
+อ่านคู่มือเชื่อมต่อและใช้งานเต็มได้ที่ [SECOND_BRAIN_MCP.md](SECOND_BRAIN_MCP.md) และรายละเอียดสถาปัตยกรรมเชิงลึกที่ [BEYOND_PAPER_ARCHITECTURE.md](BEYOND_PAPER_ARCHITECTURE.md)

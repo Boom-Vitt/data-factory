@@ -38,3 +38,44 @@ jobs:
         if: always()
       - run: pip install . && noseknows brain graph && noseknows brain learn  # the package has every file it needs
         if: always()
+
+  rust-panyaforge:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Check web JS syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          test -f web/studio_beyond_paper.js
+          count=0
+          for f in web/*.js; do
+            node --check "$f"
+            count=$((count + 1))
+          done
+          test "$count" -ge 8
+      - name: Rust clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Rust tests
+        run: cargo test --all-targets -- --test-threads=4
+      - name: Rust build
+        run: cargo build
+      - name: PanyaForge compatibility tests
+        run: python3 tests/test_panyaforge_compat.py

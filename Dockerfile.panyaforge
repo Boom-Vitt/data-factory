@@ -1,0 +1,129 @@
+# syntax=docker/dockerfile:1
+#
+# PanyaForge (Pure-Rust Second Brain + Streamable HTTP /mcp + OpenAI RAG/GraphRAG Proxy)
+# Multi-stage, security-hardened Rust + Python Docker image for VPS or local deployment.
+#
+# Build:
+#   docker build -f Dockerfile.panyaforge -t panyaforge:latest .
+#
+# Run behind a TLS-terminating reverse proxy (Traefik / Caddy / Nginx):
+#   # Generate a high-entropy Bearer token (never bake tokens into the image):
+#   export PANYAFORGE_TOKEN="$(openssl rand -hex 32)"
+#
+#   # Fail-closed VPS security: binding `--host 0.0.0.0` is refused by panyaforge
+#   # unless BOTH `PANYAFORGE_TOKEN` (master Bearer token) AND explicit non-loopback
+#   # opt-in (`PANYAFORGE_ALLOW_REMOTE_BIND=1`, the server's non-loopback bind gate)
+#   # are supplied at runtime.
+#   docker run -d \
+#     --name panyaforge \
+#     --restart unless-stopped \
+#     --cap-drop ALL \
+#     --security-opt no-new-privileges:true \
+#     -p 127.0.0.1:7860:7860 \
+#     -v panyaforge_data:/data \
+#     -e PANYAFORGE_TOKEN="${PANYAFORGE_TOKEN}" \
+#     -e PANYAFORGE_ALLOW_REMOTE_BIND=1 \
+#     panyaforge:latest \
+#     serve --host 0.0.0.0 --port 7860 --no-open
+#
+# Reverse proxy + Bearer auth notes (Traefik / Caddy / Nginx):
+#   - Pass PANYAFORGE_TOKEN=<secret> at runtime (via -e, --env-file, or secret manager)
+#     so remote MCP (/mcp), OpenAI proxy (/v1/chat/completions), and API requests
+#     require `Authorization: Bearer <secret>`.
+#   - Terminate TLS at Traefik, Caddy, or Nginx and forward to container port 7860
+#     over a private Docker network (or host loopback 127.0.0.1:7860).
+#   - Preserve the `Authorization` and `Mcp-Session-Id` headers and disable proxy
+#     response buffering for SSE / streaming endpoints.
+#   - If overriding `--port`, also set `-e PANYAFORGE_PORT=<port>` so HEALTHCHECK
+#     probes the matching port (`GET /api/health`, unauthenticated health route).
+#   - Persistent Second Brain store, indexes, and state live under /data.
+
+# =============================================================================
+# Stage 1: Builder (Pure-Rust release build with cached dependency layer)
+# =============================================================================
+# Uses rust:1-slim-bookworm to support Cargo.lock v4 / current crate MSRVs while
+# matching debian:bookworm-slim's glibc.
+# Cargo.toml uses pure-Rust TLS (reqwest `rustls-tls`, default-features=false)
+# and pure-Rust deflate (zip `deflate`, default-features=false), so pkg-config
+# and libssl-dev are not required; rust:1-slim-bookworm already includes gcc and
+# libc6-dev needed by `ring`.
+FROM rust:1-slim-bookworm AS builder
+
+WORKDIR /build
+
+# 1. Cache dependency compilation cleanly using Cargo.toml + Cargo.lock
+COPY Cargo.toml Cargo.lock ./
+RUN mkdir -p src \
+    && printf 'pub fn _docker_dep_cache() {}\n' > src/lib.rs \
+    && printf 'fn main() {}\n' > src/main.rs \
+    && cargo build --release --locked \
+    && rm -rf src \
+        target/release/panyaforge \
+        target/release/libpanyaforge* \
+        target/release/deps/panyaforge* \
+        target/release/deps/libpanyaforge* \
+        target/release/.fingerprint/panyaforge-*
+
+# 2. Copy real Rust sources and embedded web assets (include_str! in src/ui.rs)
+COPY src ./src
+COPY web ./web
+
+RUN cargo build --release --locked \
+    && strip target/release/panyaforge
+
+# =============================================================================
+# Stage 2: Minimal Hardened Rust + Python Runtime
+# =============================================================================
+FROM debian:bookworm-slim AS runtime
+
+LABEL org.opencontainers.image.title="PanyaForge" \
+      org.opencontainers.image.description="Pure-Rust Second Brain, Streamable HTTP /mcp, OpenAI RAG/GraphRAG Proxy, and Python Runtime Bridges" \
+      org.opencontainers.image.licenses="MIT"
+
+# Install minimal runtime packages only:
+#   - ca-certificates: outbound HTTPS (HuggingFace / optional remote endpoints)
+#   - curl: fast native container HEALTHCHECK against /api/health
+#   - python3: stdlib-only runtime for panyaforge_cli.py and bridges/*.py
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Create unprivileged user/group `panyaforge` (UID/GID 10001) and persistent /data dir
+RUN groupadd --gid 10001 --system panyaforge \
+    && useradd --uid 10001 --gid 10001 --system --home-dir /data --shell /usr/sbin/nologin panyaforge \
+    && mkdir -p /data /opt/panyaforge/bridges /opt/panyaforge/skills/second-brain \
+    && chown -R 10001:10001 /data \
+    && chmod 0750 /data
+
+# Install stripped release binary and read-only Python/skill runtime assets owned by root
+COPY --from=builder --chmod=0755 /build/target/release/panyaforge /usr/local/bin/panyaforge
+COPY --chmod=0755 panyaforge_cli.py /opt/panyaforge/panyaforge_cli.py
+COPY --chmod=0644 skills/second-brain/SKILL.md /opt/panyaforge/skills/second-brain/SKILL.md
+COPY --chmod=0755 bridges/serve_bridge.py bridges/train_bridge.py /opt/panyaforge/bridges/
+
+# Fail-closed defaults: do NOT bake PANYAFORGE_TOKEN or PANYAFORGE_ALLOW_REMOTE_BIND
+# into image ENV; operators supply them at runtime only when exposing --host 0.0.0.0.
+ENV PANYAFORGE_HOME=/data \
+    PANYAFORGE_BIN=/usr/local/bin/panyaforge \
+    PANYAFORGE_NO_AUTOBUILD=1 \
+    PANYAFORGE_NO_OPEN=1 \
+    PANYAFORGE_PORT=7860 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+# /opt/panyaforge is read-only for UID 10001 and lets Rust locate ./bridges/*.py;
+# all mutable Second Brain data and indexes are written to PANYAFORGE_HOME=/data.
+WORKDIR /opt/panyaforge
+VOLUME ["/data"]
+
+USER 10001:10001
+EXPOSE 7860
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD curl -fsS "http://127.0.0.1:${PANYAFORGE_PORT:-7860}/api/health" > /dev/null || exit 1
+
+# Fail-closed VPS security: default CMD binds loopback (127.0.0.1:7860).
+# Binding `--host 0.0.0.0` requires BOTH `PANYAFORGE_TOKEN` and
+# `PANYAFORGE_ALLOW_REMOTE_BIND=1` (explicit non-loopback opt-in; no CLI bypass).
+ENTRYPOINT ["/usr/local/bin/panyaforge"]
+CMD ["serve", "--port", "7860", "--no-open"]
