@@ -13,7 +13,10 @@
 use crate::brain::blackboard::{
     blackboard_path, list_blackboard_scoped, BlackboardEntry, MAX_BLACKBOARD_ENTRIES,
 };
-use crate::brain::consolidate::{load_mined_skills, save_mined_skills, SkillPlaybook};
+use crate::brain::consolidate::{
+    load_mined_skills, save_mined_skills, SkillLevel, SkillPlaybook, SkillStatus,
+};
+use crate::brain::ingest::sync_skill_to_corpus;
 use crate::brain::memory::{load_all_memories, memories_file};
 use crate::brain::tokens::{constant_time_eq, narrow_scopes};
 use crate::brain::types::MemoryItem;
@@ -214,6 +217,11 @@ pub fn export_sync_bundle(
     let mut skills = if opts.include_skills {
         let mut loaded = Vec::new();
         for skill in load_mined_skills(paths, effective_scopes.as_deref())? {
+            if skill.level == SkillLevel::Lv0Quarantined
+                || skill.status == SkillStatus::Quarantined
+            {
+                continue;
+            }
             if skill_matches_excluded(&skill, &excluded, &excluded_memory_ids) {
                 continue;
             }
@@ -244,6 +252,12 @@ pub fn export_sync_bundle(
             skill.confidence.clamp(0.0, 1.0)
         } else {
             0.5
+        };
+        skill.domain_lobe = skill.domain_lobe.min(4);
+        skill.exec_stats.plasticity = if skill.exec_stats.plasticity.is_finite() {
+            skill.exec_stats.plasticity.clamp(0.25, 2.0)
+        } else {
+            1.0
         };
     }
 
@@ -546,9 +560,13 @@ pub fn import_sync_bundle(
     // Phase 4: Merge mined skill playbooks (dedup by id or (scope, title)).
     let mut existing_skills = load_mined_skills(paths, None)?;
     let mut skills_dirty = false;
+    let mut added_skills_to_sync: Vec<SkillPlaybook> = Vec::new();
 
     for mut inc in incoming_skills {
-        if inc.title.trim().is_empty() {
+        if inc.title.trim().is_empty()
+            || inc.level == SkillLevel::Lv0Quarantined
+            || inc.status == SkillStatus::Quarantined
+        {
             report.skills_skipped += 1;
             continue;
         }
@@ -570,6 +588,13 @@ pub fn import_sync_bundle(
             } else {
                 inc.confidence = inc.confidence.clamp(0.0, 1.0);
             }
+            inc.domain_lobe = inc.domain_lobe.min(4);
+            if !inc.exec_stats.plasticity.is_finite() {
+                inc.exec_stats.plasticity = 1.0;
+            } else {
+                inc.exec_stats.plasticity = inc.exec_stats.plasticity.clamp(0.25, 2.0);
+            }
+            added_skills_to_sync.push(inc.clone());
             existing_skills.push(inc);
             report.skills_added += 1;
             skills_dirty = true;
@@ -592,6 +617,9 @@ pub fn import_sync_bundle(
         }
         if skills_dirty {
             save_mined_skills(paths, &existing_skills)?;
+            for skill in &added_skills_to_sync {
+                let _ = sync_skill_to_corpus(paths, skill)?;
+            }
         }
     }
 
@@ -760,9 +788,25 @@ fn skill_matches_excluded(
     crate::brain::exclude::text_references_excluded_folder(&skill.title, excluded)
         || crate::brain::exclude::text_references_excluded_folder(&skill.scope, excluded)
         || skill
+            .source_uri
+            .as_deref()
+            .is_some_and(|u| crate::brain::exclude::text_references_excluded_folder(u, excluded))
+        || skill
             .trigger_keywords
             .iter()
             .any(|kw| crate::brain::exclude::text_references_excluded_folder(kw, excluded))
+        || skill
+            .preconditions
+            .iter()
+            .any(|p| crate::brain::exclude::text_references_excluded_folder(p, excluded))
+        || skill
+            .verification_checks
+            .iter()
+            .any(|v| crate::brain::exclude::text_references_excluded_folder(v, excluded))
+        || skill.proof_refs.iter().any(|pr| {
+            crate::brain::exclude::text_references_excluded_folder(&pr.source_uri, excluded)
+                || crate::brain::exclude::text_references_excluded_folder(&pr.caption, excluded)
+        })
         || skill
             .steps
             .iter()
@@ -1074,6 +1118,47 @@ fn redact_skill_playbook(mut skill: SkillPlaybook) -> (SkillPlaybook, usize) {
         .iter()
         .map(|mid| redact_string_counted(mid, &mut count))
         .collect();
+    skill.preconditions = skill
+        .preconditions
+        .iter()
+        .map(|p| redact_string_counted(p, &mut count))
+        .collect();
+    skill.verification_checks = skill
+        .verification_checks
+        .iter()
+        .map(|v| redact_string_counted(v, &mut count))
+        .collect();
+    skill.tool_versions = skill
+        .tool_versions
+        .iter()
+        .map(|tv| redact_string_counted(tv, &mut count))
+        .collect();
+    skill.safety_flags = skill
+        .safety_flags
+        .iter()
+        .map(|sf| redact_string_counted(sf, &mut count))
+        .collect();
+    skill.requires_skill_ids = skill
+        .requires_skill_ids
+        .iter()
+        .map(|rid| redact_string_counted(rid, &mut count))
+        .collect();
+    skill.source_uri = skill
+        .source_uri
+        .as_deref()
+        .map(|s| redact_string_counted(s, &mut count));
+    skill.source_published_at = skill
+        .source_published_at
+        .as_deref()
+        .map(|s| redact_string_counted(s, &mut count));
+    skill.supersedes = skill
+        .supersedes
+        .as_deref()
+        .map(|s| redact_string_counted(s, &mut count));
+    for pr in &mut skill.proof_refs {
+        pr.source_uri = redact_string_counted(&pr.source_uri, &mut count);
+        pr.caption = redact_string_counted(&pr.caption, &mut count);
+    }
     (skill, count)
 }
 
@@ -1254,6 +1339,7 @@ mod tests {
             evidence_memory_ids: vec!["mem-1".to_string()],
             confidence: 0.85,
             updated_at: updated_at.to_string(),
+            ..Default::default()
         }
     }
 
@@ -1757,6 +1843,7 @@ mod tests {
                     evidence_memory_ids: Vec::new(),
                     confidence: 0.9,
                     updated_at: t_new.clone(),
+                    ..Default::default()
                 },
                 SkillPlaybook {
                     id: "skill-2".to_string(),
@@ -1768,6 +1855,7 @@ mod tests {
                     evidence_memory_ids: Vec::new(),
                     confidence: 0.9,
                     updated_at: t_new,
+                    ..Default::default()
                 },
             ],
         };
@@ -1910,6 +1998,7 @@ mod tests {
                 evidence_memory_ids: vec![format!("mem-scale-{i:04}")],
                 confidence: CONFIDENCE_STEPS[i % CONFIDENCE_STEPS.len()],
                 updated_at: ts,
+                ..Default::default()
             });
         }
         save_mined_skills(&src, &skills).expect("seed 50 skills");
@@ -2199,6 +2288,7 @@ mod tests {
             evidence_memory_ids: Vec::new(),
             confidence: 0.85,
             updated_at: now_str.clone(),
+            ..Default::default()
         };
 
         // 3a. Export redaction path.

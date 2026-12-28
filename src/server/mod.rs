@@ -198,6 +198,8 @@ const GUEST_ADMIN_PATH_PREFIXES: &[&str] = &[
     "/api/brain/tokens",
     "/api/brain/exclude",
     "/api/brain/drafts",
+    "/api/brain/skills/video",
+    "/api/brain/skills/drafts",
     "/api/brain/watch",
     "/api/brain/consolidate",
     "/api/brain/backup",

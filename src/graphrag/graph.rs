@@ -49,6 +49,101 @@ pub fn graph_file_path(paths: &StorePaths) -> PathBuf {
     paths.graph.join("graph.json")
 }
 
+pub(crate) fn is_untrusted_skill_tags(tags: &[String]) -> bool {
+    tags.iter().any(|t| {
+        let low = t.trim().to_ascii_lowercase();
+        low == "skill_level:lv0_quarantined"
+            || low == "skill_status:quarantined"
+            || low == "skill_level:lv1_draft"
+    })
+}
+
+pub(crate) fn is_quarantined_skill_tags(tags: &[String]) -> bool {
+    tags.iter().any(|t| {
+        let low = t.trim().to_ascii_lowercase();
+        low == "skill_level:lv0_quarantined" || low == "skill_status:quarantined"
+    })
+}
+
+pub(crate) fn is_skipped_skill_doc(doc: &BrainDocument) -> bool {
+    (doc.source.starts_with("skill:") || doc.id.starts_with("skilldoc:"))
+        && is_untrusted_skill_tags(&doc.tags)
+}
+
+pub(crate) fn is_skipped_skill_chunk(chunk: &BrainChunk) -> bool {
+    (chunk.source.starts_with("skill:") || chunk.doc_id.starts_with("skilldoc:"))
+        && is_untrusted_skill_tags(&chunk.tags)
+}
+
+pub(crate) fn is_trusted_skill_doc(doc: &BrainDocument) -> bool {
+    doc.source.starts_with("skill:")
+        && doc.tags.iter().any(|t| {
+            let low = t.trim().to_ascii_lowercase();
+            low == "skill_level:lv2_trusted" || low == "skill_level:lv3_verified"
+        })
+        && !is_untrusted_skill_tags(&doc.tags)
+}
+
+pub(crate) fn augment_trusted_skill_extraction(
+    doc: &BrainDocument,
+    output: &mut crate::graphrag::extractor::ExtractionOutput,
+) {
+    if !is_trusted_skill_doc(doc) {
+        return;
+    }
+    let skill_key = doc.source.trim().to_ascii_lowercase();
+    if skill_key.is_empty() {
+        return;
+    }
+    let display_name = {
+        let t = doc.title.trim();
+        if t.is_empty() {
+            skill_key.clone()
+        } else {
+            t.to_string()
+        }
+    };
+    let mut existing_keys: Vec<String> = Vec::new();
+    let mut seen_keys: HashSet<String> = HashSet::new();
+    let mut has_skill_entity = false;
+    for ent in &output.entities {
+        let key = if ent.canonical_key.trim().is_empty() {
+            canonicalize_entity_key(&ent.name)
+        } else {
+            ent.canonical_key.trim().to_string()
+        };
+        if key.eq_ignore_ascii_case(&skill_key) {
+            has_skill_entity = true;
+            continue;
+        }
+        if !key.is_empty() && seen_keys.insert(key.clone()) {
+            existing_keys.push(key);
+        }
+    }
+    if !has_skill_entity {
+        output
+            .entities
+            .push(crate::graphrag::extractor::ExtractedEntity {
+                name: display_name,
+                canonical_key: skill_key.clone(),
+                entity_type: EntityType::Concept,
+                alias: None,
+                description: truncate_chars(doc.content.trim(), MAX_DESCRIPTION_CHARS),
+            });
+    }
+    for target_key in existing_keys.into_iter().take(16) {
+        output
+            .edges
+            .push(crate::graphrag::extractor::ExtractedEdge {
+                source_key: skill_key.clone(),
+                target_key,
+                relation: "USES".to_string(),
+                weight: 1.5,
+                evidence: doc.title.clone(),
+            });
+    }
+}
+
 /// Build a canonical, deterministic `KnowledgeGraphSnapshot` from documents and their chunks.
 ///
 /// Groups chunks by `doc_id`, runs `extract_from_document_and_chunks` per document, merges
@@ -74,7 +169,8 @@ pub fn build_graph_snapshot(
         });
     }
 
-    let mut sorted_docs: Vec<&BrainDocument> = docs.iter().collect();
+    let mut sorted_docs: Vec<&BrainDocument> =
+        docs.iter().filter(|d| !is_skipped_skill_doc(d)).collect();
     sorted_docs.sort_by(|a, b| {
         a.id.cmp(&b.id)
             .then_with(|| a.updated_at.cmp(&b.updated_at))
@@ -88,8 +184,12 @@ pub fn build_graph_snapshot(
         let doc_chunks: Vec<&BrainChunk> = chunks_by_doc
             .get(doc.id.as_str())
             .cloned()
-            .unwrap_or_default();
-        let output = extract_from_document_and_chunks(doc, &doc_chunks);
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| !is_skipped_skill_chunk(c))
+            .collect();
+        let mut output = extract_from_document_and_chunks(doc, &doc_chunks);
+        augment_trusted_skill_extraction(doc, &mut output);
 
         let (doc_first_ts, doc_last_ts) = doc_timestamp_bounds(doc, &doc_chunks);
         let chunk_lowers: Vec<(&str, String)> = doc_chunks

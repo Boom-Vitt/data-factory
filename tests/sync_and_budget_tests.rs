@@ -141,6 +141,7 @@ fn e2e_two_machine_sync_bundle_roundtrip_lww_and_idempotency() {
         evidence_memory_ids: vec![pinned_rule.id.clone(), decision_mem.id.clone()],
         confidence: 0.92,
         updated_at: Utc::now().to_rfc3339(),
+        ..Default::default()
     };
     save_mined_skills(&paths_a, &[mined_skill]).expect("seed mined skills on machine A");
 
@@ -388,6 +389,7 @@ fn e2e_sync_bundle_rejects_tampering_redacts_secrets_and_enforces_guest_scoping(
                 evidence_memory_ids: vec!["mem-work-secrets-01".to_string()],
                 confidence: 0.9,
                 updated_at: now.clone(),
+                ..Default::default()
             },
             SkillPlaybook {
                 id: "skill-personal-01".to_string(),
@@ -399,6 +401,7 @@ fn e2e_sync_bundle_rejects_tampering_redacts_secrets_and_enforces_guest_scoping(
                 evidence_memory_ids: vec!["mem-personal-private-01".to_string()],
                 confidence: 0.9,
                 updated_at: now,
+                ..Default::default()
             },
         ],
     )

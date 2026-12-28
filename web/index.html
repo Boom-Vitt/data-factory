@@ -191,6 +191,36 @@
             <button type="button" id="qs-open-hf-btn" class="btn btn-secondary btn-sm" data-i18n="qs.models_btn">Browse AI Models</button>
           </div>
         </article>
+
+        <article class="card qs-card qs-card-wide" id="qs-video-skill-card">
+          <div class="pf-skill-card-head">
+            <h3 data-i18n="qs.video_title">🎥 5. Video / Transcript → Evolving Skill</h3>
+            <span id="qs-video-route-badge" class="pf-skill-route-badge" data-i18n="skill.route_default">AI Route: Connected MCP / Local AI · Paxa (paxalabs/paxa-poopeyasr-50m + wayu-ai/wayu-paxa-ocr-zero)</span>
+          </div>
+          <p class="lead" data-i18n="qs.video_desc">Turn a local video, YouTube URL, or SRT/transcript into a safe, reviewable AI Skill (keyframes stay in memory only).</p>
+          <div class="pf-skill-form-grid">
+            <input type="text" id="qs-video-url" aria-label="Video URL or path" data-i18n-placeholder="skill.url_ph" placeholder="Video URL (YouTube/Loom) or local path..." autocomplete="off">
+            <input type="text" id="qs-video-title" aria-label="Optional skill title" data-i18n-placeholder="skill.title_ph" placeholder="Optional skill title..." autocomplete="off">
+            <select id="qs-video-provenance" aria-label="Skill provenance">
+              <option value="external_video" data-i18n="skill.prov_external">External Video (Lv.1 [unverified])</option>
+              <option value="first_party_sop" data-i18n="skill.prov_sop">My SOP (First-Party Lv.2)</option>
+            </select>
+            <label class="pf-skill-file-label">
+              <span data-i18n="skill.file_lbl">Local Video (optional, sampled in-browser)</span>
+              <input type="file" id="qs-video-file" accept="video/*" aria-label="Local video file">
+            </label>
+          </div>
+          <textarea id="qs-video-transcript" rows="3" aria-label="Transcript or SRT" data-i18n-placeholder="skill.transcript_ph" placeholder="Paste transcript, SRT, WebVTT, or workflow notes..."></textarea>
+          <div class="pf-skill-form-foot">
+            <label class="pf-skill-check">
+              <input type="checkbox" id="qs-video-allow-network">
+              <span data-i18n="skill.allow_network_lbl">Allow network fetch (YouTube captions / remote LLM)</span>
+            </label>
+            <span id="qs-video-keyframe-info" class="pf-skill-kf-info"></span>
+            <button type="button" id="qs-video-submit-btn" class="btn btn-primary btn-sm" data-live-only data-i18n="skill.extract_btn">Extract Skill Draft</button>
+          </div>
+          <div id="qs-video-draft-result" class="qs-result" role="status" aria-live="polite"></div>
+        </article>
       </section>
 
       <div id="factory-details" class="section-block">
@@ -277,6 +307,69 @@
       </div>
 
       <div id="brain-readiness-strip" class="brain-readiness-strip" role="status" aria-live="polite" aria-label="Second Brain readiness status"></div>
+
+      <!-- Promoted Card: Evolving Skills & Video-to-Skill Studio -->
+      <article id="brain-skills-panel" class="card pf-skills-panel">
+        <div class="card-head pf-skill-card-head">
+          <h3 data-i18n="brain.skills_title">Evolving Skills &amp; Video-to-Skill Studio</h3>
+          <span id="brain-skill-route-badge" class="pf-skill-route-badge" data-i18n="skill.route_default">AI Route: Connected MCP / Local AI · Paxa (paxalabs/paxa-poopeyasr-50m + wayu-ai/wayu-paxa-ocr-zero)</span>
+        </div>
+        <p class="lead" data-i18n="brain.skills_subtitle">Convert videos or transcripts into quarantined Lv.0 drafts, review safety flags before promotion, track real execution outcomes, and export SKILL.md without touching disk outside your store.</p>
+
+        <div class="form-grid">
+          <div class="field">
+            <label for="brain-skill-url" data-i18n="skill.url_lbl">Video URL or Path</label>
+            <input type="text" id="brain-skill-url" data-i18n-placeholder="skill.url_ph" placeholder="Video URL (YouTube/Loom) or local path..." autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="brain-skill-title" data-i18n="skill.title_lbl">Skill Title Hint (optional)</label>
+            <input type="text" id="brain-skill-title" data-i18n-placeholder="skill.title_ph" placeholder="Optional skill title..." autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="brain-skill-provenance" data-i18n="skill.provenance_lbl">Provenance</label>
+            <select id="brain-skill-provenance">
+              <option value="external_video" data-i18n="skill.prov_external">External Video (Lv.1 [unverified])</option>
+              <option value="first_party_sop" data-i18n="skill.prov_sop">My SOP (First-Party Lv.2)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="brain-skill-scope" data-i18n="brain.ingest_namespace_label">Namespace</label>
+            <input type="text" id="brain-skill-scope" value="default" placeholder="default" autocomplete="off">
+          </div>
+          <div class="field field-wide">
+            <label for="brain-skill-file" data-i18n="skill.file_lbl">Local Video (optional, sampled in-browser)</label>
+            <input type="file" id="brain-skill-file" accept="video/*">
+            <span id="brain-skill-keyframe-info" class="pf-skill-kf-info"></span>
+          </div>
+          <div class="field field-wide">
+            <label for="brain-skill-transcript" data-i18n="skill.transcript_lbl">Transcript / SRT / WebVTT / Notes</label>
+            <textarea id="brain-skill-transcript" rows="3" data-i18n-placeholder="skill.transcript_ph" placeholder="Paste transcript, SRT, WebVTT, or workflow notes..."></textarea>
+          </div>
+        </div>
+        <div class="pf-skill-form-foot">
+          <label class="pf-skill-check">
+            <input type="checkbox" id="brain-skill-allow-network">
+            <span data-i18n="skill.allow_network_lbl">Allow network fetch (YouTube captions / remote LLM)</span>
+          </label>
+          <div class="btn-row">
+            <button type="button" id="btn-brain-skill-ingest" class="btn btn-primary btn-sm" data-live-only data-i18n="skill.extract_btn">Extract Skill Draft</button>
+            <button type="button" id="btn-brain-skill-drafts-refresh" class="btn btn-secondary btn-sm" data-live-only data-i18n="brain.skills_refresh_drafts">Refresh Drafts</button>
+            <button type="button" id="btn-brain-skills-refresh" class="btn btn-secondary btn-sm" data-live-only data-i18n="brain.skills_refresh_active">Refresh Skills</button>
+          </div>
+        </div>
+        <div id="brain-skill-ingest-status" class="qs-result" role="status" aria-live="polite"></div>
+
+        <div class="pf-skill-columns">
+          <section class="pf-skill-col" aria-label="Pending Lv.0 Skill Drafts">
+            <h4 class="pf-skill-subhead" data-i18n="brain.skills_drafts_head">Pending Lv.0 Drafts (Quarantined)</h4>
+            <div id="brain-skill-drafts-list" class="pf-skill-list" role="region" aria-live="polite"></div>
+          </section>
+          <section class="pf-skill-col" aria-label="Active Evolving Skills">
+            <h4 class="pf-skill-subhead" data-i18n="brain.skills_active_head">Active Evolving Skills</h4>
+            <div id="brain-skills-list" class="pf-skill-list" role="region" aria-live="polite"></div>
+          </section>
+        </div>
+      </article>
 
       <!-- Card 1: Ingest & Sync Second Brain -->
       <article class="card">

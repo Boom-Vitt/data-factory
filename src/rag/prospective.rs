@@ -7,6 +7,7 @@
 //! agent asks — in 100% Pure Rust with strict secret redaction and fail-closed
 //! scope isolation.
 
+use crate::brain::consolidate::{load_mined_skills, SkillLevel, SkillStatus};
 use crate::brain::memory::list_active_memories_scoped;
 use crate::brain::tokens::narrow_scopes;
 use crate::brain::types::{MemoryItem, MemoryKind};
@@ -441,6 +442,46 @@ fn collect_workflow_and_rule_hints(
     });
 
     for (_, _, _, hint) in workflow_candidates.into_iter().take(MAX_WORKFLOW_HINTS) {
+        hints.push(hint);
+    }
+
+    // Lv.3 Execution-Verified Active Skills within effective_scopes.
+    let persisted_skills = load_mined_skills(paths, effective_scopes)?;
+    let mut verified_candidates: Vec<(usize, u64, ProspectiveWorkflowHint)> = Vec::new();
+    for skill in persisted_skills {
+        if skill.level != SkillLevel::Lv3Verified || skill.status != SkillStatus::Active {
+            continue;
+        }
+        let pre = skill.preconditions.join("; ");
+        let steps_str = skill.steps.join(" -> ");
+        let kw_str = skill.trigger_keywords.join(" ");
+        let searchable = format!("{} {kw_str} {pre} {steps_str}", skill.title);
+        let overlap = count_token_overlap(&query_tokens, &searchable);
+        if !query_tokens.is_empty() && overlap == 0 {
+            continue;
+        }
+        let detail_raw = if !steps_str.is_empty() {
+            steps_str
+        } else {
+            pre
+        };
+        verified_candidates.push((
+            overlap,
+            skill.exec_stats.worked_count,
+            ProspectiveWorkflowHint {
+                source_kind: "verified_skill".to_string(),
+                title: truncate_chars(&redact_clean(&skill.title), TITLE_MAX_CHARS),
+                detail: truncate_chars(&redact_clean(&detail_raw), DETAIL_MAX_CHARS),
+                namespace: redact_clean(&skill.scope),
+            },
+        ));
+    }
+    verified_candidates.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.title.cmp(&b.2.title))
+    });
+    for (_, _, hint) in verified_candidates.into_iter().take(MAX_WORKFLOW_HINTS) {
         hints.push(hint);
     }
 

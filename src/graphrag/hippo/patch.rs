@@ -216,12 +216,20 @@ pub fn patch_hippo_dual_graph_for_docs(
     if !changed_set.is_empty() {
         let changed_docs: Vec<BrainDocument> = all_docs
             .into_iter()
-            .filter(|doc| changed_set.contains(doc.id.trim()))
+            .filter(|doc| {
+                changed_set.contains(doc.id.trim())
+                    && !crate::graphrag::graph::is_skipped_skill_doc(doc)
+            })
             .collect();
+        let allowed_changed_ids: BTreeSet<&str> =
+            changed_docs.iter().map(|doc| doc.id.trim()).collect();
 
         let changed_chunks: Vec<BrainChunk> = load_chunks(paths)?
             .into_iter()
-            .filter(|chunk| changed_set.contains(chunk.doc_id.trim()))
+            .filter(|chunk| {
+                allowed_changed_ids.contains(chunk.doc_id.trim())
+                    && !crate::graphrag::graph::is_skipped_skill_chunk(chunk)
+            })
             .collect();
 
         let persisted_kg = crate::graphrag::load_or_build_graph_read_only(paths)?;

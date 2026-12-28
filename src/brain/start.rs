@@ -4,7 +4,9 @@
 //! combining scoped standing rules, the highest-value task-matched lesson, recent
 //! bug fixes, pending draft count, and MCP tool usage instructions.
 
-use crate::brain::consolidate::{mine_procedural_skills, SkillPlaybook};
+use crate::brain::consolidate::{
+    load_mined_skills, mine_procedural_skills, SkillLevel, SkillPlaybook, SkillStatus,
+};
 use crate::brain::memory::{
     find_potential_conflicts, list_active_memories, verify_quote_in_sources,
 };
@@ -688,7 +690,46 @@ fn select_matched_skill_playbook(
     task_text: &str,
     task_tokens: &HashSet<String>,
 ) -> Option<SkillPlaybook> {
-    let mut skills = mine_procedural_skills(paths, Some(scope), allowed_scopes).ok()?;
+    let persisted_all = load_mined_skills(paths, allowed_scopes).unwrap_or_default();
+    let mut quarantined_ids: HashSet<String> = HashSet::new();
+    let mut quarantined_titles: HashSet<(String, String)> = HashSet::new();
+    let mut persisted: Vec<SkillPlaybook> = Vec::new();
+    for s in persisted_all {
+        if s.level == SkillLevel::Lv0Quarantined || s.status == SkillStatus::Quarantined {
+            quarantined_ids.insert(s.id.clone());
+            quarantined_titles.insert((
+                s.scope.trim().to_ascii_lowercase(),
+                s.title.trim().to_ascii_lowercase(),
+            ));
+            continue;
+        }
+        if s.scope.trim().eq_ignore_ascii_case(scope.trim()) {
+            persisted.push(s);
+        }
+    }
+
+    let mined = mine_procedural_skills(paths, Some(scope), allowed_scopes).unwrap_or_default();
+    let mut skills: Vec<SkillPlaybook> = Vec::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut seen_titles: HashSet<(String, String)> = HashSet::new();
+
+    for skill in persisted.into_iter().chain(mined) {
+        if skill.level == SkillLevel::Lv0Quarantined || skill.status == SkillStatus::Quarantined {
+            continue;
+        }
+        let key = (
+            skill.scope.trim().to_ascii_lowercase(),
+            skill.title.trim().to_ascii_lowercase(),
+        );
+        if quarantined_ids.contains(&skill.id) || quarantined_titles.contains(&key) {
+            continue;
+        }
+        if !seen_ids.insert(skill.id.clone()) || !seen_titles.insert(key) {
+            continue;
+        }
+        skills.push(skill);
+    }
+
     if skills.is_empty() {
         return None;
     }

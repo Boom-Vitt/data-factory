@@ -728,8 +728,54 @@ fn read_skills(
     uri: &str,
     allowed_scopes: Option<&[String]>,
 ) -> std::result::Result<Value, String> {
-    let skills = brain::mine_procedural_skills(paths, None, allowed_scopes)
+    let effective_scopes = crate::brain::tokens::narrow_scopes(None, allowed_scopes)
+        .map_err(|e| format!("failed to validate skills scopes: {e}"))?;
+    let persisted_all = brain::load_mined_skills(paths, effective_scopes.as_deref())
+        .map_err(|e| format!("failed to load persisted skills: {e}"))?;
+    let mined = brain::mine_procedural_skills(paths, None, allowed_scopes)
         .map_err(|e| format!("failed to mine procedural skills: {e}"))?;
+
+    let mut quarantined_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut quarantined_titles: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
+    let mut persisted_active = Vec::new();
+    for s in persisted_all {
+        if s.level == brain::SkillLevel::Lv0Quarantined
+            || s.status == brain::SkillStatus::Quarantined
+        {
+            quarantined_ids.insert(s.id.clone());
+            quarantined_titles.insert((
+                s.scope.trim().to_ascii_lowercase(),
+                s.title.trim().to_ascii_lowercase(),
+            ));
+        } else {
+            persisted_active.push(s);
+        }
+    }
+
+    let mut skills = Vec::new();
+    let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut seen_titles: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
+    for skill in persisted_active.into_iter().chain(mined) {
+        if skill.level == brain::SkillLevel::Lv0Quarantined
+            || skill.status == brain::SkillStatus::Quarantined
+        {
+            continue;
+        }
+        let key = (
+            skill.scope.trim().to_ascii_lowercase(),
+            skill.title.trim().to_ascii_lowercase(),
+        );
+        if quarantined_ids.contains(&skill.id) || quarantined_titles.contains(&key) {
+            continue;
+        }
+        if !seen_ids.insert(skill.id.clone()) || !seen_titles.insert(key) {
+            continue;
+        }
+        skills.push(skill);
+    }
+
     let count = skills.len();
     let payload = json!({
         "count": count,

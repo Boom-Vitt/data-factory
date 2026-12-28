@@ -823,6 +823,7 @@ fn e2e_skills_and_workflows_export_to_noseknows_md_and_python_fts5_search() {
             ],
             confidence: 0.92,
             updated_at: "2026-04-10T00:00:00Z".to_string(),
+            ..Default::default()
         }],
     )
     .expect("persist mined procedural skill with embedded secret");

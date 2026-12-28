@@ -208,9 +208,27 @@ where
             "/api/brain/blackboard/:id/resolve",
             post(post_resolve_blackboard),
         )
-        // Phase 26: Sleep Consolidation & Procedural Skill Mining
+        // Phase 26: Sleep Consolidation & Procedural Skill Mining + v0.3 Evolving Brain & Video-to-Skill
         .route("/api/brain/consolidate", post(post_brain_consolidate))
         .route("/api/brain/skills", get(get_brain_skills))
+        .route("/api/brain/skills/video", post(post_brain_skills_video))
+        .route("/api/brain/skills/drafts", get(get_brain_skill_drafts))
+        .route(
+            "/api/brain/skills/drafts/:id/approve",
+            post(post_approve_brain_skill_draft),
+        )
+        .route(
+            "/api/brain/skills/drafts/:id/reject",
+            post(post_reject_brain_skill_draft),
+        )
+        .route(
+            "/api/brain/skills/:id/outcome",
+            post(post_brain_skill_outcome),
+        )
+        .route(
+            "/api/brain/skills/:id/export-md",
+            get(get_brain_skill_export_md),
+        )
         // Hybrid RAG
         .route("/api/rag/index", post(post_rag_index))
         .route("/api/rag/query", post(post_rag_query))
@@ -773,6 +791,29 @@ struct BrainSkillsQuery {
     scope: Option<String>,
     #[serde(default)]
     save: Option<bool>,
+    #[serde(default)]
+    include_drafts: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct BrainSkillDraftsQuery {
+    #[serde(default)]
+    scope: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ApproveVideoSkillDraftRequest {
+    #[serde(default)]
+    provenance: Option<String>,
+    #[serde(default)]
+    confirm_safety_flags: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReportSkillOutcomeRequest {
+    outcome: String,
+    #[serde(default)]
+    session_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2080,33 +2121,465 @@ async fn get_brain_skills(
     Query(q): Query<BrainSkillsQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let save = q.save.unwrap_or(false);
-    if save {
+    let include_drafts = q.include_drafts.unwrap_or(false);
+    if save || include_drafts {
         require_admin_auth(auth.as_ref())?;
     }
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
     ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
     let scope = validate_optional_namespace_field(q.scope.as_deref(), "scope")?;
     require_guest_scope_access(auth.as_ref(), scope.as_deref())?;
+    let is_guest = is_guest_or_read_only(auth.as_ref());
 
-    let skills = run_blocking(move || {
-        let skills = crate::brain::mine_procedural_skills(
+    let payload = run_blocking(move || {
+        let mined = crate::brain::mine_procedural_skills(
             &paths,
             scope.as_deref(),
             allowed_scopes.as_deref(),
         )
         .map_err(classify_scoped_error)?;
-        if save {
-            crate::brain::save_mined_skills(&paths, &skills).map_err(internal_error)?;
+
+        let mut skills = if save {
+            crate::brain::upsert_merge_skills(&paths, &mined, allowed_scopes.as_deref())
+                .map_err(classify_scoped_error)?
+        } else {
+            let persisted = crate::brain::load_mined_skills(&paths, allowed_scopes.as_deref())
+                .map_err(classify_scoped_error)?;
+            merge_skills_in_memory(persisted, mined)
+        };
+
+        skills.retain(|s| {
+            s.level != crate::brain::SkillLevel::Lv0Quarantined
+                && s.status != crate::brain::SkillStatus::Quarantined
+        });
+        if let Some(target_scope) = scope.as_deref() {
+            skills.retain(|s| s.scope.trim().eq_ignore_ascii_case(target_scope));
         }
-        Ok(skills)
+
+        let skill_nodes =
+            crate::brain::build_skill_graph_nodes(&paths, &skills).map_err(internal_error)?;
+
+        let (drafts_count, drafts, connected_local_ai) = if is_guest {
+            (0usize, Vec::new(), Value::Null)
+        } else {
+            let loaded_drafts = crate::brain::load_video_skill_drafts(&paths, scope.as_deref())
+                .map_err(internal_error)?;
+            let count = loaded_drafts.len();
+            let list = if include_drafts {
+                loaded_drafts
+            } else {
+                Vec::new()
+            };
+            let local_ai = serde_json::to_value(crate::brain::resolve_connected_local_ai(&paths))
+                .map_err(internal_error)?;
+            (count, list, local_ai)
+        };
+
+        let tier1_tools = crate::brain::detect_tier1_media_tools();
+        let paxa_defaults = json!({
+            "audio_asr_model": crate::brain::PAXA_DEFAULT_ASR_MODEL,
+            "frame_ocr_model": crate::brain::PAXA_DEFAULT_FRAME_OCR_MODEL,
+        });
+
+        Ok(json!({
+            "count": skills.len(),
+            "skills": skills,
+            "skill_nodes": skill_nodes,
+            "drafts_count": drafts_count,
+            "drafts": drafts,
+            "connected_local_ai": connected_local_ai,
+            "paxa_defaults": paxa_defaults,
+            "tier1_tools": tier1_tools,
+        }))
     })
     .await?;
 
-    let count = skills.len();
+    Ok(Json(payload))
+}
+
+async fn post_brain_skills_video(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(mut req): Json<crate::brain::VideoIngestRequest>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    req.scope = validate_optional_namespace_field(req.scope.as_deref(), "scope")?;
+    if let Some(uri) = req.source_uri.as_deref() {
+        validate_single_line_field(uri, 2_048, "source_uri")?;
+    }
+    if let Some(title) = req.title_hint.as_deref() {
+        validate_single_line_field(title, 512, "title_hint")?;
+    }
+    if let Some(ep) = req.llm_endpoint.as_deref() {
+        validate_single_line_field(ep, 2_048, "llm_endpoint")?;
+    }
+    if let Some(mdl) = req.llm_model.as_deref() {
+        validate_single_line_field(mdl, 256, "llm_model")?;
+    }
+    if let Some(sha) = req.video_sha256.as_deref() {
+        validate_single_line_field(sha, 128, "video_sha256")?;
+    }
+    if let Some(transcript) = req.transcript.as_deref() {
+        validate_no_nul(transcript, "transcript")?;
+        if transcript.len() > 1_048_576 {
+            return Err(ApiError::bad_request(
+                "transcript exceeds maximum size of 1048576 bytes",
+            ));
+        }
+    }
+    if req.keyframes.len() > 12 {
+        return Err(ApiError::bad_request(format!(
+            "keyframes count {} exceeds maximum of 12",
+            req.keyframes.len()
+        )));
+    }
+    for (idx, kf) in req.keyframes.iter().enumerate() {
+        let field = format!("keyframes[{idx}].data_url");
+        validate_no_nul(&kf.data_url, &field)?;
+        if kf.data_url.len() > 524_288 {
+            return Err(ApiError::bad_request(format!(
+                "{field} exceeds maximum size of 524288 bytes"
+            )));
+        }
+        let valid_prefix = kf.data_url.starts_with("data:image/jpeg;base64,")
+            || kf.data_url.starts_with("data:image/png;base64,")
+            || kf.data_url.starts_with("data:image/webp;base64,");
+        if !valid_prefix {
+            return Err(ApiError::bad_request(format!(
+                "{field} must start with data:image/{{jpeg,png,webp}};base64,"
+            )));
+        }
+    }
+
+    let draft = crate::brain::ingest_video_skill(&paths, &req)
+        .await
+        .map_err(classify_video_ingest_error)?;
+
+    let llm_ep = req.llm_endpoint.clone();
+    let (connected_local_ai, capabilities) = run_blocking(move || {
+        Ok(crate::brain::resolve_ingestion_route_and_capabilities(
+            &paths,
+            None,
+            None,
+            None,
+            llm_ep.as_deref(),
+            false,
+        ))
+    })
+    .await?;
+
     Ok(Json(json!({
-        "count": count,
-        "skills": skills,
+        "draft": draft,
+        "capabilities": capabilities,
+        "connected_local_ai": connected_local_ai,
     })))
+}
+
+async fn get_brain_skill_drafts(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Query(q): Query<BrainSkillDraftsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let scope = validate_optional_namespace_field(q.scope.as_deref(), "scope")?;
+
+    let drafts = run_blocking(move || {
+        crate::brain::load_video_skill_drafts(&paths, scope.as_deref()).map_err(internal_error)
+    })
+    .await?;
+
+    Ok(Json(json!({
+        "count": drafts.len(),
+        "drafts": drafts,
+    })))
+}
+
+async fn post_approve_brain_skill_draft(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let clean_id = validate_id(&id, "draft id")?;
+    let req: ApproveVideoSkillDraftRequest = parse_optional_json(&body)?;
+    let provenance = match req.provenance.as_deref() {
+        Some(raw) => {
+            validate_single_line_field(raw, 64, "provenance")?;
+            let normalized = raw.trim().to_ascii_lowercase().replace('-', "_");
+            match normalized.as_str() {
+                "first_party_sop" | "my_sop" => {
+                    Some(crate::brain::SkillProvenance::FirstPartySop)
+                }
+                "external_video" => Some(crate::brain::SkillProvenance::ExternalVideo),
+                "mined_session" => Some(crate::brain::SkillProvenance::MinedSession),
+                _ => {
+                    return Err(ApiError::bad_request(
+                        "provenance must be first_party_sop, my_sop, external_video, or mined_session",
+                    ));
+                }
+            }
+        }
+        None => None,
+    };
+    let confirm_safety_flags = req.confirm_safety_flags.unwrap_or(false);
+
+    let (skill, skill_node) = run_blocking(move || {
+        crate::brain::approve_video_skill_draft(
+            &paths,
+            &clean_id,
+            provenance,
+            confirm_safety_flags,
+        )
+        .map_err(|err| {
+            let msg = sanitize_error_message(&format!("{err:#}"));
+            let lower = msg.to_ascii_lowercase();
+            if lower.contains("not found") {
+                ApiError::not_found(msg)
+            } else if lower.contains("safety_flags")
+                || lower.contains("must not")
+                || lower.contains("invalid")
+            {
+                ApiError::bad_request(msg)
+            } else {
+                ApiError::internal(msg)
+            }
+        })
+    })
+    .await?;
+
+    Ok(Json(json!({
+        "skill": skill,
+        "skill_node": skill_node,
+    })))
+}
+
+async fn post_reject_brain_skill_draft(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let clean_id = validate_id(&id, "draft id")?;
+    let id_for_resp = clean_id.clone();
+
+    run_blocking(move || {
+        let rejected = crate::brain::reject_video_skill_draft(&paths, &clean_id)
+            .map_err(internal_error)?;
+        if !rejected {
+            return Err(ApiError::not_found(format!(
+                "video skill draft '{clean_id}' not found"
+            )));
+        }
+        Ok(())
+    })
+    .await?;
+
+    Ok(Json(json!({
+        "rejected": true,
+        "id": id_for_resp,
+    })))
+}
+
+async fn post_brain_skill_outcome(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Path(id): Path<String>,
+    Json(req): Json<ReportSkillOutcomeRequest>,
+) -> Result<Json<Value>, ApiError> {
+    require_write_auth(auth.as_ref())?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let clean_id = validate_id(&id, "skill id")?;
+    let normalized_outcome = req.outcome.trim().to_ascii_lowercase();
+    if !matches!(normalized_outcome.as_str(), "worked" | "outdated") {
+        return Err(ApiError::bad_request(
+            "outcome must be 'worked' or 'outdated'",
+        ));
+    }
+    let session_id = match validate_optional_single_line_field(
+        req.session_id.as_deref(),
+        MAX_ID_LEN,
+        "session_id",
+    )? {
+        Some(s) => s,
+        None => format!("ui:{}", uuid::Uuid::new_v4()),
+    };
+
+    let (skill, skill_node) = run_blocking(move || {
+        let persisted = crate::brain::load_mined_skills(&paths, None).map_err(internal_error)?;
+        let (existing, was_persisted) =
+            if let Some(found) = persisted.into_iter().find(|s| s.id == clean_id) {
+                (found, true)
+            } else {
+                let mined = crate::brain::mine_procedural_skills(&paths, None, None)
+                    .map_err(internal_error)?;
+                let found = mined
+                    .into_iter()
+                    .find(|s| s.id == clean_id)
+                    .ok_or_else(|| ApiError::not_found(format!("skill '{clean_id}' not found")))?;
+                (found, false)
+            };
+        require_guest_scope_access(auth.as_ref(), Some(&existing.scope))?;
+        if existing.level == crate::brain::SkillLevel::Lv0Quarantined
+            || existing.status == crate::brain::SkillStatus::Quarantined
+        {
+            return Err(ApiError::bad_request(format!(
+                "cannot report outcome for quarantined skill '{clean_id}'"
+            )));
+        }
+        if !was_persisted {
+            crate::brain::upsert_merge_skills(
+                &paths,
+                std::slice::from_ref(&existing),
+                allowed_scopes.as_deref(),
+            )
+            .map_err(classify_scoped_error)?;
+        }
+        crate::brain::report_skill_outcome(
+            &paths,
+            &clean_id,
+            &normalized_outcome,
+            Some(&session_id),
+            allowed_scopes.as_deref(),
+        )
+        .map_err(|err| {
+            let msg = sanitize_error_message(&format!("{err:#}"));
+            let lower = msg.to_ascii_lowercase();
+            if is_forbidden_scope_error(&lower) {
+                ApiError::forbidden(msg)
+            } else if lower.contains("not found") {
+                ApiError::not_found(msg)
+            } else if lower.contains("quarantined")
+                || lower.contains("invalid")
+                || lower.contains("unsupported")
+            {
+                ApiError::bad_request(msg)
+            } else {
+                ApiError::internal(msg)
+            }
+        })
+    })
+    .await?;
+
+    Ok(Json(json!({
+        "skill": skill,
+        "skill_node": skill_node,
+    })))
+}
+
+async fn get_brain_skill_export_md(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let clean_id = validate_id(&id, "skill id")?;
+
+    let (skill_id, markdown) = run_blocking(move || {
+        let persisted = crate::brain::load_mined_skills(&paths, None).map_err(internal_error)?;
+        let found = if let Some(skill) = persisted.into_iter().find(|s| s.id == clean_id) {
+            skill
+        } else {
+            let mined = crate::brain::mine_procedural_skills(&paths, None, None)
+                .map_err(internal_error)?;
+            mined
+                .into_iter()
+                .find(|s| s.id == clean_id)
+                .ok_or_else(|| ApiError::not_found(format!("skill '{clean_id}' not found")))?
+        };
+        require_guest_scope_access(auth.as_ref(), Some(&found.scope))?;
+        if found.level == crate::brain::SkillLevel::Lv0Quarantined
+            || found.status == crate::brain::SkillStatus::Quarantined
+        {
+            return Err(ApiError::bad_request(format!(
+                "cannot export quarantined Lv.0 skill '{clean_id}'"
+            )));
+        }
+        let markdown = crate::brain::render_skill_markdown(&found);
+        Ok((found.id, markdown))
+    })
+    .await?;
+
+    Ok(Json(json!({
+        "id": skill_id,
+        "filename": "SKILL.md",
+        "markdown": markdown,
+    })))
+}
+
+fn merge_skills_in_memory(
+    persisted: Vec<crate::brain::SkillPlaybook>,
+    mined: Vec<crate::brain::SkillPlaybook>,
+) -> Vec<crate::brain::SkillPlaybook> {
+    let mut quarantined_ids = std::collections::HashSet::new();
+    let mut quarantined_titles = std::collections::HashSet::new();
+    for skill in &persisted {
+        if skill.level == crate::brain::SkillLevel::Lv0Quarantined
+            || skill.status == crate::brain::SkillStatus::Quarantined
+        {
+            quarantined_ids.insert(skill.id.clone());
+            quarantined_titles.insert((
+                skill.scope.trim().to_ascii_lowercase(),
+                skill.title.trim().to_ascii_lowercase(),
+            ));
+        }
+    }
+
+    let mut merged = persisted;
+    for inc in mined {
+        let key = (
+            inc.scope.trim().to_ascii_lowercase(),
+            inc.title.trim().to_ascii_lowercase(),
+        );
+        if quarantined_ids.contains(&inc.id) || quarantined_titles.contains(&key) {
+            continue;
+        }
+        let exists = merged.iter().any(|ex| {
+            ex.id == inc.id
+                || (ex.provenance == crate::brain::SkillProvenance::MinedSession
+                    && inc.provenance == crate::brain::SkillProvenance::MinedSession
+                    && !inc.title.trim().is_empty()
+                    && ex.scope.trim().eq_ignore_ascii_case(inc.scope.trim())
+                    && ex.title.trim().eq_ignore_ascii_case(inc.title.trim()))
+        });
+        if !exists {
+            merged.push(inc);
+        }
+    }
+
+    merged.sort_by(|a, b| {
+        b.level
+            .cmp(&a.level)
+            .then_with(|| b.confidence.total_cmp(&a.confidence))
+            .then_with(|| a.scope.cmp(&b.scope))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    merged
+}
+
+fn classify_video_ingest_error(err: anyhow::Error) -> ApiError {
+    let msg = sanitize_error_message(&format!("{err:#}"));
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("exceeds maximum")
+        || lower.contains("must not")
+        || lower.contains("invalid")
+        || lower.contains("provide a transcript")
+        || lower.contains("network fetch disabled")
+        || lower.contains("requires transcript")
+        || lower.contains("keyframe")
+        || lower.contains("blocked")
+        || lower.contains("ssrf")
+        || lower.contains("loopback")
+        || lower.contains("private")
+        || lower.contains("empty")
+        || lower.contains("unsupported")
+    {
+        ApiError::bad_request(msg)
+    } else {
+        ApiError::internal(msg)
+    }
 }
 
 // --- Hybrid RAG Handlers ----------------------------------------------------
@@ -2184,20 +2657,22 @@ async fn get_rag_similar(
                 ));
             }
         }
+        if crate::rag::retriever::is_quarantined_skill_chunk(source_chunk) {
+            return Ok(Vec::new());
+        }
 
-        let allowed_chunks: Vec<BrainChunk> = match allowed_scopes.as_deref() {
-            Some(scopes) => chunks
-                .iter()
-                .filter(|c| crate::rag::retriever::chunk_allowed_in_scopes(c, scopes))
-                .cloned()
-                .collect(),
-            None => Vec::new(),
-        };
-        let chunk_map: HashMap<&str, &BrainChunk> = if allowed_scopes.is_some() {
-            allowed_chunks.iter().map(|c| (c.id.as_str(), c)).collect()
-        } else {
-            chunks.iter().map(|c| (c.id.as_str(), c)).collect()
-        };
+        let allowed_chunks: Vec<BrainChunk> = chunks
+            .iter()
+            .filter(|c| !crate::rag::retriever::is_quarantined_skill_chunk(c))
+            .filter(|c| {
+                allowed_scopes
+                    .as_deref()
+                    .is_none_or(|scopes| crate::rag::retriever::chunk_allowed_in_scopes(c, scopes))
+            })
+            .cloned()
+            .collect();
+        let chunk_map: HashMap<&str, &BrainChunk> =
+            allowed_chunks.iter().map(|c| (c.id.as_str(), c)).collect();
 
         let vector_index = match crate::rag::vector::VectorIndex::load(&paths)
             .map_err(internal_error)?
@@ -2210,13 +2685,8 @@ async fn get_rag_similar(
             }
             Some(idx) if idx.is_openai_compat() => return Ok(Vec::new()),
             _ => {
-                let source_slice: &[BrainChunk] = if allowed_scopes.is_some() {
-                    &allowed_chunks
-                } else {
-                    &chunks
-                };
                 let idx = crate::rag::vector::VectorIndex::build_local(
-                    source_slice,
+                    &allowed_chunks,
                     DEFAULT_LOCAL_EMBEDDING_DIM,
                 );
                 if !no_disk_write {
@@ -2226,11 +2696,7 @@ async fn get_rag_similar(
             }
         };
 
-        let search_k = if allowed_scopes.is_some() {
-            vector_index.len().max(top_k)
-        } else {
-            top_k
-        };
+        let search_k = vector_index.len().max(top_k);
         let similar_ids = vector_index.similar_chunks(&clean_id, search_k, min_similarity);
         let results: Vec<SimilarChunkHit> = similar_ids
             .into_iter()
@@ -9293,6 +9759,7 @@ mod tests {
             Query(BrainSkillsQuery {
                 scope: Some("alpha".to_string()),
                 save: Some(true),
+                ..BrainSkillsQuery::default()
             }),
         )
         .await
@@ -9323,6 +9790,7 @@ mod tests {
                 Query(BrainSkillsQuery {
                     scope: Some("beta".to_string()),
                     save: None,
+                    ..BrainSkillsQuery::default()
                 }),
             )
             .await
@@ -9341,6 +9809,7 @@ mod tests {
                     Query(BrainSkillsQuery {
                         scope: Some("alpha".to_string()),
                         save: Some(true),
+                        ..BrainSkillsQuery::default()
                     }),
                 )
                 .await
@@ -9358,6 +9827,7 @@ mod tests {
                 Query(BrainSkillsQuery {
                     scope: Some("alpha\0bad".to_string()),
                     save: None,
+                    ..BrainSkillsQuery::default()
                 }),
             )
             .await
@@ -10784,6 +11254,7 @@ mod tests {
                     evidence_memory_ids: Vec::new(),
                     confidence: 0.9,
                     updated_at: "2026-01-01T00:00:00Z".to_string(),
+                    ..Default::default()
                 },
                 crate::brain::consolidate::SkillPlaybook {
                     id: "skill-beta-1".to_string(),
@@ -10795,6 +11266,7 @@ mod tests {
                     evidence_memory_ids: Vec::new(),
                     confidence: 0.9,
                     updated_at: "2026-01-01T00:00:00Z".to_string(),
+                    ..Default::default()
                 },
             ],
         )

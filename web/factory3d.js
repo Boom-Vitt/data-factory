@@ -1803,9 +1803,22 @@
     let lines = [];
     let busyOrder = [];
     let tags = [];
+    let bloomUntil = [];
+    const bloomById = new Map();
+    let pendingBloomSkillId = '';
     let sel = -1;
     let over = -1;
+    let drag = null;
     let isLiveGraph = false;
+
+    const getPerfNow = () =>
+      typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : Date.now();
+    const isNodeDisputed = (node) =>
+      Boolean(node && (node.status === 'disputed' || (typeof node.plasticity === 'number' && node.plasticity < 0.85)));
+    const isNodeStale = (node) =>
+      Boolean(node && (node.staleCandidate || (typeof node.retention === 'number' && node.retention < 0.45)));
 
     const VIEW = { yaw: -1.18, pitch: 0.2, dist: 3.35 };
     let yaw = VIEW.yaw;
@@ -1874,6 +1887,13 @@
       nodes = rawNodes.slice(0, 80);
       links = rawLinks.filter(([a, b]) => a >= 0 && b >= 0 && a < nodes.length && b < nodes.length && a !== b);
       const n = nodes.length;
+      const nowPerf = getPerfNow();
+      bloomUntil = nodes.map((nd) => {
+        const exp = nd && nd.id ? bloomById.get(nd.id) : 0;
+        if (exp && exp > nowPerf) return exp;
+        if (nd && nd.id && exp) bloomById.delete(nd.id);
+        return 0;
+      });
       near = nodes.map(() => new Map());
       deg = nodes.map(() => 0);
       for (const [a, b, rel] of links) {
@@ -1883,7 +1903,8 @@
         deg[b]++;
       }
 
-      // Spread nodes evenly over outer cortical surface, linked neighbors close together
+      // Spread nodes evenly over outer cortical surface, linked neighbors close together,
+      // and pin skill nodes preferentially to free surfCells spots matching domainLobe (0..=4).
       at = [];
       nodeLobe = [];
       if (n > 0 && surfCells.length > 0) {
@@ -1904,29 +1925,56 @@
           idx = top;
         }
         let free = spots.slice();
+        const usedSpots = new Set();
         const order = nodes.map((_, i) => i).sort((a, b) => deg[b] - deg[a] || a - b);
         for (const i of order) {
           if (!free.length) free = spots.slice();
+          const nd = nodes[i] || {};
+          const targetLobe =
+            nd.isSkill && Number.isInteger(nd.domainLobe) && nd.domainLobe >= 0 && nd.domainLobe <= 4
+              ? nd.domainLobe
+              : -1;
           const placedNeighbors = [...near[i].keys()].filter((j) => at[j]);
-          let pickIdx = 0;
-          if (placedNeighbors.length > 0) {
-            const q = [0, 0, 0];
-            for (const j of placedNeighbors) {
-              q[0] += at[j][0] / placedNeighbors.length;
-              q[1] += at[j][1] / placedNeighbors.length;
-              q[2] += at[j][2] / placedNeighbors.length;
-            }
-            for (let j = 1; j < free.length; j++) {
-              if (dist2(free[j].p, q) < dist2(free[pickIdx].p, q)) pickIdx = j;
+          let chosen = null;
+
+          let candidateIdxs =
+            targetLobe >= 0
+              ? free.map((c, cIdx) => (c.lobe === targetLobe ? cIdx : -1)).filter((cIdx) => cIdx >= 0)
+              : [];
+
+          if (targetLobe >= 0 && candidateIdxs.length === 0) {
+            const lobeCell = surfCells.find((c) => c.lobe === targetLobe && !usedSpots.has(c));
+            if (lobeCell) {
+              chosen = lobeCell;
             }
           }
-          const chosen = free.splice(pickIdx, 1)[0];
+
+          if (!chosen) {
+            const pool = candidateIdxs.length > 0 ? candidateIdxs : free.map((_, cIdx) => cIdx);
+            let pickIdx = pool[0];
+            if (placedNeighbors.length > 0) {
+              const q = [0, 0, 0];
+              for (const j of placedNeighbors) {
+                q[0] += at[j][0] / placedNeighbors.length;
+                q[1] += at[j][1] / placedNeighbors.length;
+                q[2] += at[j][2] / placedNeighbors.length;
+              }
+              for (let k = 1; k < pool.length; k++) {
+                const cIdx = pool[k];
+                if (dist2(free[cIdx].p, q) < dist2(free[pickIdx].p, q)) pickIdx = cIdx;
+              }
+            }
+            chosen = free.splice(pickIdx, 1)[0];
+          }
+          usedSpots.add(chosen);
           at[i] = chosen.p.map((v) => v * 1.03);
           nodeLobe[i] = chosen.lobe;
         }
       }
 
-      lines = links.map(([a, b]) => [at[a], at[b], a, b]).filter((l) => l[0] && l[1]);
+      lines = links
+        .map(([a, b, _rel, meta]) => [at[a], at[b], a, b, meta || null])
+        .filter((l) => l[0] && l[1]);
       busyOrder = nodes
         .map((_, i) => i)
         .sort((a, b) => deg[b] - deg[a] || a - b)
@@ -2081,17 +2129,47 @@
       const ls = [];
       const mine = sel >= 0 ? near[sel] : null;
       const isLit = (i) => !mine || i === sel || mine.has(i);
+      const nowPerf = getPerfNow();
 
       for (let i = 0; i < n; i++) {
         if (!at[i]) continue;
+        const nd = nodes[i] || {};
+        const disputed = isNodeDisputed(nd);
+        const stale = isNodeStale(nd);
+        const bloomRem = bloomUntil[i] > nowPerf ? (bloomUntil[i] - nowPerf) / 2400 : 0;
+        const easeOut = bloomRem > 0 ? 1 - Math.pow(1 - bloomRem, 2) : 0;
+
         const base = LOBE_COLORS[nodeLobe[i] || 1];
-        const col = i === sel ? HOT : base.map((x, k) => x * 0.62 + WHITE[k] * 0.38);
-        const sz = (17 + 7 * Math.sqrt(Math.min(deg[i], 16))) * (0.48 + 0.52 * crowd) * (i === sel ? 1.4 : 1);
-        pts.push(...at[i], ...tint(col, isLit(i) ? 1.25 : 0.28), sz);
+        const col =
+          i === sel
+            ? HOT
+            : disputed
+              ? [1.0, 0.22, 0.24]
+              : base.map((x, k) => x * 0.62 + WHITE[k] * 0.38);
+
+        let mult = isLit(i) ? 1.25 : 0.28;
+        let sz = (17 + 7 * Math.sqrt(Math.min(deg[i], 16))) * (0.48 + 0.52 * crowd) * (i === sel ? 1.4 : 1);
+
+        if (stale && i !== sel) {
+          mult *= 0.36;
+          sz *= 0.78;
+        }
+        if (easeOut > 0) {
+          sz *= 1.0 + 0.8 * easeOut;
+          mult *= 1.0 + 0.8 * easeOut;
+        }
+        pts.push(...at[i], ...tint(col, mult), sz);
       }
-      for (const [a, b, i, j] of lines) {
+      for (const [a, b, i, j, meta] of lines) {
         const lit = mine && (i === sel || j === sel);
-        const col = tint(lit ? HOT : [0.36, 0.62, 1.0], lit ? 0.98 : mine ? 0.1 : 0.9 * thin);
+        const edgePlasticity = meta && typeof meta.plasticity === 'number' ? meta.plasticity : 1.0;
+        const edgeDisputed = Boolean(meta && meta.disputed) || isNodeDisputed(nodes[i]) || isNodeDisputed(nodes[j]);
+        const baseEdgeCol = lit ? HOT : edgeDisputed ? [1.0, 0.22, 0.24] : [0.36, 0.62, 1.0];
+        let edgeIntensity = lit ? 0.98 : mine ? 0.1 : 0.9 * thin;
+        if (edgePlasticity > 1.25 && (!mine || lit)) {
+          edgeIntensity *= 1.35;
+        }
+        const col = tint(baseEdgeCol, edgeIntensity);
         ls.push(...a, ...col, 0, ...b, ...col, 0);
       }
       fillBuf('notes', pts);
@@ -2130,7 +2208,10 @@
       tags = ids.map((i) => {
         const el = document.createElement('span');
         el.textContent = nodes[i].title;
-        if (i === sel || i === over) el.className = 'on';
+        const classes = [];
+        if (i === sel || i === over) classes.push('on');
+        if (isNodeDisputed(nodes[i])) classes.push('disputed');
+        if (classes.length) el.className = classes.join(' ');
         namesEl.appendChild(el);
         return { i, el, w: el.offsetWidth || 90, h: el.offsetHeight || 24 };
       });
@@ -2175,8 +2256,40 @@
           const metaEl = document.getElementById('hero-brain-card-meta');
           const descEl = document.getElementById('hero-brain-card-desc');
           const linksEl = document.getElementById('hero-brain-card-links');
+          const disputed = isNodeDisputed(node);
+          const stale = isNodeStale(node);
           if (titleEl) titleEl.textContent = node.title;
-          if (metaEl) metaEl.textContent = node.type ? `${node.type} · ${deg[sel]} links` : `${deg[sel]} links`;
+          if (metaEl) {
+            metaEl.replaceChildren();
+            if (node.isSkill) {
+              const lvl =
+                node.levelNum === 3
+                  ? 'Lv.3 Verified'
+                  : node.levelNum === 2
+                    ? 'Lv.2 Trusted'
+                    : 'Lv.1 Draft';
+              const provMap = {
+                first_party_sop: 'My SOP',
+                external_video: 'External Video',
+                mined_session: 'Mined Session',
+              };
+              const provLabel = provMap[String(node.provenance || '').toLowerCase()] || String(node.provenance || 'Skill');
+              const retPct = `${Math.round((Number(node.retention) || 0) * 100)}%`;
+              const plastStr = `${(Number(node.plasticity) || 1).toFixed(2)}x`;
+              const summaryText = `${lvl} · ${provLabel} · ${plastStr} · ${retPct} · ${node.workedCount || 0}/${node.outdatedCount || 0}${stale ? ' [stale]' : ''}`;
+              metaEl.appendChild(document.createTextNode(summaryText));
+            } else {
+              const baseMeta = node.type ? `${node.type} · ${deg[sel]} links` : `${deg[sel]} links`;
+              metaEl.appendChild(document.createTextNode(baseMeta));
+            }
+            if (disputed) {
+              const warnBadge = document.createElement('span');
+              warnBadge.className = 'hero-brain-badge-disputed';
+              warnBadge.textContent = 'disputed';
+              metaEl.appendChild(document.createTextNode(' '));
+              metaEl.appendChild(warnBadge);
+            }
+          }
           if (descEl) descEl.textContent = node.desc || '';
           if (linksEl) {
             linksEl.replaceChildren();
@@ -2375,9 +2488,18 @@
       for (let i = 0; i < nodes.length; i++) {
         if (!at[i]) continue;
         const [x, y] = project(at[i]);
+        const disputed = isNodeDisputed(nodes[i]);
+        const stale = isNodeStale(nodes[i]);
         ctx2d.beginPath();
-        ctx2d.arc(x, y, i === sel ? 6 : 4, 0, Math.PI * 2);
-        ctx2d.fillStyle = i === sel ? '#ffb020' : '#dbeafe';
+        ctx2d.arc(x, y, i === sel ? 6 : stale ? 3.2 : 4, 0, Math.PI * 2);
+        ctx2d.fillStyle =
+          i === sel
+            ? '#ffb020'
+            : disputed
+              ? '#ff383d'
+              : stale
+                ? 'rgba(219, 234, 254, 0.36)'
+                : '#dbeafe';
         ctx2d.fill();
       }
       ctx2d.restore();
@@ -2438,22 +2560,36 @@
       const sp = Math.sin(pitch);
       M = [cy, sp * sy, -cp * sy, 0, cp, sp, sy, -sp * cy, cp * cy];
 
+      const perfNow = getPerfNow();
+      const hasActiveBloom = bloomUntil.some((exp) => exp > perfNow);
+      if (hasActiveBloom) {
+        paintBuffers();
+      }
+
       if (gl && !gl.isContextLost()) {
         gl.viewport(0, 0, cv.width, cv.height);
         gl.clear(gl.COLOR_BUFFER_BIT);
         const run = [];
         if (!stillMq.matches && lines.length > 0) {
-          const sparkCount = Math.min(lines.length, 90);
+          const sparkLines = lines.slice().sort((a, b) => {
+            const pa = a[4] && typeof a[4].plasticity === 'number' && a[4].plasticity > 1.25 ? 1 : 0;
+            const pb = b[4] && typeof b[4].plasticity === 'number' && b[4].plasticity > 1.25 ? 1 : 0;
+            return pb - pa;
+          });
+          const sparkCount = Math.min(sparkLines.length, 90);
           for (let i = 0; i < sparkCount; i++) {
-            const l = lines[Math.floor((i * lines.length) / sparkCount)];
-            const k = (clock * (0.16 + (i % 7) * 0.03) + i * 0.618) % 1;
+            const l = sparkLines[Math.floor((i * sparkLines.length) / sparkCount)];
+            const edgePlasticity = l[4] && typeof l[4].plasticity === 'number' ? l[4].plasticity : 1.0;
+            const speedMult = edgePlasticity > 1.25 ? 1.85 : 1.0;
+            const k = (clock * (0.16 + (i % 7) * 0.03) * speedMult + i * 0.618) % 1;
             if (sel < 0 || l[2] === sel || l[3] === sel) {
+              const sparkCol = edgePlasticity > 1.25 ? [1.0, 0.84, 0.38] : [1.0, 0.68, 0.3];
               run.push(
                 l[0][0] + (l[1][0] - l[0][0]) * k,
                 l[0][1] + (l[1][1] - l[0][1]) * k,
                 l[0][2] + (l[1][2] - l[0][2]) * k,
-                ...tint([1.0, 0.68, 0.3], Math.sin(k * 3.1416)),
-                8
+                ...tint(sparkCol, Math.sin(k * 3.1416) * (edgePlasticity > 1.25 ? 1.25 : 1.0)),
+                edgePlasticity > 1.25 ? 10 : 8
               );
             }
           }
@@ -2489,7 +2625,7 @@
       const keepAnimating =
         activeTabId === 'tab-factory' &&
         !(typeof document !== 'undefined' && document.hidden) &&
-        (goal || (!stillMq.matches && (!isSoftwareGl || spin)));
+        (goal || hasActiveBloom || (!stillMq.matches && (!isSoftwareGl || spin)));
       if (keepAnimating) {
         if (isSoftwareGl || slowFrames >= 2) {
           cancelPendingFrame();
@@ -2522,7 +2658,6 @@
     }
 
     // Pointer orbit & click-to-inspect
-    let drag = null;
     cv.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       goal = null;
@@ -2648,6 +2783,11 @@
         fitStage();
         sizeCanvas();
         layoutFlowPaths();
+        const nowPerf = getPerfNow();
+        if (bloomUntil.some((exp) => exp > nowPerf)) {
+          paintBuffers();
+          wake();
+        }
       } else {
         cancelPendingFrame();
       }
@@ -2663,44 +2803,216 @@
       });
     }
 
-    // Hydrate with live Second Brain Knowledge Graph when server is running
-    if (PF.liveMode) {
-      requestJson('/api/graph/snapshot?max_nodes=80', { method: 'GET' })
-        .then((snap) => {
-          if (!snap || !Array.isArray(snap.nodes) || snap.nodes.length === 0) return;
+    function hydrateHeroBrain() {
+      if (!PF.liveMode) return Promise.resolve();
+      return Promise.allSettled([
+        requestJson('/api/graph/snapshot?max_nodes=60', { method: 'GET' }),
+        requestJson('/api/brain/skills', { method: 'GET' }),
+      ])
+        .then(([snapRes, skillsRes]) => {
+          const snap = snapRes.status === 'fulfilled' ? snapRes.value : null;
+          const skillsData = skillsRes.status === 'fulfilled' ? skillsRes.value : null;
+          const rawSnapNodes = snap && Array.isArray(snap.nodes) ? snap.nodes.slice(0, 60) : [];
+          const rawSkillNodes =
+            skillsData && Array.isArray(skillsData.skill_nodes)
+              ? skillsData.skill_nodes
+                  .filter((sk) => {
+                    if (!sk || !sk.id) return false;
+                    const lvNum = typeof sk.level_num === 'number' ? sk.level_num : 0;
+                    const lvStr = String(sk.level || '').toLowerCase();
+                    return (
+                      lvNum > 0 &&
+                      lvStr !== 'lv0_quarantined' &&
+                      String(sk.status || '').toLowerCase() !== 'quarantined'
+                    );
+                  })
+                  .slice(0, 20)
+              : [];
+
+          if (rawSnapNodes.length === 0 && rawSkillNodes.length === 0) {
+            return;
+          }
+
           isLiveGraph = true;
           const idxById = new Map();
-          const mappedNodes = snap.nodes.slice(0, 80).map((nd, idx) => {
+          const mappedNodes = [];
+
+          for (const nd of rawSnapNodes) {
+            const idx = mappedNodes.length;
             idxById.set(nd.id, idx);
-            return {
+            mappedNodes.push({
               id: nd.id,
               title: nd.label || nd.id,
               type: nd.entity_type || 'concept',
               desc: nd.description || '',
-            };
-          });
+              isSkill: false,
+            });
+          }
+
+          for (const sk of rawSkillNodes) {
+            if (mappedNodes.length >= 80) break;
+            const idx = mappedNodes.length;
+            const domainLobe = Number.isFinite(Number(sk.domain_lobe))
+              ? Math.max(0, Math.min(4, Math.floor(Number(sk.domain_lobe))))
+              : 0;
+            const plasticity = Number.isFinite(Number(sk.plasticity)) ? Number(sk.plasticity) : 1.0;
+            const retention = Number.isFinite(Number(sk.retention)) ? Number(sk.retention) : 1.0;
+            const levelNum = Number.isFinite(Number(sk.level_num)) ? Number(sk.level_num) : 1;
+            const status = String(sk.status || 'active').toLowerCase();
+            const staleCandidate = Boolean(sk.stale_candidate) || retention < 0.45;
+            const proofSummary =
+              Array.isArray(sk.proof_refs) && sk.proof_refs.length > 0
+                ? sk.proof_refs
+                    .slice(0, 2)
+                    .map((p) => {
+                      const sec = Number(p && p.t_sec) || 0;
+                      const mm = String(Math.floor(sec / 60)).padStart(2, '0');
+                      const ss = String(sec % 60).padStart(2, '0');
+                      return p && p.source_uri ? `${p.source_uri}#t=${mm}:${ss}` : `#t=${mm}:${ss}`;
+                    })
+                    .join(', ')
+                : '';
+            idxById.set(sk.id, idx);
+            idxById.set(`skill:${sk.id}`, idx);
+            mappedNodes.push({
+              id: sk.id,
+              skillId: sk.id,
+              title: sk.title || sk.id,
+              type: 'skill',
+              desc: proofSummary ? `${sk.scope || 'default'} · ${proofSummary}` : sk.scope || 'default',
+              isSkill: true,
+              domainLobe,
+              level: sk.level || '',
+              levelNum,
+              provenance: sk.provenance || 'mined_session',
+              status,
+              plasticity,
+              retention,
+              staleCandidate,
+              workedCount: Number(sk.worked_count) || 0,
+              outdatedCount: Number(sk.outdated_count) || 0,
+              linkedEntityIds: Array.isArray(sk.linked_entity_ids) ? sk.linked_entity_ids : [],
+            });
+          }
+
           const mappedLinks = [];
-          if (Array.isArray(snap.edges)) {
+          if (snap && Array.isArray(snap.edges)) {
             for (const ed of snap.edges) {
               const a = idxById.get(ed.source);
               const b = idxById.get(ed.target);
               if (a !== undefined && b !== undefined && a !== b) {
-                mappedLinks.push([a, b, ed.relation || '']);
+                mappedLinks.push([a, b, ed.relation || '', { plasticity: 1.0, disputed: false, isSkill: false }]);
               }
             }
           }
+
+          for (let i = 0; i < mappedNodes.length; i++) {
+            const node = mappedNodes[i];
+            if (!node.isSkill || !Array.isArray(node.linkedEntityIds)) continue;
+            const edgeDisputed = node.status === 'disputed' || node.plasticity < 0.85;
+            for (const entId of node.linkedEntityIds) {
+              const targetIdx = idxById.get(entId);
+              if (targetIdx !== undefined && targetIdx !== i) {
+                mappedLinks.push([
+                  i,
+                  targetIdx,
+                  'skill',
+                  { plasticity: node.plasticity, disputed: edgeDisputed, isSkill: true },
+                ]);
+              }
+            }
+          }
+
           setGraphData(mappedNodes, mappedLinks, {
-            entities: snap.total_entities || mappedNodes.length,
-            edges: snap.total_edges || mappedLinks.length,
-            communities: snap.total_communities || (Array.isArray(snap.communities) ? snap.communities.length : 0),
+            entities: (snap && snap.total_entities) || rawSnapNodes.length + rawSkillNodes.length,
+            edges: (snap && snap.total_edges) || mappedLinks.length,
+            communities:
+              (snap && snap.total_communities) ||
+              (snap && Array.isArray(snap.communities) ? snap.communities.length : 0),
           });
+
+          if (pendingBloomSkillId) {
+            const targetIdx = nodes.findIndex(
+              (nd) => nd.id === pendingBloomSkillId || nd.skillId === pendingBloomSkillId
+            );
+            pendingBloomSkillId = '';
+            if (targetIdx >= 0) {
+              const nowPerf = getPerfNow();
+              const expiry = nowPerf + 2400;
+              bloomById.set(nodes[targetIdx].id, expiry);
+              bloomUntil[targetIdx] = expiry;
+              if (!drag && !goal && sel < 0 && at[targetIdx]) {
+                const p = at[targetIdx];
+                goal = {
+                  yaw: -Math.atan2(p[0], p[2]),
+                  pitch: Math.max(
+                    -1.0,
+                    Math.min(
+                      1.0,
+                      Math.asin(Math.max(-0.95, Math.min(0.95, p[1] / (Math.hypot(p[0], p[1], p[2]) || 1))))
+                    )
+                  ),
+                  dist: Math.min(dist, 2.85),
+                };
+              }
+              paintBuffers();
+              rebuildLabels();
+              wake();
+            }
+          }
         })
         .catch(() => {
-          // Keep luminous starter constellation when graph has not been built yet.
+          // Keep luminous starter constellation when graph/skills have not been built yet.
         });
     }
 
+    global.addEventListener('pf:skill-approved', (ev) => {
+      const detail = (ev && ev.detail) || {};
+      const skillObj = detail.skillNode || detail.skill || null;
+      const skillId = skillObj && skillObj.id ? String(skillObj.id) : '';
+      const nowPerf = getPerfNow();
+      if (skillId) {
+        const expiry = nowPerf + 2400;
+        bloomById.set(skillId, expiry);
+        pendingBloomSkillId = skillId;
+        const existingIdx = nodes.findIndex((nd) => nd.id === skillId || nd.skillId === skillId);
+        if (existingIdx >= 0) {
+          bloomUntil[existingIdx] = expiry;
+          if (!drag && !goal && sel < 0 && at[existingIdx]) {
+            const p = at[existingIdx];
+            goal = {
+              yaw: -Math.atan2(p[0], p[2]),
+              pitch: Math.max(
+                -1.0,
+                Math.min(
+                  1.0,
+                  Math.asin(Math.max(-0.95, Math.min(0.95, p[1] / (Math.hypot(p[0], p[1], p[2]) || 1))))
+                )
+              ),
+              dist: Math.min(dist, 2.85),
+            };
+          }
+          paintBuffers();
+          rebuildLabels();
+          wake();
+        }
+      }
+      hydrateHeroBrain();
+    });
+
+    global.addEventListener('pf:livemode', (ev) => {
+      if (ev && ev.detail && ev.detail.liveMode) {
+        hydrateHeroBrain();
+      }
+    });
+
+    // Hydrate with live Second Brain Knowledge Graph & Evolving Skills when server is running
+    if (PF.liveMode) {
+      hydrateHeroBrain();
+    }
+
     PF.updateHeroFlow = layoutFlowPaths;
+    PF.refreshHeroBrainData = hydrateHeroBrain;
     PF.refreshHeroBrainLabels = () => {
       updateSpinLabel();
       updateHeroCountText(lastGraphStats.entities, lastGraphStats.edges, lastGraphStats.communities);
