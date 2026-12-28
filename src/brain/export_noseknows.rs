@@ -24,7 +24,8 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 const MAX_SLUG_CHARS: usize = 80;
-const MAX_SLUG_BYTES: usize = 220;
+// Keep stems <= 180 UTF-8 bytes so collision suffixes + ".md" stay well under Linux's 255-byte NAME_MAX.
+const MAX_SLUG_BYTES: usize = 180;
 const MAX_SCOPE_CHARS: usize = 60;
 const MAX_SCOPE_BYTES: usize = 160;
 
@@ -1412,6 +1413,12 @@ mod tests {
             assert!(
                 base_stem.chars().count() <= MAX_SLUG_CHARS,
                 "slug exceeded 80 chars: {base_stem}"
+            );
+            assert!(
+                base_stem.len() <= MAX_SLUG_BYTES && name.len() <= 200,
+                "filename exceeded Linux-safe byte cap: {} ({} bytes)",
+                name,
+                name.len()
             );
         }
 

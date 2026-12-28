@@ -291,7 +291,13 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("file");
-    let tmp_name = format!(".{}.{}.tmp", file_name, Uuid::new_v4().simple());
+    let uuid = Uuid::new_v4().simple();
+    // Stay under Linux ext4's 255-byte NAME_MAX even for long multi-byte UTF-8 filenames.
+    let tmp_name = if file_name.len() + 38 <= 255 {
+        format!(".{file_name}.{uuid}.tmp")
+    } else {
+        format!(".pf-{uuid}.tmp")
+    };
     let tmp_path = path.with_file_name(tmp_name);
     if let Err(err) = fs::write(&tmp_path, bytes)
         .with_context(|| format!("failed to write temp file {}", tmp_path.display()))
