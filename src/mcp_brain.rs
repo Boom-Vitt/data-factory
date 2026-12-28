@@ -2696,10 +2696,21 @@ fn query_rag_scoped_in_memory(
         .map_err(|e| format!("rag query failed: {e}"))?
     {
         Some(idx) if !idx.is_empty() => idx,
+        Some(idx) if idx.is_openai_compat() => idx,
         _ => crate::rag::vector::VectorIndex::build_local(&chunks, READ_ONLY_LOCAL_EMBEDDING_DIM),
     };
-    crate::rag::retriever::retrieve_scoped(req, &chunks, &bm25, &vectors, allowed_scopes)
-        .map_err(|e| format!("rag query failed: {e}"))
+    let query_vec =
+        crate::rag::vector::resolve_query_vector(paths, &vectors, &req.query, req.mode)
+            .map_err(|e| format!("rag query failed: {e}"))?;
+    crate::rag::retriever::retrieve_scoped_with_query_vector(
+        req,
+        &chunks,
+        &bm25,
+        &vectors,
+        query_vec.as_deref(),
+        allowed_scopes,
+    )
+    .map_err(|e| format!("rag query failed: {e}"))
 }
 
 fn similar_chunks_scoped_in_memory(
@@ -2729,7 +2740,13 @@ fn similar_chunks_scoped_in_memory(
     let vectors = match crate::rag::vector::VectorIndex::load(paths)
         .map_err(|e| format!("rag similar failed: {e}"))?
     {
-        Some(idx) if !idx.is_empty() && idx.vector_for(chunk_id).is_some() => idx,
+        Some(idx) if !idx.is_empty() => {
+            if idx.vector_for(chunk_id).is_none() {
+                return Ok(Vec::new());
+            }
+            idx
+        }
+        Some(idx) if idx.is_openai_compat() => return Ok(Vec::new()),
         _ => crate::rag::vector::VectorIndex::build_local(&chunks, READ_ONLY_LOCAL_EMBEDDING_DIM),
     };
     let effective_top_k = top_k.clamp(MIN_TOP_K, MAX_TOP_K);

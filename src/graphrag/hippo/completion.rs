@@ -531,14 +531,10 @@ fn is_clean_bridge_phrase(node: &HippoPhraseNode) -> bool {
         return false;
     }
     let lower = s.to_lowercase();
-    if lower.starts_with("project:.")
+    !(lower.starts_with("project:.")
         || lower.starts_with("file:")
         || lower.contains("/tmp")
-        || lower.contains("/var/folders/")
-    {
-        return false;
-    }
-    true
+        || lower.contains("/var/folders/"))
 }
 
 fn endpoint_exact_target_match(

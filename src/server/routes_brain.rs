@@ -2120,15 +2120,9 @@ async fn post_rag_index(
     let cfg_opt: Option<EmbeddingConfig> = parse_optional_json_opt(&body)?;
     if let Some(cfg) = cfg_opt {
         validate_embedding_config(&cfg)?;
-        let is_default_local =
-            cfg.provider.trim().eq_ignore_ascii_case("local_hash") && cfg.dim == 256;
-        let stats = if is_default_local {
-            run_blocking(move || crate::rag::index_brain(&paths).map_err(internal_error)).await?
-        } else {
-            crate::rag::index_brain_with_config(&paths, &cfg)
-                .await
-                .map_err(internal_error)?
-        };
+        let stats = crate::rag::index_brain_with_config(&paths, &cfg)
+            .await
+            .map_err(internal_error)?;
         Ok(Json(stats))
     } else {
         let stats =
@@ -2208,7 +2202,13 @@ async fn get_rag_similar(
         let vector_index = match crate::rag::vector::VectorIndex::load(&paths)
             .map_err(internal_error)?
         {
-            Some(idx) if !idx.is_empty() && idx.vector_for(&clean_id).is_some() => idx,
+            Some(idx) if !idx.is_empty() => {
+                if idx.vector_for(&clean_id).is_none() {
+                    return Ok(Vec::new());
+                }
+                idx
+            }
+            Some(idx) if idx.is_openai_compat() => return Ok(Vec::new()),
             _ => {
                 let source_slice: &[BrainChunk] = if allowed_scopes.is_some() {
                     &allowed_chunks
@@ -2269,14 +2269,17 @@ async fn get_rag_health(
                 .filter(|c| crate::rag::retriever::chunk_allowed_in_scopes(c, scopes))
                 .collect();
             let bm25 = crate::rag::bm25::Bm25Index::build(&chunks);
-            let vector = crate::rag::vector::VectorIndex::build_local(
-                &chunks,
-                DEFAULT_LOCAL_EMBEDDING_DIM,
-            );
+            let loaded_vector =
+                crate::rag::vector::VectorIndex::load(&paths).map_err(internal_error)?;
             let bm25_loaded =
                 crate::rag::bm25::bm25_index_path(&paths).is_file() && !chunks.is_empty();
-            let vector_loaded =
-                crate::rag::vector::vector_index_path(&paths).is_file() && !chunks.is_empty();
+            let vector_loaded = loaded_vector.is_some() && !chunks.is_empty();
+            let allowed_ids: std::collections::HashSet<&str> =
+                chunks.iter().map(|c| c.id.as_str()).collect();
+            let vector_health = loaded_vector.as_ref().map_or_else(
+                || crate::rag::vector::VectorIndex::default().health(),
+                |idx| idx.health_for_chunk_ids(&allowed_ids),
+            );
             let stats = if chunks.is_empty() {
                 None
             } else {
@@ -2299,7 +2302,7 @@ async fn get_rag_health(
                 "bm25_vocab_size": bm25.vocab_size(),
                 "top_terms": top_terms,
                 "vector_loaded": vector_loaded,
-                "vector_health": vector.health(),
+                "vector_health": vector_health,
             }));
         }
 
@@ -4963,6 +4966,14 @@ fn validate_ingest_config(cfg: &BrainIngestConfig) -> Result<(), ApiError> {
 
 fn validate_embedding_config(cfg: &EmbeddingConfig) -> Result<(), ApiError> {
     validate_single_line_field(&cfg.provider, MAX_SHORT_TEXT_LEN, "provider")?;
+    let provider = cfg.provider.trim();
+    if !provider.eq_ignore_ascii_case("local_hash")
+        && !provider.eq_ignore_ascii_case("openai_compat")
+    {
+        return Err(ApiError::bad_request(
+            "provider must be either \"local_hash\" or \"openai_compat\"",
+        ));
+    }
     validate_optional_single_line_field(
         cfg.endpoint_url.as_deref(),
         MAX_EXPORT_DIR_LEN,
@@ -4974,9 +4985,35 @@ fn validate_embedding_config(cfg: &EmbeddingConfig) -> Result<(), ApiError> {
         MAX_SHORT_TEXT_LEN,
         "api_key_env",
     )?;
-    if cfg.dim == 0 || cfg.dim > MAX_EMBEDDING_DIM {
+    if let Some(raw_env) = cfg
+        .api_key_env
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        crate::rag::vector::validate_api_key_env(raw_env)
+            .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    }
+    if let Some(raw_url) = cfg
+        .endpoint_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        crate::rag::vector::validate_embedding_endpoint(
+            raw_url,
+            crate::rag::vector::allow_remote_embeddings_from_env(),
+        )
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    }
+    let max_dim = if provider.eq_ignore_ascii_case("openai_compat") {
+        crate::rag::vector::MAX_OPENAI_COMPAT_DIM
+    } else {
+        MAX_EMBEDDING_DIM
+    };
+    if cfg.dim == 0 || cfg.dim > max_dim {
         return Err(ApiError::bad_request(format!(
-            "dim must be between 1 and {MAX_EMBEDDING_DIM} (got {})",
+            "dim must be between 1 and {max_dim} (got {})",
             cfg.dim
         )));
     }
@@ -5408,14 +5445,25 @@ fn query_rag_in_memory_scoped(
     };
     let vectors = match crate::rag::vector::VectorIndex::load(paths).map_err(internal_error)? {
         Some(idx) if !idx.is_empty() => idx,
+        Some(idx) if idx.is_openai_compat() => idx,
         _ => crate::rag::vector::VectorIndex::build_local(
             &scoped_chunks,
             DEFAULT_LOCAL_EMBEDDING_DIM,
         ),
     };
 
-    crate::rag::retriever::retrieve_scoped(req, &chunks, &bm25, &vectors, allowed_scopes)
-        .map_err(classify_scoped_error)
+    let query_vec =
+        crate::rag::vector::resolve_query_vector(paths, &vectors, &req.query, req.mode)
+            .map_err(internal_error)?;
+    crate::rag::retriever::retrieve_scoped_with_query_vector(
+        req,
+        &chunks,
+        &bm25,
+        &vectors,
+        query_vec.as_deref(),
+        allowed_scopes,
+    )
+    .map_err(classify_scoped_error)
 }
 
 fn build_scoped_brain_readiness(overview: &crate::brain::types::BrainOverview) -> Value {

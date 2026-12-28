@@ -6,7 +6,7 @@ import inspect, json, os, re, sys, tempfile
 from pathlib import Path
 
 DEMO = not sys.argv[1:]
-if DEMO:
+if __name__ == "__main__" and DEMO:
     os.environ["NOSEKNOWS_HOME"] = tempfile.mkdtemp()
 import brain
 
@@ -20,6 +20,8 @@ NOTES = [  # title, content, scope, title it replaces, type
     ("ราคา ลูกค้า ข", "ลูกค้า ข จ่ายค่าดูแลระบบเดือนละ 22000 บาท", "birch", None),
     ("Supabase redirect", "Auth redirect loops when the URL is missing from the Supabase allow list.", "", None),
     ("Video hooks", "Open a video with the result first, then show how it was made.", "", None),
+    ("Doc A", "# คู่มือ YouTube Auto\n## ตารางผลิตคลิปประจำวัน\n16:00 ทีมวิดีโอผลิตคลิป\n18:15 ผู้ดูแลสรุปผล\n## การจัดเก็บ\nเก็บวิดีโอและภาพปกตามชื่อรายการ", "", None),
+    ("Doc B", "# ข่าวรายวัน\n## รอบเช้า\nเวลา 16:00 และ 18:15 เวลาประเทศไทย\n## รอบบ่าย\nเวลา 16:00 และ 18:15 ตรวจข่าว\n## รอบเย็น\nเวลา 16:00 และ 18:15 ติดตามข่าว", "", None),
 ]
 CASES = [
     {"q": "How much is the Acme Pro plan?", "scope": "acme", "want": ["Acme price 2027"], "not": ["Acme price"]},
@@ -29,6 +31,7 @@ CASES = [
     {"q": "ค่าดูแลระบบเดือนละเท่าไร", "scope": "acme", "want": ["ราคา ลูกค้า ก"], "not": ["ราคา ลูกค้า ข"]},
     {"q": "Supabase auth redirect loop", "scope": "acme", "want": ["Supabase redirect"], "not": ["Birch deploys"]},
     {"q": "How should a video open?", "scope": "", "want": ["Video hooks"], "not": ["Acme deploys", "Birch deploys"]},
+    {"q": "ตามคู่มือ YouTube Auto เวลา 16:00 และ 18:15 ใครทำอะไร", "scope": "", "want": ["Doc A"], "want_contains": ["ทีมวิดีโอผลิตคลิป"]},
 ]
 takes = lambda fn, **kw: {k: v for k, v in kw.items() if v and k in inspect.signature(fn).parameters}  # older brains too
 
@@ -40,7 +43,7 @@ def with_brain(c):
         hello = brain.start(c["q"], c.get("scope") or "")
         paths += re.findall(r"^(?:RULE|LESSON) .*\((.+?\.md)\)$", hello, re.M)
         chars += len(hello)
-    return paths, chars
+    return paths, chars, ps
 
 
 def with_words(c):
@@ -55,17 +58,40 @@ def with_words(c):
     return [rel for _, rel, _ in found], sum(n for _, _, n in found)
 
 
+def split_loc(name):
+    m = re.match(r"^(.*):(\d+)$", name)
+    path, line = (m.group(1), int(m.group(2))) if m else (name, None)
+    return (path[:-3] if path.endswith(".md") and "/" not in path else path), line
+
+
+def path_keys(path):
+    keys = {path, Path(path).stem}
+    if path.endswith(".md"):
+        keys.add(path[:-3])
+    return keys
+
+
 def score(arm, cases):
     """Shares of cases, and characters handed to the agent per question."""
-    found = leaked = chars = 0
+    found = top3 = leaked = chars = 0
     for c in cases:
-        paths, n = arm(c)
-        got = {Path(p).stem for p in paths} | set(paths)
-        clean = lambda names: {x[:-3] if x.endswith(".md") and "/" not in x else x for x in names}
-        found += bool(clean(c["want"]) & got)
-        leaked += bool(clean(c.get("not", [])) & got)
+        res = arm(c)
+        paths, n, ps = res if len(res) == 3 else (*res, [{"path": p, "line": 0, "text": ""} for p in res[0]])
+        got = {k for p in paths for k in path_keys(p)}
+        want_locs = [split_loc(x) for x in c["want"]]
+        want_files = {f for f, _ in want_locs}
+        chunk_locs = [(f, ln) for f, ln in want_locs if ln is not None] + [split_loc(x) for x in c.get("want_chunk", [])]
+        need_text = c.get("want_contains", [])
+        found += bool(want_files & got)
+        top3 += any(
+            bool(want_files & path_keys(p["path"]))
+            and (not chunk_locs or any(f in path_keys(p["path"]) and (ln is None or p.get("line") == ln) for f, ln in chunk_locs))
+            and (not need_text or all(sub in p.get("text", "") for sub in need_text))
+            for p in ps[:3]
+        )
+        leaked += bool({split_loc(x)[0] for x in c.get("not", [])} & got)
         chars += n
-    return {"found": found / len(cases), "wrong": leaked / len(cases), "chars": chars // len(cases)}
+    return {"found": found / len(cases), "top3": top3 / len(cases), "wrong": leaked / len(cases), "chars": chars // len(cases)}
 
 
 if __name__ == "__main__":
@@ -79,6 +105,6 @@ if __name__ == "__main__":
     print(f"{len(cases)} questions, top {K}")
     for name, arm in (("plain word match", with_words), ("brain", with_brain)):
         s = score(arm, cases)
-        print(f"{name:17} right note {s['found']:4.0%}   wrong note {s['wrong']:4.0%}   {s['chars']:,} characters")
+        print(f"{name:17} right note {s['found']:4.0%}   top3 {s['top3']:4.0%}   wrong note {s['wrong']:4.0%}   {s['chars']:,} characters")
     # the gate: exit 1 when the brain hands over a note it must not
     sys.exit(s["wrong"] > 0 if "scope" in inspect.signature(brain.retrieve).parameters else 0)

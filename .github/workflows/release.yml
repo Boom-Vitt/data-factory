@@ -25,12 +25,16 @@ jobs:
             target: aarch64-apple-darwin
             ext: tar.gz
             bin: panyaforge
-          - os: macos-13
+          - os: macos-14
             target: x86_64-apple-darwin
             ext: tar.gz
             bin: panyaforge
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
+            ext: tar.gz
+            bin: panyaforge
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
             ext: tar.gz
             bin: panyaforge
           - os: windows-latest
@@ -68,9 +72,13 @@ jobs:
 
   release:
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
 
       - uses: actions/download-artifact@v4
         with:
@@ -85,13 +93,17 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
           generate_release_notes: true
           files: artifacts/*
 
       - name: Publish npm package (when NPM_TOKEN secret is configured)
-        if: env.NPM_TOKEN != ''
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
+          if [ -z "${NPM_TOKEN:-}" ]; then
+            echo "NPM_TOKEN secret not configured; skipping npm publish."
+            exit 0
+          fi
           echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN}" > ~/.npmrc
           npm publish --access public

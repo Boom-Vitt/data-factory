@@ -518,18 +518,21 @@ pub enum BrainCommand {
 pub enum RagCommand {
     /// Build or rebuild the Hybrid RAG (BM25F + vector) index from Second Brain chunks
     Index {
-        /// Embedding provider: local_hash or openai_compat
-        #[arg(long, default_value = "local_hash")]
-        provider: String,
-        /// Embedding vector dimension
-        #[arg(long, default_value_t = 256)]
-        dim: usize,
+        /// Embedding provider: local_hash or openai_compat (preserves persisted config when omitted)
+        #[arg(long)]
+        provider: Option<String>,
+        /// Embedding vector dimension (preserves persisted config when omitted)
+        #[arg(long)]
+        dim: Option<usize>,
         /// Optional OpenAI-compatible embeddings endpoint URL
         #[arg(long)]
         endpoint: Option<String>,
         /// Optional embedding model name
         #[arg(long)]
         model: Option<String>,
+        /// Optional environment variable name holding the bearer API key (never pass a raw secret)
+        #[arg(long)]
+        api_key_env: Option<String>,
         /// Emit index stats as JSON
         #[arg(long)]
         json: bool,
@@ -2799,14 +2802,57 @@ pub async fn run_rag_command(paths: &StorePaths, cmd: RagCommand) -> Result<()> 
             dim,
             endpoint,
             model,
+            api_key_env,
             json,
         } => {
-            let cfg = EmbeddingConfig {
-                provider,
-                dim,
-                endpoint_url: endpoint,
-                model,
-                api_key_env: None,
+            let existing_index = rag::vector::VectorIndex::load(paths)?;
+            let has_explicit_override = provider.is_some()
+                || dim.is_some()
+                || endpoint.is_some()
+                || model.is_some()
+                || api_key_env.is_some();
+
+            let cfg = if !has_explicit_override {
+                rag::vector::resolve_effective_embedding_config_checked(
+                    paths,
+                    existing_index.as_ref(),
+                )?
+            } else {
+                let base = rag::vector::resolve_effective_embedding_config(
+                    paths,
+                    existing_index.as_ref(),
+                );
+                let effective_provider = match provider {
+                    Some(p) => p,
+                    None if endpoint.is_some() || model.is_some() || api_key_env.is_some() => {
+                        "openai_compat".to_string()
+                    }
+                    None => base.provider.clone(),
+                };
+                if effective_provider.trim().eq_ignore_ascii_case("local_hash") {
+                    let effective_dim = dim.unwrap_or(
+                        if base.provider.trim().eq_ignore_ascii_case("local_hash") {
+                            base.dim
+                        } else {
+                            256
+                        },
+                    );
+                    EmbeddingConfig {
+                        provider: "local_hash".to_string(),
+                        dim: effective_dim,
+                        endpoint_url: None,
+                        model: None,
+                        api_key_env: None,
+                    }
+                } else {
+                    EmbeddingConfig {
+                        provider: effective_provider,
+                        dim: dim.unwrap_or(base.dim),
+                        endpoint_url: endpoint.or(base.endpoint_url),
+                        model: model.or(base.model),
+                        api_key_env: api_key_env.or(base.api_key_env),
+                    }
+                }
             };
             let stats = rag::index_brain_with_config(paths, &cfg).await?;
             if json {
@@ -5907,10 +5953,11 @@ mod tests {
         run_rag_command(
             &paths,
             RagCommand::Index {
-                provider: "local_hash".to_string(),
-                dim: 128,
+                provider: Some("local_hash".to_string()),
+                dim: Some(128),
                 endpoint: None,
                 model: None,
+                api_key_env: None,
                 json: true,
             },
         )
@@ -10299,10 +10346,11 @@ mod tests {
         run_rag_command(
             &paths,
             RagCommand::Index {
-                provider: "local_hash".to_string(),
-                dim: 128,
+                provider: Some("local_hash".to_string()),
+                dim: Some(128),
                 endpoint: None,
                 model: None,
+                api_key_env: None,
                 json: false,
             },
         )
@@ -10430,10 +10478,11 @@ mod tests {
         run_rag_command(
             &paths,
             RagCommand::Index {
-                provider: "local_hash".to_string(),
-                dim: 128,
+                provider: Some("local_hash".to_string()),
+                dim: Some(128),
                 endpoint: None,
                 model: None,
+                api_key_env: None,
                 json: false,
             },
         )
@@ -12503,10 +12552,11 @@ mod tests {
         run_rag_command(
             &paths,
             RagCommand::Index {
-                provider: "local_hash".to_string(),
-                dim: 128,
+                provider: Some("local_hash".to_string()),
+                dim: Some(128),
                 endpoint: None,
                 model: None,
+                api_key_env: None,
                 json: false,
             },
         )
@@ -12677,10 +12727,11 @@ mod tests {
         run_rag_command(
             &paths,
             RagCommand::Index {
-                provider: "local_hash".to_string(),
-                dim: 128,
+                provider: Some("local_hash".to_string()),
+                dim: Some(128),
                 endpoint: None,
                 model: None,
+                api_key_env: None,
                 json: false,
             },
         )
