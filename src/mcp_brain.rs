@@ -1625,10 +1625,16 @@ pub fn brain_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "panyaforge_brain_skills",
-            "description": "Mine and retrieve reusable procedural engineering playbooks and skills (triggers, ordered steps, pitfalls, confidence) from past bug fixes, decisions, and workflows.",
+            "description": "Manage evolving procedural skills and Video-to-Skill workflows: mine playbooks, list skills/graph nodes/drafts, ingest video/transcripts (reusing connected MCP host AI, local AI, or Paxa), approve Lv.0 drafts with provenance/safety gates, record worked/outdated plasticity outcomes, and export SKILL.md in-memory.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["mine", "list", "approve", "report_outcome", "export_md", "ingest_video"],
+                        "default": "mine",
+                        "description": "Operation to perform (default 'mine' when omitted)"
+                    },
                     "scope": {
                         "type": "string",
                         "description": "Optional namespace/scope filter (max 128 chars; for guest tokens must be within allowed_scopes)"
@@ -1636,7 +1642,106 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                     "save": {
                         "type": "boolean",
                         "default": false,
-                        "description": "When true, persist mined playbooks to brain/skills.json (admin/local only; rejected for guest tokens; default false)"
+                        "description": "For action='mine': when true, upsert-merge mined playbooks into brain/skills.json (admin/local only; rejected for guest tokens; default false)"
+                    },
+                    "draft_id": {
+                        "type": "string",
+                        "description": "For action='approve': quarantined Lv.0 video skill draft ID to approve"
+                    },
+                    "skill_id": {
+                        "type": "string",
+                        "description": "For action='report_outcome' or 'export_md': target skill ID"
+                    },
+                    "provenance": {
+                        "type": "string",
+                        "enum": ["first_party_sop", "external_video", "mined_session"],
+                        "description": "For action='approve' or 'ingest_video': skill provenance (also accepts 'my_sop' -> 'first_party_sop')"
+                    },
+                    "confirm_safety_flags": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "For action='approve': must be true when the draft has triggered safety_flags"
+                    },
+                    "outcome": {
+                        "type": "string",
+                        "enum": ["worked", "outdated"],
+                        "description": "For action='report_outcome': execution outcome feedback ('worked' strengthens plasticity; 'outdated' triggers asymmetric LTD)"
+                    },
+                    "session_id": {
+                        "type": "string",
+                        "description": "For action='report_outcome': optional session key for distinct-session Lv.3 verification (defaults to 'mcp-default')"
+                    },
+                    "include_drafts": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "For action='list': include quarantined Lv.0 video skill drafts (admin/local only; rejected for guest tokens; default false)"
+                    },
+                    "source_uri": {
+                        "type": "string",
+                        "description": "For action='ingest_video': video URL, local media path, or logical source label"
+                    },
+                    "transcript": {
+                        "type": "string",
+                        "description": "For action='ingest_video': raw text, SRT, or WebVTT transcript (max 1 MiB)"
+                    },
+                    "keyframes": {
+                        "type": "array",
+                        "maxItems": 12,
+                        "items": {
+                            "type": "object",
+                            "required": ["t_sec", "data_url"],
+                            "properties": {
+                                "t_sec": { "type": "integer", "minimum": 0 },
+                                "data_url": { "type": "string" }
+                            }
+                        },
+                        "description": "For action='ingest_video': up to 12 in-memory base64 image keyframes (never written to disk)"
+                    },
+                    "allow_network": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "For action='ingest_video': explicit opt-in required to fetch YouTube captions or call remote endpoints"
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "For action='ingest_video': skill title hint or MCP-host-distilled title"
+                    },
+                    "steps": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "For action='ingest_video': optional MCP-host-distilled procedural steps"
+                    },
+                    "pitfalls": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "For action='ingest_video': optional MCP-host-distilled pitfalls"
+                    },
+                    "preconditions": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "For action='ingest_video': optional MCP-host-distilled preconditions"
+                    },
+                    "verification_checks": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "For action='ingest_video': optional MCP-host-distilled verification checks"
+                    },
+                    "trigger_keywords": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "For action='ingest_video': optional MCP-host-distilled trigger keywords"
+                    },
+                    "client_name": {
+                        "type": "string",
+                        "description": "Optional MCP host client name (e.g. 'claude', 'gemini', 'codex', 'cursor', 'antigravity')"
+                    },
+                    "client_supports_video": {
+                        "type": "boolean",
+                        "description": "Optional explicit flag indicating whether the MCP host supports native video input"
+                    },
+                    "client_supports_images": {
+                        "type": "boolean",
+                        "description": "Optional explicit flag indicating whether the MCP host supports image frame input"
                     }
                 }
             }
@@ -2336,13 +2441,21 @@ fn guest_admin_only_action_error(name: &str, args: &Map<String, Value>) -> Optio
                 None
             }
         }
-        "panyaforge_brain_skills" => {
-            if args.get("save") == Some(&Value::Bool(true)) {
+        "panyaforge_brain_skills" => match normalized_action_arg(args, "mine").as_deref() {
+            Some("ingest_video") => Some(
+                "forbidden: action 'ingest_video' on panyaforge_brain_skills requires master or local access",
+            ),
+            Some("approve") => Some(
+                "forbidden: action 'approve' on panyaforge_brain_skills requires master or local access",
+            ),
+            Some("list") if args.get("include_drafts") == Some(&Value::Bool(true)) => Some(
+                "forbidden: include_drafts=true on panyaforge_brain_skills requires master or local access",
+            ),
+            _ if args.get("save") == Some(&Value::Bool(true)) => {
                 Some("forbidden: guest token cannot save mined skills (save: true is admin-only)")
-            } else {
-                None
             }
-        }
+            _ => None,
+        },
         "panyaforge_raptor_query" => {
             if normalized_action_arg(args, "query").as_deref() == Some("build") {
                 Some("forbidden: admin-only action cannot be called with a guest token")
@@ -2395,6 +2508,10 @@ fn guest_admin_only_action_error(name: &str, args: &Map<String, Value>) -> Optio
 
 fn is_mutating_brain_action(name: &str, args: &Map<String, Value>) -> bool {
     match name {
+        "panyaforge_brain_skills" => matches!(
+            normalized_action_arg(args, "mine").as_deref(),
+            Some("ingest_video" | "approve" | "report_outcome")
+        ),
         "panyaforge_blackboard_read" => args
             .get("resolve_id")
             .and_then(Value::as_str)
@@ -2731,7 +2848,9 @@ fn similar_chunks_scoped_in_memory(
             crate::redact::redact(chunk_id)
         ));
     };
-    if !crate::rag::retriever::chunk_allowed_in_scopes(source, scopes) {
+    if !crate::rag::retriever::chunk_allowed_in_scopes(source, scopes)
+        || crate::rag::retriever::is_quarantined_skill_chunk(source)
+    {
         return Err(format!(
             "chunk '{}' is not accessible in allowed token scopes",
             crate::redact::redact(chunk_id)
@@ -2757,7 +2876,10 @@ fn similar_chunks_scoped_in_memory(
     }
     let mut chunks_by_id: HashMap<String, BrainChunk> = chunks
         .into_iter()
-        .filter(|chunk| crate::rag::retriever::chunk_allowed_in_scopes(chunk, scopes))
+        .filter(|chunk| {
+            !crate::rag::retriever::is_quarantined_skill_chunk(chunk)
+                && crate::rag::retriever::chunk_allowed_in_scopes(chunk, scopes)
+        })
         .map(|chunk| (chunk.id.clone(), chunk))
         .collect();
     let hits = matches
@@ -4943,43 +5065,624 @@ fn handle_brain_skills(
     args: &Map<String, Value>,
     auth: &AuthContext,
 ) -> Result<Value, String> {
+    let action = match optional_string(args, "action")? {
+        Some(raw) => parse_brain_skills_action(raw)?,
+        None => "mine",
+    };
     let scope = optional_string(args, "scope")?;
     if let Some(s) = scope {
         check_max_chars(s, "scope", MAX_PHASE26_SCOPE_CHARS)?;
     }
-    let save = optional_bool(args, "save", false)?;
-
-    if save && matches!(auth, AuthContext::Guest { .. }) {
-        return Err(
-            "forbidden: guest token cannot save mined skills (save: true is admin-only)".to_string(),
-        );
+    let client_name = optional_string(args, "client_name")?;
+    if let Some(cn) = client_name {
+        check_max_chars(cn, "client_name", MAX_PHASE26_SCOPE_CHARS)?;
     }
+    let client_supports_video = optional_opt_bool(args, "client_supports_video")?;
+    let client_supports_images = optional_opt_bool(args, "client_supports_images")?;
 
-    if let Some(allowed) = auth.allowed_scopes() {
-        crate::brain::tokens::narrow_scopes(scope, Some(allowed))
-            .map_err(|e| format!("brain skills failed: {e}"))?;
-    }
-
-    let skills = crate::brain::mine_procedural_skills(paths, scope, auth.allowed_scopes())
-        .map_err(|e| format!("brain skills mining failed: {e}"))?;
-
-    let saved_path = if save {
-        let path = crate::brain::save_mined_skills(paths, &skills)
-            .map_err(|e| format!("failed to save mined skills: {e}"))?;
-        Some(path.display().to_string())
+    let is_guest = matches!(auth, AuthContext::Guest { .. });
+    let (local_ai, capabilities) = crate::brain::resolve_ingestion_route_and_capabilities(
+        paths,
+        client_name,
+        client_supports_video,
+        client_supports_images,
+        None,
+        true,
+    );
+    let connected_ai_val = if is_guest {
+        Value::Null
     } else {
-        None
+        serde_json::to_value(&local_ai)
+            .map_err(|e| format!("serialize connected_local_ai failed: {e}"))?
     };
+    let capabilities_val = serde_json::to_value(&capabilities)
+        .map_err(|e| format!("serialize capabilities failed: {e}"))?;
 
-    let skills_value = serde_json::to_value(&skills)
-        .map_err(|e| format!("serialize mined skills failed: {e}"))?;
-    tool_structured_result(json!({
-        "scope": scope,
-        "saved": save,
-        "saved_path": saved_path,
-        "count": skills.len(),
-        "skills": skills_value,
-    }))
+    match action {
+        "mine" => {
+            let save = optional_bool(args, "save", false)?;
+            if save && is_guest {
+                return Err(
+                    "forbidden: guest token cannot save mined skills (save: true is admin-only)"
+                        .to_string(),
+                );
+            }
+            if let Some(allowed) = auth.allowed_scopes() {
+                crate::brain::tokens::narrow_scopes(scope, Some(allowed))
+                    .map_err(|e| format!("brain skills failed: {e}"))?;
+            }
+
+            let mined = crate::brain::mine_procedural_skills(paths, scope, auth.allowed_scopes())
+                .map_err(|e| format!("brain skills mining failed: {e}"))?;
+
+            let (skills, saved_path) = if save {
+                let mut merged =
+                    crate::brain::upsert_merge_skills(paths, &mined, auth.allowed_scopes())
+                        .map_err(|e| format!("failed to save mined skills: {e}"))?;
+                merged.retain(|s| {
+                    s.level != crate::brain::SkillLevel::Lv0Quarantined
+                        && s.status != crate::brain::SkillStatus::Quarantined
+                });
+                if let Some(target_scope) = scope {
+                    merged.retain(|s| s.scope.trim().eq_ignore_ascii_case(target_scope));
+                }
+                (
+                    merged,
+                    Some(crate::brain::skills_file_path(paths).display().to_string()),
+                )
+            } else {
+                (mined, None)
+            };
+
+            let skills_value = serde_json::to_value(&skills)
+                .map_err(|e| format!("serialize mined skills failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "mine",
+                "scope": scope,
+                "saved": save,
+                "saved_path": saved_path,
+                "count": skills.len(),
+                "skills": skills_value,
+                "ai_route_used": capabilities.ai_route_used,
+                "connected_local_ai": connected_ai_val,
+                "capabilities": capabilities_val,
+                "capability_notice": capabilities.capability_notice,
+            }))
+        }
+        "list" => {
+            let include_drafts = optional_bool(args, "include_drafts", false)?;
+            if include_drafts && is_guest {
+                return Err(
+                    "forbidden: include_drafts=true on panyaforge_brain_skills requires master or local access"
+                        .to_string(),
+                );
+            }
+            let effective_scopes =
+                crate::brain::tokens::narrow_scopes(scope, auth.allowed_scopes())
+                    .map_err(|e| format!("brain skills failed: {e}"))?;
+
+            let persisted = crate::brain::load_mined_skills(paths, effective_scopes.as_deref())
+                .map_err(|e| format!("failed to load persisted skills: {e}"))?;
+            let mined = crate::brain::mine_procedural_skills(paths, scope, auth.allowed_scopes())
+                .map_err(|e| format!("brain skills mining failed: {e}"))?;
+            let skills = merge_skills_in_memory(persisted, mined, scope);
+            let skill_nodes = crate::brain::build_skill_graph_nodes(paths, &skills)
+                .map_err(|e| format!("failed to build skill graph nodes: {e}"))?;
+            let drafts = if include_drafts && !is_guest {
+                crate::brain::load_video_skill_drafts(paths, scope)
+                    .map_err(|e| format!("failed to load video skill drafts: {e}"))?
+            } else {
+                Vec::new()
+            };
+
+            let skills_value = serde_json::to_value(&skills)
+                .map_err(|e| format!("serialize skills failed: {e}"))?;
+            let nodes_value = serde_json::to_value(&skill_nodes)
+                .map_err(|e| format!("serialize skill nodes failed: {e}"))?;
+            let drafts_value = serde_json::to_value(&drafts)
+                .map_err(|e| format!("serialize video skill drafts failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "list",
+                "scope": scope,
+                "count": skills.len(),
+                "skills": skills_value,
+                "skill_nodes": nodes_value,
+                "drafts_count": drafts.len(),
+                "drafts": drafts_value,
+                "ai_route_used": capabilities.ai_route_used,
+                "connected_local_ai": connected_ai_val,
+                "capabilities": capabilities_val,
+                "capability_notice": capabilities.capability_notice,
+            }))
+        }
+        "ingest_video" => {
+            if is_guest {
+                return Err(
+                    "forbidden: action 'ingest_video' on panyaforge_brain_skills requires master or local access"
+                        .to_string(),
+                );
+            }
+            let source_uri = optional_string(args, "source_uri")?.map(str::to_string);
+            if let Some(uri) = source_uri.as_deref() {
+                check_max_chars(uri, "source_uri", 2048)?;
+            }
+            let transcript = optional_string(args, "transcript")?.map(str::to_string);
+            if transcript.as_deref().is_some_and(|t| t.len() > 1_048_576) {
+                return Err(
+                    "argument 'transcript' exceeds maximum size of 1048576 bytes".to_string(),
+                );
+            }
+            let title = optional_string(args, "title")?.map(str::to_string);
+            if let Some(t) = title.as_deref() {
+                check_max_chars(t, "title", 512)?;
+            }
+            let allow_network = optional_bool(args, "allow_network", false)?;
+            let provenance = match optional_string(args, "provenance")? {
+                Some(raw) => Some(parse_skill_provenance(raw)?),
+                None => None,
+            };
+            let keyframes = parse_mcp_keyframes(args)?;
+            crate::brain::video_skill::validate_video_keyframes(&keyframes)
+                .map_err(|e| format!("invalid keyframes: {e}"))?;
+            let keyframe_count = keyframes.len();
+            let normalized_scope = scope
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("default")
+                .to_string();
+            let steps = optional_string_vec_capped(args, "steps", 16)?;
+            let pitfalls = optional_string_vec_capped(args, "pitfalls", 16)?;
+            let preconditions = optional_string_vec_capped(args, "preconditions", 16)?;
+            let verification_checks =
+                optional_string_vec_capped(args, "verification_checks", 16)?;
+            let trigger_keywords = optional_string_vec_capped(args, "trigger_keywords", 16)?;
+
+            let redacted_transcript = transcript
+                .as_deref()
+                .map(|t| crate::redact::redact_secrets(t).0);
+
+            let draft = if steps.is_empty() {
+                let req = crate::brain::VideoIngestRequest {
+                    source_uri: source_uri.clone(),
+                    transcript: transcript.clone(),
+                    keyframes,
+                    provenance,
+                    scope: Some(normalized_scope.clone()),
+                    title_hint: title.clone(),
+                    allow_network,
+                    ..Default::default()
+                };
+                let mut draft = crate::brain::ingest_video_skill_blocking(paths, &req)
+                    .map_err(|e| format!("video skill ingest failed: {e}"))?;
+
+                let mut modified = false;
+                if !pitfalls.is_empty() {
+                    draft.pitfalls = pitfalls.into_iter().take(5).collect();
+                    modified = true;
+                }
+                if !preconditions.is_empty() {
+                    draft.preconditions = preconditions.into_iter().take(4).collect();
+                    modified = true;
+                }
+                if !verification_checks.is_empty() {
+                    draft.verification_checks =
+                        verification_checks.into_iter().take(4).collect();
+                    modified = true;
+                }
+                if !trigger_keywords.is_empty() {
+                    draft.trigger_keywords = trigger_keywords.into_iter().take(6).collect();
+                    modified = true;
+                }
+                if modified {
+                    draft.redaction_hits += redact_video_draft_in_place(&mut draft);
+                    let mut flags: std::collections::BTreeSet<String> =
+                        draft.safety_flags.iter().cloned().collect();
+                    flags.extend(lint_video_draft_with_transcript(
+                        &draft,
+                        redacted_transcript.as_deref(),
+                    ));
+                    draft.safety_flags = flags.into_iter().collect();
+                    draft.level = crate::brain::SkillLevel::Lv0Quarantined;
+                    crate::brain::save_video_skill_draft(paths, &draft)
+                        .map_err(|e| format!("failed to save video skill draft: {e}"))?;
+                }
+                draft
+            } else {
+                let raw_uri = source_uri.as_deref().unwrap_or("").trim();
+                if raw_uri.chars().any(char::is_control) {
+                    return Err("argument 'source_uri' must not contain control characters".to_string());
+                }
+                let (clean_uri, uri_hits) = crate::redact::redact_secrets(raw_uri);
+                let transcript_hits = transcript
+                    .as_deref()
+                    .map(|t| crate::redact::redact_secrets(t).1)
+                    .unwrap_or(0);
+                let effective_provenance = match provenance
+                    .unwrap_or(crate::brain::SkillProvenance::ExternalVideo)
+                {
+                    crate::brain::SkillProvenance::MinedSession => {
+                        crate::brain::SkillProvenance::ExternalVideo
+                    }
+                    other => other,
+                };
+                let mut proof_refs = Vec::new();
+                if let Some(ref rt) = redacted_transcript {
+                    for (t_sec, text) in crate::brain::parse_timed_transcript_lines(rt)
+                        .into_iter()
+                        .take(8)
+                    {
+                        proof_refs.push(crate::brain::ProofRef {
+                            t_sec,
+                            source_uri: clean_uri.clone(),
+                            caption: crate::config::truncate_chars(&text, 240),
+                        });
+                    }
+                }
+                if proof_refs.is_empty() {
+                    for kf in keyframes.iter().take(8) {
+                        proof_refs.push(crate::brain::ProofRef {
+                            t_sec: kf.t_sec,
+                            source_uri: clean_uri.clone(),
+                            caption: format!(
+                                "Keyframe at {:02}:{:02}",
+                                kf.t_sec / 60,
+                                kf.t_sec % 60
+                            ),
+                        });
+                    }
+                }
+                let raw_title = title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        (!clean_uri.is_empty()).then(|| clean_uri.clone())
+                    })
+                    .unwrap_or_else(|| "Distilled Video Skill".to_string());
+
+                let mut draft = crate::brain::VideoSkillDraft {
+                    id: format!(
+                        "vskill-{}",
+                        &uuid::Uuid::new_v4().simple().to_string()[..12]
+                    ),
+                    title: crate::config::truncate_chars(&raw_title, 80),
+                    scope: normalized_scope,
+                    provenance: effective_provenance,
+                    source_uri: clean_uri,
+                    source_published_at: None,
+                    video_sha256: None,
+                    domain_lobe: 0,
+                    trigger_keywords: trigger_keywords.into_iter().take(6).collect(),
+                    preconditions: preconditions.into_iter().take(4).collect(),
+                    steps: steps.into_iter().take(8).collect(),
+                    pitfalls: pitfalls.into_iter().take(5).collect(),
+                    verification_checks: verification_checks.into_iter().take(4).collect(),
+                    proof_refs,
+                    tool_versions: Vec::new(),
+                    redaction_hits: uri_hits + transcript_hits,
+                    safety_flags: Vec::new(),
+                    level: crate::brain::SkillLevel::Lv0Quarantined,
+                    created_at: chrono::Utc::now().to_rfc3339(),
+                };
+                draft.redaction_hits += redact_video_draft_in_place(&mut draft);
+                draft.safety_flags =
+                    lint_video_draft_with_transcript(&draft, redacted_transcript.as_deref());
+                draft.level = crate::brain::SkillLevel::Lv0Quarantined;
+                crate::brain::save_video_skill_draft(paths, &draft)
+                    .map_err(|e| format!("failed to save video skill draft: {e}"))?;
+                draft
+            };
+
+            let untrusted_media_prompt = crate::brain::build_untrusted_media_prompt(
+                &draft,
+                redacted_transcript.as_deref(),
+                keyframe_count,
+            );
+            let draft_val = serde_json::to_value(&draft)
+                .map_err(|e| format!("serialize video skill draft failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "ingest_video",
+                "draft": draft_val,
+                "untrusted_media_prompt": untrusted_media_prompt,
+                "ai_route_used": capabilities.ai_route_used,
+                "connected_local_ai": connected_ai_val,
+                "capabilities": capabilities_val,
+                "capability_notice": capabilities.capability_notice,
+            }))
+        }
+        "approve" => {
+            if is_guest {
+                return Err(
+                    "forbidden: action 'approve' on panyaforge_brain_skills requires master or local access"
+                        .to_string(),
+                );
+            }
+            let draft_id = require_non_empty_string(args, "draft_id")?;
+            check_max_chars(draft_id, "draft_id", MAX_PHASE26_SCOPE_CHARS)?;
+            let provenance = match optional_string(args, "provenance")? {
+                Some(raw) => Some(parse_skill_provenance(raw)?),
+                None => None,
+            };
+            let confirm_safety_flags = optional_bool(args, "confirm_safety_flags", false)?;
+            let (skill, skill_node) = crate::brain::approve_video_skill_draft(
+                paths,
+                draft_id,
+                provenance,
+                confirm_safety_flags,
+            )
+            .map_err(|e| format!("approve video skill draft failed: {e}"))?;
+
+            tool_structured_result(json!({
+                "action": "approve",
+                "skill": skill,
+                "skill_node": skill_node,
+            }))
+        }
+        "report_outcome" => {
+            if is_guest && !auth.can_write() {
+                return Err("forbidden: read-only guest token cannot modify brain data".to_string());
+            }
+            let skill_id = require_non_empty_string(args, "skill_id")?;
+            check_max_chars(skill_id, "skill_id", MAX_PHASE26_SCOPE_CHARS)?;
+            let outcome = require_non_empty_string(args, "outcome")?;
+            let normalized_outcome = outcome.to_ascii_lowercase();
+            if !matches!(normalized_outcome.as_str(), "worked" | "outdated") {
+                return Err(format!(
+                    "unknown skill outcome '{}'; valid values: worked, outdated",
+                    crate::redact::redact(outcome)
+                ));
+            }
+            let session_id = match optional_string(args, "session_id")? {
+                Some(s) => {
+                    check_max_chars(s, "session_id", MAX_PHASE26_SCOPE_CHARS)?;
+                    s
+                }
+                None => "mcp-default",
+            };
+            let (skill, skill_node) = crate::brain::report_skill_outcome(
+                paths,
+                skill_id,
+                &normalized_outcome,
+                Some(session_id),
+                auth.allowed_scopes(),
+            )
+            .map_err(|e| format!("report skill outcome failed: {e}"))?;
+
+            tool_structured_result(json!({
+                "action": "report_outcome",
+                "skill": skill,
+                "skill_node": skill_node,
+            }))
+        }
+        "export_md" => {
+            let skill_id = require_non_empty_string(args, "skill_id")?;
+            check_max_chars(skill_id, "skill_id", MAX_PHASE26_SCOPE_CHARS)?;
+            if let Some(allowed) = auth.allowed_scopes() {
+                crate::brain::tokens::narrow_scopes(scope, Some(allowed))
+                    .map_err(|e| format!("export_md failed: {e}"))?;
+            }
+
+            let persisted_all = crate::brain::load_mined_skills(paths, None)
+                .map_err(|e| format!("failed to load skills: {e}"))?;
+            let target_skill = if let Some(found) =
+                persisted_all.into_iter().find(|s| s.id == skill_id)
+            {
+                if let Some(allowed) = auth.allowed_scopes() {
+                    crate::brain::tokens::narrow_scopes(Some(&found.scope), Some(allowed))
+                        .map_err(|e| format!("export_md failed: {e}"))?;
+                }
+                found
+            } else {
+                let mined =
+                    crate::brain::mine_procedural_skills(paths, None, auth.allowed_scopes())
+                        .map_err(|e| format!("failed to mine skills: {e}"))?;
+                mined
+                    .into_iter()
+                    .find(|s| s.id == skill_id)
+                    .ok_or_else(|| format!("skill '{skill_id}' not found"))?
+            };
+
+            if target_skill.level == crate::brain::SkillLevel::Lv0Quarantined
+                || target_skill.status == crate::brain::SkillStatus::Quarantined
+            {
+                return Err(format!(
+                    "cannot export quarantined Lv.0 skill '{skill_id}'"
+                ));
+            }
+
+            let markdown = crate::brain::render_skill_markdown(&target_skill);
+            let mut structured = json!({
+                "action": "export_md",
+                "skill_id": target_skill.id,
+                "filename": "SKILL.md",
+                "markdown": markdown,
+            });
+            redact_json_value(&mut structured);
+            let safe_md = structured["markdown"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            Ok(json!({
+                "content": [
+                    {
+                        "type": "text",
+                        "text": safe_md
+                    }
+                ],
+                "structuredContent": structured
+            }))
+        }
+        other => Err(format!("unknown brain skills action '{other}'")),
+    }
+}
+
+fn merge_skills_in_memory(
+    persisted: Vec<crate::brain::SkillPlaybook>,
+    mined: Vec<crate::brain::SkillPlaybook>,
+    scope: Option<&str>,
+) -> Vec<crate::brain::SkillPlaybook> {
+    let mut quarantined_ids = HashSet::new();
+    let mut quarantined_titles = HashSet::new();
+    for skill in &persisted {
+        if skill.level == crate::brain::SkillLevel::Lv0Quarantined
+            || skill.status == crate::brain::SkillStatus::Quarantined
+        {
+            quarantined_ids.insert(skill.id.clone());
+            quarantined_titles.insert((
+                skill.scope.trim().to_ascii_lowercase(),
+                skill.title.trim().to_ascii_lowercase(),
+            ));
+        }
+    }
+
+    let mut merged = persisted;
+    for inc in mined {
+        let key = (
+            inc.scope.trim().to_ascii_lowercase(),
+            inc.title.trim().to_ascii_lowercase(),
+        );
+        if quarantined_ids.contains(&inc.id) || quarantined_titles.contains(&key) {
+            continue;
+        }
+        let exists = merged.iter().any(|ex| {
+            ex.id == inc.id
+                || (ex.provenance == crate::brain::SkillProvenance::MinedSession
+                    && inc.provenance == crate::brain::SkillProvenance::MinedSession
+                    && !inc.title.trim().is_empty()
+                    && ex.scope.trim().eq_ignore_ascii_case(inc.scope.trim())
+                    && ex.title.trim().eq_ignore_ascii_case(inc.title.trim()))
+        });
+        if !exists {
+            merged.push(inc);
+        }
+    }
+
+    merged.retain(|s| {
+        s.level != crate::brain::SkillLevel::Lv0Quarantined
+            && s.status != crate::brain::SkillStatus::Quarantined
+    });
+    if let Some(target_scope) = scope.map(str::trim).filter(|s| !s.is_empty()) {
+        merged.retain(|s| s.scope.trim().eq_ignore_ascii_case(target_scope));
+    }
+
+    merged.sort_by(|a, b| {
+        b.level
+            .cmp(&a.level)
+            .then_with(|| b.confidence.total_cmp(&a.confidence))
+            .then_with(|| a.scope.cmp(&b.scope))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    merged
+}
+
+fn redact_video_draft_in_place(draft: &mut crate::brain::VideoSkillDraft) -> usize {
+    let mut hits = 0usize;
+    let (t, c) = crate::redact::redact_secrets(&draft.title);
+    draft.title = t;
+    hits += c;
+    let (u, c) = crate::redact::redact_secrets(&draft.source_uri);
+    draft.source_uri = u;
+    hits += c;
+    for vec_field in [
+        &mut draft.trigger_keywords,
+        &mut draft.preconditions,
+        &mut draft.steps,
+        &mut draft.pitfalls,
+        &mut draft.verification_checks,
+        &mut draft.tool_versions,
+    ] {
+        for item in vec_field.iter_mut() {
+            let (clean, c) = crate::redact::redact_secrets(item);
+            *item = clean;
+            hits += c;
+        }
+    }
+    for pr in &mut draft.proof_refs {
+        let (su, c1) = crate::redact::redact_secrets(&pr.source_uri);
+        let (cap, c2) = crate::redact::redact_secrets(&pr.caption);
+        pr.source_uri = su;
+        pr.caption = cap;
+        hits += c1 + c2;
+    }
+    hits
+}
+
+fn lint_video_draft_with_transcript(
+    draft: &crate::brain::VideoSkillDraft,
+    transcript: Option<&str>,
+) -> Vec<String> {
+    let mut slices: Vec<&str> = Vec::new();
+    slices.push(&draft.title);
+    for s in &draft.preconditions {
+        slices.push(s);
+    }
+    for s in &draft.steps {
+        slices.push(s);
+    }
+    for s in &draft.pitfalls {
+        slices.push(s);
+    }
+    for s in &draft.verification_checks {
+        slices.push(s);
+    }
+    for pr in &draft.proof_refs {
+        slices.push(&pr.caption);
+    }
+    if let Some(raw) = transcript {
+        slices.push(raw);
+    }
+    crate::brain::lint_skill_safety_flags(&slices)
+}
+
+fn parse_mcp_keyframes(args: &Map<String, Value>) -> Result<Vec<crate::brain::VideoKeyframeInput>, String> {
+    match args.get("keyframes") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => {
+            if items.len() > 12 {
+                return Err(format!(
+                    "argument 'keyframes' exceeds maximum of 12 items (got {})",
+                    items.len()
+                ));
+            }
+            let mut out = Vec::with_capacity(items.len());
+            for (idx, item) in items.iter().enumerate() {
+                let obj = item.as_object().ok_or_else(|| {
+                    format!("argument 'keyframes[{idx}]' must be an object with t_sec and data_url")
+                })?;
+                let t_sec = obj
+                    .get("t_sec")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| format!("argument 'keyframes[{idx}].t_sec' must be a non-negative integer"))?;
+                let data_url = obj
+                    .get("data_url")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("argument 'keyframes[{idx}].data_url' must be a string"))?;
+                if data_url.contains('\0') {
+                    return Err(format!("argument 'keyframes[{idx}].data_url' must not contain NUL bytes"));
+                }
+                if data_url.len() > 524_288 {
+                    return Err(format!(
+                        "argument 'keyframes[{idx}].data_url' exceeds maximum size of 524288 bytes"
+                    ));
+                }
+                let valid_prefix = data_url.starts_with("data:image/jpeg;base64,")
+                    || data_url.starts_with("data:image/png;base64,")
+                    || data_url.starts_with("data:image/webp;base64,");
+                if !valid_prefix {
+                    return Err(format!(
+                        "argument 'keyframes[{idx}].data_url' must start with data:image/{{jpeg,png,webp}};base64,"
+                    ));
+                }
+                out.push(crate::brain::VideoKeyframeInput {
+                    t_sec,
+                    data_url: data_url.to_string(),
+                });
+            }
+            Ok(out)
+        }
+        Some(_) => Err("argument 'keyframes' must be an array of {t_sec, data_url} objects".to_string()),
+    }
 }
 
 fn handle_rag_agentic(
@@ -6782,6 +7485,14 @@ fn validate_eval_case(case: &RagEvalCase, idx: usize) -> Result<(), String> {
     Ok(())
 }
 
+fn optional_opt_bool(args: &Map<String, Value>, key: &str) -> Result<Option<bool>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(format!("argument '{key}' must be a boolean")),
+    }
+}
+
 fn optional_bool(args: &Map<String, Value>, key: &str, default: bool) -> Result<bool, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(default),
@@ -7223,6 +7934,33 @@ fn parse_hippo_graph_action(raw: &str) -> Result<&'static str, String> {
         "build" => Ok("build"),
         _ => Err(format!(
             "unknown hippo graph action '{}'; valid values: stats, query, conductance, wave2, predict_links, supernodes, plasticity, plasticity_train, plasticity_reset, build",
+            crate::redact::redact(raw.trim())
+        )),
+    }
+}
+
+fn parse_brain_skills_action(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "mine" => Ok("mine"),
+        "list" => Ok("list"),
+        "approve" => Ok("approve"),
+        "report_outcome" => Ok("report_outcome"),
+        "export_md" => Ok("export_md"),
+        "ingest_video" => Ok("ingest_video"),
+        _ => Err(format!(
+            "unknown brain skills action '{}'; valid values: mine, list, approve, report_outcome, export_md, ingest_video",
+            crate::redact::redact(raw.trim())
+        )),
+    }
+}
+
+fn parse_skill_provenance(raw: &str) -> Result<crate::brain::SkillProvenance, String> {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "first_party_sop" | "my_sop" => Ok(crate::brain::SkillProvenance::FirstPartySop),
+        "external_video" => Ok(crate::brain::SkillProvenance::ExternalVideo),
+        "mined_session" => Ok(crate::brain::SkillProvenance::MinedSession),
+        _ => Err(format!(
+            "unknown provenance '{}'; valid values: first_party_sop, my_sop, external_video, mined_session",
             crate::redact::redact(raw.trim())
         )),
     }

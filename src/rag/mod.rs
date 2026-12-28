@@ -186,6 +186,13 @@ pub fn similar_chunks(
     if chunks.is_empty() {
         return Ok(Vec::new());
     }
+    if chunks
+        .iter()
+        .find(|chunk| chunk.id == chunk_id)
+        .is_some_and(retriever::is_quarantined_skill_chunk)
+    {
+        return Ok(Vec::new());
+    }
 
     let vectors = match VectorIndex::load(paths)? {
         Some(idx) if !idx.is_empty() => idx,
@@ -197,19 +204,27 @@ pub fn similar_chunks(
         }
     };
 
-    let matches = vectors.similar_chunks(chunk_id, top_k.clamp(1, 50), min_similarity);
+    let effective_top_k = top_k.clamp(1, 50);
+    let search_k = if chunks.iter().any(retriever::is_quarantined_skill_chunk) {
+        vectors.len().max(effective_top_k)
+    } else {
+        effective_top_k
+    };
+    let matches = vectors.similar_chunks(chunk_id, search_k, min_similarity);
     if matches.is_empty() {
         return Ok(Vec::new());
     }
 
     let mut chunks_by_id: HashMap<String, BrainChunk> = chunks
         .into_iter()
+        .filter(|chunk| !retriever::is_quarantined_skill_chunk(chunk))
         .map(|chunk| (chunk.id.clone(), chunk))
         .collect();
 
     Ok(matches
         .into_iter()
         .filter_map(|(id, score)| chunks_by_id.remove(&id).map(|chunk| (chunk, score)))
+        .take(effective_top_k)
         .collect())
 }
 
@@ -322,10 +337,15 @@ pub fn similar_chunks_scoped(
         let Some(source) = source_chunk else {
             anyhow::bail!("chunk '{chunk_id}' is not accessible in allowed token scopes");
         };
-        if !retriever::chunk_allowed_in_scopes(source, scopes) {
+        if !retriever::chunk_allowed_in_scopes(source, scopes)
+            || retriever::is_quarantined_skill_chunk(source)
+        {
             anyhow::bail!("chunk '{chunk_id}' is not accessible in allowed token scopes");
         }
-    } else if chunks.is_empty() || source_chunk.is_none() {
+    } else if chunks.is_empty()
+        || source_chunk.is_none()
+        || source_chunk.is_some_and(retriever::is_quarantined_skill_chunk)
+    {
         return Ok(Vec::new());
     }
 
@@ -347,7 +367,9 @@ pub fn similar_chunks_scoped(
     };
 
     let effective_top_k = top_k.clamp(1, 50);
-    let search_k = if allowed_scopes.is_some() {
+    let search_k = if allowed_scopes.is_some()
+        || chunks.iter().any(retriever::is_quarantined_skill_chunk)
+    {
         vectors.len().max(effective_top_k)
     } else {
         effective_top_k
@@ -360,9 +382,12 @@ pub fn similar_chunks_scoped(
 
     let mut chunks_by_id: HashMap<String, BrainChunk> = chunks
         .into_iter()
-        .filter(|chunk| match allowed_scopes {
-            Some(scopes) => retriever::chunk_allowed_in_scopes(chunk, scopes),
-            None => true,
+        .filter(|chunk| {
+            !retriever::is_quarantined_skill_chunk(chunk)
+                && match allowed_scopes {
+                    Some(scopes) => retriever::chunk_allowed_in_scopes(chunk, scopes),
+                    None => true,
+                }
         })
         .map(|chunk| (chunk.id.clone(), chunk))
         .collect();

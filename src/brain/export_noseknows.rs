@@ -6,7 +6,7 @@
 //! Output files are 100% compatible with both upstream NoseKnows (`brain.py`)
 //! and PanyaForge's NoseKnows importer (`ingest_noseknows_notes_dir`).
 
-use crate::brain::consolidate::{load_mined_skills, SkillPlaybook};
+use crate::brain::consolidate::{load_mined_skills, SkillLevel, SkillPlaybook, SkillStatus};
 use crate::brain::ingest::load_documents;
 use crate::brain::memory::list_active_memories;
 use crate::brain::tokens::narrow_scopes;
@@ -175,6 +175,9 @@ pub fn export_skills_and_workflows_to_noseknows_md(
     let now_iso = Utc::now().to_rfc3339();
 
     for skill in &skills {
+        if skill.level == SkillLevel::Lv0Quarantined || skill.status == SkillStatus::Quarantined {
+            continue;
+        }
         export_mined_skill(&workflows_dir, skill, &now_iso, &mut reserved_lower)?;
         written += 1;
     }
@@ -226,6 +229,9 @@ fn export_mined_skill(
     fallback_timestamp: &str,
     reserved_lower: &mut HashSet<String>,
 ) -> Result<()> {
+    if skill.level == SkillLevel::Lv0Quarantined || skill.status == SkillStatus::Quarantined {
+        return Ok(());
+    }
     let clean_id = single_line_text(&redact_secret_text(skill.id.trim()));
     let trimmed_title = skill.title.trim();
     let title = if trimmed_title.is_empty() {
@@ -233,12 +239,19 @@ fn export_mined_skill(
     } else {
         single_line_text(&redact_secret_text(trimmed_title))
     };
-    let final_title = if !title.is_empty() {
+    let base_title = if !title.is_empty() {
         title
     } else if !clean_id.is_empty() {
         format!("Skill {clean_id}")
     } else {
         "Mined Skill".to_string()
+    };
+    let final_title = if skill.level == SkillLevel::Lv1Draft
+        && !base_title.to_ascii_lowercase().starts_with("[unverified]")
+    {
+        format!("[unverified] {base_title}")
+    } else {
+        base_title
     };
 
     let scope = single_line_text(&redact_secret_text(normalized_namespace(&skill.scope)));
@@ -248,9 +261,12 @@ fn export_mined_skill(
         scope
     };
 
-    let mut raw_tags = Vec::with_capacity(skill.trigger_keywords.len() + 2);
+    let mut raw_tags = Vec::with_capacity(skill.trigger_keywords.len() + 3);
     raw_tags.push("skill".to_string());
     raw_tags.push(format!("scope:{clean_scope}"));
+    if skill.level == SkillLevel::Lv1Draft {
+        raw_tags.push("unverified".to_string());
+    }
     raw_tags.extend(skill.trigger_keywords.iter().cloned());
     let tags = clean_tags(&raw_tags, true);
 
@@ -1704,6 +1720,7 @@ mod tests {
                 evidence_memory_ids: vec!["mem-alpha-1".to_string()],
                 confidence: 0.85,
                 updated_at: "2026-04-10T10:00:00Z".to_string(),
+                ..Default::default()
             },
             SkillPlaybook {
                 id: "skill_beta_01".to_string(),
@@ -1715,6 +1732,7 @@ mod tests {
                 evidence_memory_ids: vec!["mem-beta-1".to_string()],
                 confidence: 0.9,
                 updated_at: "2026-04-10T10:00:00Z".to_string(),
+                ..Default::default()
             },
         ];
         save_mined_skills(&paths, &skills).unwrap();

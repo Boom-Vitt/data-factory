@@ -8,6 +8,7 @@
 use crate::brain::chunker::{
     chunk_document, chunk_memory, DEFAULT_CHUNK_OVERLAP_TOKENS, DEFAULT_CHUNK_TOKENS,
 };
+use crate::brain::consolidate::{SkillLevel, SkillPlaybook, SkillStatus};
 use crate::brain::memory::list_active_memories;
 use crate::brain::types::{
     BrainChunk, BrainDocKind, BrainDocument, BrainIngestConfig, BrainIngestReport,
@@ -28,6 +29,7 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{BufReader, ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -352,6 +354,251 @@ fn is_same_memory_doc(doc: &BrainDocument, doc_id: &str, memory_id: &str) -> boo
 
 fn is_same_memory_chunk(chunk: &BrainChunk, doc_id: &str, memory_id: &str) -> bool {
     chunk.doc_id == doc_id || (chunk.kind == BrainDocKind::Memory && chunk.doc_id == memory_id)
+}
+
+fn skill_doc_id(skill_id: &str) -> String {
+    format!("skilldoc:{skill_id}")
+}
+
+fn skill_chunk_id(skill_id: &str) -> String {
+    format!("skillchunk:{skill_id}")
+}
+
+fn skill_source_id(skill_id: &str) -> String {
+    format!("skill:{skill_id}")
+}
+
+fn is_same_skill_doc(doc: &BrainDocument, doc_id: &str, source: &str) -> bool {
+    doc.id == doc_id || doc.source == source
+}
+
+fn is_same_skill_chunk(chunk: &BrainChunk, chunk_id: &str, doc_id: &str, source: &str) -> bool {
+    chunk.id == chunk_id || chunk.doc_id == doc_id || chunk.source == source
+}
+
+/// Incrementally upsert a [`SkillPlaybook`] into `documents.jsonl`, `chunks.jsonl`, and
+/// the Hybrid RAG indexes (`skilldoc:<id>` / `skillchunk:<id>`), or remove it if
+/// `Lv0Quarantined` / `Quarantined`.
+pub fn sync_skill_to_corpus(
+    paths: &StorePaths,
+    skill: &SkillPlaybook,
+) -> Result<Option<BrainChunk>> {
+    let skill_id = skill.id.trim();
+    if !is_safe_record_id(skill_id) {
+        bail!("skill id must be non-empty and free of NUL or path traversal");
+    }
+
+    if skill.level == SkillLevel::Lv0Quarantined || skill.status == SkillStatus::Quarantined {
+        let _ = remove_skill_from_corpus(paths, skill_id)?;
+        return Ok(None);
+    }
+
+    paths.ensure_dirs()?;
+
+    let now_iso = Utc::now().to_rfc3339();
+    let doc_id = skill_doc_id(skill_id);
+    let chunk_id = skill_chunk_id(skill_id);
+    let source = skill_source_id(skill_id);
+    let namespace = if skill.scope.trim().is_empty() {
+        "default".to_string()
+    } else {
+        skill.scope.trim().to_string()
+    };
+
+    let raw_title = if skill.title.trim().is_empty() {
+        format!("Skill {skill_id}")
+    } else {
+        redact_secrets(skill.title.trim()).0
+    };
+    let doc_title = if skill.level == SkillLevel::Lv1Draft
+        && !raw_title.to_ascii_lowercase().starts_with("[unverified]")
+    {
+        truncate_chars(&format!("[unverified] {raw_title}"), MAX_TITLE_CHARS + 16)
+    } else {
+        truncate_chars(&raw_title, MAX_TITLE_CHARS + 16)
+    };
+
+    let mut body = String::new();
+    if skill.level == SkillLevel::Lv1Draft {
+        body.push_str("[unverified] ");
+    }
+    body.push_str(&raw_title);
+    if !skill.preconditions.is_empty() {
+        body.push_str("\nPreconditions: ");
+        let pre: Vec<String> = skill
+            .preconditions
+            .iter()
+            .map(|s| redact_secrets(s.trim()).0)
+            .filter(|s| !s.is_empty())
+            .collect();
+        body.push_str(&pre.join("; "));
+    }
+    if !skill.steps.is_empty() {
+        body.push_str("\nSteps:\n");
+        for (idx, step) in skill.steps.iter().enumerate() {
+            let clean = redact_secrets(step.trim()).0;
+            if !clean.is_empty() {
+                let _ = writeln!(body, "{}. {clean}", idx + 1);
+            }
+        }
+    }
+    if !skill.pitfalls.is_empty() {
+        body.push_str("Pitfalls:\n");
+        for pitfall in &skill.pitfalls {
+            let clean = redact_secrets(pitfall.trim()).0;
+            if !clean.is_empty() {
+                let _ = writeln!(body, "- {clean}");
+            }
+        }
+    }
+    if !skill.verification_checks.is_empty() {
+        body.push_str("Verification:\n");
+        for chk in &skill.verification_checks {
+            let clean = redact_secrets(chk.trim()).0;
+            if !clean.is_empty() {
+                let _ = writeln!(body, "- {clean}");
+            }
+        }
+    }
+    if !skill.proof_refs.is_empty() {
+        body.push_str("Proofs:\n");
+        for proof in &skill.proof_refs {
+            let uri = redact_secrets(&proof.timestamped_uri()).0;
+            let cap = redact_secrets(proof.caption.trim()).0;
+            if cap.is_empty() {
+                let _ = writeln!(body, "- {uri}");
+            } else {
+                let _ = writeln!(body, "- {uri} ({cap})");
+            }
+        }
+    }
+
+    let content = truncate_utf8_bytes(body.trim(), MAX_DOC_CONTENT_BYTES).to_string();
+    let chunk_text = truncate_utf8_bytes(&content, MAX_CHUNK_TEXT_BYTES).to_string();
+
+    let mut raw_tags = Vec::with_capacity(skill.trigger_keywords.len() + 4);
+    raw_tags.push("skill".to_string());
+    raw_tags.push(format!("skill_level:{}", skill.level.as_str()));
+    raw_tags.push(format!("skill_provenance:{}", skill.provenance.as_str()));
+    raw_tags.push(format!("skill_status:{}", skill.status.as_str()));
+    for kw in &skill.trigger_keywords {
+        let clean = redact_secrets(kw.trim()).0;
+        if !clean.is_empty() {
+            raw_tags.push(clean);
+        }
+    }
+    let tags = dedup_sorted_strings(raw_tags);
+
+    let updated_at = if skill.updated_at.trim().is_empty() {
+        now_iso.clone()
+    } else {
+        skill.updated_at.trim().to_string()
+    };
+
+    let mut metadata = BTreeMap::new();
+    metadata.insert("skill_id".to_string(), skill_id.to_string());
+    metadata.insert("skill_level".to_string(), skill.level.as_str().to_string());
+    metadata.insert(
+        "skill_provenance".to_string(),
+        skill.provenance.as_str().to_string(),
+    );
+    metadata.insert("skill_status".to_string(), skill.status.as_str().to_string());
+    metadata.insert("domain_lobe".to_string(), skill.domain_lobe.min(4).to_string());
+
+    let mut doc = BrainDocument {
+        id: doc_id.clone(),
+        title: doc_title.clone(),
+        content,
+        kind: BrainDocKind::Markdown,
+        namespace: namespace.clone(),
+        source: source.clone(),
+        source_path: None,
+        tags: tags.clone(),
+        wikilinks: Vec::new(),
+        symbols: Vec::new(),
+        created_at: updated_at.clone(),
+        updated_at,
+        content_hash: String::new(),
+        metadata,
+    };
+    doc.content_hash = compute_doc_content_hash(&doc);
+
+    let char_end = chunk_text.chars().count();
+    let token_estimate = (char_end / 4).max(1);
+    let chunk = BrainChunk {
+        id: chunk_id.clone(),
+        doc_id: doc_id.clone(),
+        doc_title,
+        kind: BrainDocKind::Markdown,
+        namespace,
+        source: source.clone(),
+        source_path: None,
+        section: "skill".to_string(),
+        chunk_index: 0,
+        total_chunks: 1,
+        content_hash: sha256_hex(&chunk_text),
+        text: chunk_text,
+        token_estimate,
+        char_start: 0,
+        char_end,
+        tags,
+        created_at: doc.created_at.clone(),
+    };
+
+    let mut docs = load_documents(paths)?;
+    docs.retain(|existing| !is_same_skill_doc(existing, &doc_id, &source));
+    docs.push(doc);
+
+    let mut chunks = load_chunks(paths)?;
+    chunks.retain(|existing| !is_same_skill_chunk(existing, &chunk_id, &doc_id, &source));
+    chunks.push(chunk.clone());
+
+    save_jsonl_atomic(&documents_file(paths), &docs)?;
+    save_jsonl_atomic(&chunks_file(paths), &chunks)?;
+    crate::rag::upsert_chunks_into_indexes(paths, std::slice::from_ref(&chunk))?;
+
+    Ok(Some(chunk))
+}
+
+/// Remove a skill (`skilldoc:<id>` / `skillchunk:<id>`) from `documents.jsonl`,
+/// `chunks.jsonl`, and persisted RAG indexes atomically.
+pub fn remove_skill_from_corpus(paths: &StorePaths, skill_id: &str) -> Result<bool> {
+    let raw_id = skill_id.trim();
+    let bare_id = raw_id
+        .strip_prefix("skilldoc:")
+        .or_else(|| raw_id.strip_prefix("skill:"))
+        .unwrap_or(raw_id);
+    if bare_id.is_empty() {
+        return Ok(false);
+    }
+
+    let doc_id = skill_doc_id(bare_id);
+    let chunk_id = skill_chunk_id(bare_id);
+    let source = skill_source_id(bare_id);
+
+    let mut docs = load_documents(paths)?;
+    let docs_before = docs.len();
+    docs.retain(|doc| !is_same_skill_doc(doc, &doc_id, &source));
+    let docs_removed = docs.len() < docs_before;
+
+    let mut chunks = load_chunks(paths)?;
+    let chunks_before = chunks.len();
+    chunks.retain(|chunk| !is_same_skill_chunk(chunk, &chunk_id, &doc_id, &source));
+    let chunks_removed = chunks.len() < chunks_before;
+
+    if docs_removed || chunks_removed {
+        paths.ensure_dirs()?;
+        if docs_removed {
+            save_jsonl_atomic(&documents_file(paths), &docs)?;
+        }
+        if chunks_removed {
+            save_jsonl_atomic(&chunks_file(paths), &chunks)?;
+        }
+    }
+
+    let index_removed = crate::rag::remove_chunk_from_indexes(paths, &chunk_id)?;
+
+    Ok(docs_removed || chunks_removed || index_removed)
 }
 
 /// Remove previously-ingested local-file `BrainDocument`s (and their corresponding

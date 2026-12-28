@@ -410,20 +410,38 @@ pub fn query_raptor_tree_scoped(
     })
 }
 
+fn is_untrusted_skill_tags_for_raptor(tags: &[String]) -> bool {
+    tags.iter().any(|tag| {
+        let low = tag.trim().to_ascii_lowercase();
+        low == "skill_level:lv0_quarantined"
+            || low == "skill_status:quarantined"
+            || low == "skill_level:lv1_draft"
+    })
+}
+
 fn prepare_documents(docs: &[BrainDocument], chunks: &[BrainChunk]) -> Vec<PreparedDoc> {
     let mut docs_by_id: HashMap<&str, &BrainDocument> = HashMap::with_capacity(docs.len());
     let mut all_doc_ids: BTreeSet<String> = BTreeSet::new();
+    let mut skipped_doc_ids: HashSet<&str> = HashSet::new();
 
     for doc in docs {
         let id = doc.id.trim();
-        if !id.is_empty() {
-            docs_by_id.insert(id, doc);
-            all_doc_ids.insert(id.to_string());
+        if id.is_empty() {
+            continue;
         }
+        if is_untrusted_skill_tags_for_raptor(&doc.tags) {
+            skipped_doc_ids.insert(id);
+            continue;
+        }
+        docs_by_id.insert(id, doc);
+        all_doc_ids.insert(id.to_string());
     }
 
     let mut chunks_by_doc: HashMap<String, Vec<&BrainChunk>> = HashMap::new();
     for chunk in chunks {
+        if is_untrusted_skill_tags_for_raptor(&chunk.tags) {
+            continue;
+        }
         let doc_id = if !chunk.doc_id.trim().is_empty() {
             chunk.doc_id.trim().to_string()
         } else if !chunk.id.trim().is_empty() {
@@ -431,6 +449,9 @@ fn prepare_documents(docs: &[BrainDocument], chunks: &[BrainChunk]) -> Vec<Prepa
         } else {
             continue;
         };
+        if skipped_doc_ids.contains(doc_id.as_str()) {
+            continue;
+        }
         all_doc_ids.insert(doc_id.clone());
         chunks_by_doc.entry(doc_id).or_default().push(chunk);
     }

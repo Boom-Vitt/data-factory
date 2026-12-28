@@ -166,11 +166,30 @@ pub fn build_hippo_dual_graph(
 ) -> HippoDualGraph {
     let started = Instant::now();
 
+    let skipped_doc_ids: std::collections::HashSet<&str> = docs
+        .iter()
+        .filter(|doc| crate::graphrag::graph::is_skipped_skill_doc(doc))
+        .map(|doc| doc.id.as_str())
+        .collect();
+    let filtered_docs: Vec<BrainDocument> = docs
+        .iter()
+        .filter(|doc| !skipped_doc_ids.contains(doc.id.as_str()))
+        .cloned()
+        .collect();
+    let filtered_chunks: Vec<BrainChunk> = chunks
+        .iter()
+        .filter(|chunk| {
+            !skipped_doc_ids.contains(chunk.doc_id.as_str())
+                && !crate::graphrag::graph::is_skipped_skill_chunk(chunk)
+        })
+        .cloned()
+        .collect();
+
     // 1. Discover documents whose KG facts are marked superseded by bi-temporal analysis.
-    let superseded_doc_ids = discover_superseded_doc_ids(chunks, kg);
+    let superseded_doc_ids = discover_superseded_doc_ids(&filtered_chunks, kg);
 
     // 2. Build deterministic passage nodes and initial canonical phrase index.
-    let mut passages = build_passage_nodes(docs, chunks, &superseded_doc_ids);
+    let mut passages = build_passage_nodes(&filtered_docs, &filtered_chunks, &superseded_doc_ids);
     let (mut phrases, mut alias_to_phrase_id) = build_phrase_index(kg, &passages);
 
     // 3. Build bipartite phrase <-> passage containment edges.

@@ -8,7 +8,7 @@ const { spawnSync } = require('child_process');
 const PKG_ROOT = path.resolve(__dirname, '..');
 const PKG = require(path.join(PKG_ROOT, 'package.json'));
 const REPO = process.env.PANYAFORGE_REPO || 'Boom-Vitt/panyaforge';
-const VERSION = PKG.version || '0.2.0';
+const VERSION = PKG.version || '0.3.0';
 const IS_WIN = process.platform === 'win32';
 const BIN_NAME = IS_WIN ? 'panyaforge.exe' : 'panyaforge';
 
