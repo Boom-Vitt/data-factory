@@ -22,7 +22,7 @@ from factory import STORE, fold, heard, redact
 BRAIN = STORE / "brain"
 NOTES = BRAIN / "notes"
 DB = BRAIN / "index.db"  # never graph_vector.db: that file belongs to another tool
-SCHEMA = "7"  # the index is derived from the notes, so a new schema simply rebuilds it
+SCHEMA = "8"  # the index is derived from the notes, so a new schema simply rebuilds it
 CHUNK = 1200  # characters per passage; passages also break at every heading
 SQL = """
 CREATE TABLE gv_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -45,7 +45,7 @@ TAG = re.compile(r"(?:^|(?<=[\s(]))(?<!\]\()#([\w฀-๿/-]+)")  # [text](#headi
 FENCE = re.compile(r"\s*(`{3,}(?!.*`)|~{3,})(.*)")  # ```code``` on one line opens nothing
 STOP = set("a an and are as at be by did do does for from had has have how i in is it its me my of on or our so "
            "that the their them then there these they this to was we were what when where which who why will "
-           "with you your".split())
+           "with you your และ หรือ ที่ ใน ของ กับ จาก เป็น ได้ มี จะ ก็ ให้ ว่า นี้ นั้น แต่ โดย เพื่อ เมื่อ คือ อยู่ แล้ว ซึ่ง จึง เพราะ อย่าง ทั้ง ทุก".split())
 
 
 def scope_of(rel):
@@ -75,9 +75,11 @@ def terms(text, ends=False):
     ends (for what is indexed) adds each run's last two characters, so a two-letter word is found there too."""
     out = []
     for tok in re.findall(r"[฀-๿]+|[^\W_฀-๿]+", text.casefold()):
+        if tok in STOP:
+            continue
         if "฀" <= tok[0] <= "๿" and len(tok) > 3:
             out += [tok[i:i + 3] for i in range(len(tok) - 2)] + [tok[-2:]] * ends
-        elif tok not in STOP and (len(tok) > 1 or tok.isdigit()):
+        elif len(tok) > 1 or tok.isdigit():
             out.append(tok)
     return out
 
@@ -135,7 +137,7 @@ def parse(text):
         code.append(bool(fence) or mark)
         if mark:
             fence = "" if fence else m[1]
-    passages, cur, size, heading = [], [], 0, ""
+    passages, cur, size, stack, heading = [], [], 0, [], ""
 
     def flush():
         if any(t.strip() and not (HEADING.match(t) and not c) for _, t, c in cur):
@@ -147,7 +149,12 @@ def parse(text):
             flush()
             cur, size = [], 0
         if h:
-            heading = h.group(2)
+            level, title = len(h.group(1)), h.group(2).strip()
+            while stack and stack[-1][0] >= level:
+                stack.pop()
+            if title:
+                stack.append((level, title))
+            heading = " > ".join(t for _, t in stack)
         cur.append((i + 1, lines[i], code[i]))
         size += len(lines[i]) + 1
     if cur:
@@ -249,11 +256,17 @@ def embed(url, model, texts, timeout=60):
 FAILED = (OSError, ValueError, KeyError, TypeError, http.client.HTTPException)  # what a missing or odd embedding server raises
 
 
+def embed_text(path, label, text):
+    stem = Path(path).stem
+    head = f"{stem} — {label}" if label and norm(label) != norm(stem) else stem
+    return f"{head}\n{text}"
+
+
 def vectorize(db, url, model, fresh):
     """Give each passage without a vector its vector, from the cache or the server. The server is waited on with no
     transaction open, so other processes go on using the index meanwhile. Returns why it failed, or ''."""
-    missing = lambda: [(pid, f"{Path(path).stem}\n{text}") for pid, path, text in db.execute(
-        "SELECT id, path, content FROM gv_nodes WHERE kind='chunk' AND embedding IS NULL")]
+    missing = lambda: [(pid, embed_text(path, label, text)) for pid, path, label, text in db.execute(
+        "SELECT id, path, label, content FROM gv_nodes WHERE kind='chunk' AND embedding IS NULL")]
     key = lambda t: hashlib.sha256(f"{model}\0{t}".encode()).hexdigest()
     cached = lambda k: db.execute("SELECT vector FROM gv_vectors WHERE key=?", (k,)).fetchone()
     items = missing()
@@ -295,14 +308,16 @@ def index_note(db, rel, text, mtime, size):
         edges.setdefault((src, dst, relation), (src, dst, relation, rel, line, src_label, dst_label))
 
     extra = " ".join(v for k in ("tags", "entities") for v, _ in fields.get(k, []))
+    fm_title = (fields.get("title") or [("", 0)])[0][0].strip()
     out = []
     for n, (first, heading, rows) in enumerate(passages):
         pid, where = f"c:{rel}:{first}", f"{rel}:{first}"
         body = "\n".join(t for _, t, _ in rows).strip()
+        label = (heading if norm(fm_title) in norm(heading) else f"{fm_title} > {heading}") if fm_title and heading else (heading or fm_title or stem)
         db.execute("INSERT INTO gv_nodes (id, kind, label, path, line, content) VALUES (?, 'chunk', ?, ?, ?, ?)",
-                   (pid, heading or stem, rel, first, body))
+                   (pid, label, rel, first, body))
         db.execute("INSERT INTO gv_fts VALUES (?, ?, ?)",
-                   (pid, " ".join(terms(f"{stem} {heading} {extra if n == 0 else ''}", True)), " ".join(terms(body, True))))
+                   (pid, " ".join(terms(f"{stem} {label} {extra if n == 0 else ''}", True)), " ".join(terms(body, True))))
         edge(me, stem, "contains", pid, where, first)
         for line, t, in_code in rows:
             if in_code:
@@ -315,7 +330,7 @@ def index_note(db, rel, text, mtime, size):
             for tag in TAG.findall(t):
                 if not tag.isdigit():
                     edge(pid, where, "tagged", "e:#" + norm(tag), "#" + tag, line)
-        out.append((pid, f"{stem}\n{body}"))
+        out.append((pid, embed_text(rel, label, body)))
     if out:
         first_pid, first_where = out[0][0], out[0][0][2:]
         for tag, line in fields.get("tags", []):
@@ -598,13 +613,13 @@ def retrieve(question, limit=8, hops=2, scope="", allowed=None, quick=False):
         sync(db, vectors=not quick)
         (url, model), built = backend(db)
         narrow(db, scope, allowed)
-        ranks, elsewhere = {}, []
+        ranks, elsewhere, pool = {}, [], max(limit * 4, 20)
         words = list(dict.fromkeys(terms(question)))[:64]
         if words:
             match_any = match(words)
             ranks["text"] = [r[0] for r in db.execute(
-                "SELECT node_id FROM gv_fts JOIN gv_nodes ON id = node_id WHERE gv_fts MATCH ? ORDER BY rank, node_id LIMIT ?",
-                (match_any, limit))]
+                "SELECT node_id FROM gv_fts JOIN gv_nodes ON id = node_id WHERE gv_fts MATCH ? ORDER BY bm25(gv_fts, 0.0, 4.0, 1.0), node_id LIMIT ?",
+                (match_any, pool))]
             if not scope:  # name the scopes that also match, never what they say
                 elsewhere = sorted({scope_of(p) for (p,) in db.execute(
                     "SELECT path FROM gv_fts JOIN main.gv_nodes ON id = node_id WHERE gv_fts MATCH ?", (match_any,))} - {""})
@@ -632,7 +647,7 @@ def retrieve(question, limit=8, hops=2, scope="", allowed=None, quick=False):
                     v.frombytes(blob)
                     if qv and len(v) == len(qv):
                         sims.append((-sum(a * b for a, b in zip(qv, v)), pid))
-                ranks["vector"] = [pid for s, pid in sorted(sims)[:limit] if s < 0]
+                ranks["vector"] = [pid for s, pid in sorted(sims)[:pool] if s < 0]
         seed, matched = defaultdict(float), defaultdict(list)
         for kind in ("text", "vector"):  # reciprocal-rank fusion
             for i, pid in enumerate(ranks.get(kind, []), 1):
@@ -659,6 +674,11 @@ def retrieve(question, limit=8, hops=2, scope="", allowed=None, quick=False):
         where = lambda pid: (pid[2:].rsplit(":", 1)[0], int(pid.rsplit(":", 1)[1]))
         scored = {pid: (b[1] * 0.5 ** b[0], where(pid)) for pid, b in best.items() if pid.startswith("c:")}
         order = lambda pid: (-scored[pid][0], scored[pid][1])
+        seen = defaultdict(int)
+        for pid in sorted(scored, key=order):
+            score, loc = scored[pid]
+            scored[pid] = (score * 0.9 ** seen[loc[0]], loc)
+            seen[loc[0]] += 1
         seeds = sorted((p for p in scored if best[p][0] == 0), key=order)
         linked = sorted((p for p in scored if best[p][0] > 0), key=order)
         # half the passages are direct matches and the rest come from the graph, when it has any

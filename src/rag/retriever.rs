@@ -290,6 +290,17 @@ pub fn retrieve_adaptive(
     vectors: &VectorIndex,
     req: &RagQueryRequest,
 ) -> (RagQueryResponse, QueryIntent) {
+    retrieve_adaptive_with_query_vector(chunks, bm25, vectors, None, req)
+}
+
+/// Adaptive-intent retrieval with an optional precomputed dense query embedding.
+pub fn retrieve_adaptive_with_query_vector(
+    chunks: &[BrainChunk],
+    bm25: &Bm25Index,
+    vectors: &VectorIndex,
+    query_vec: Option<&[f32]>,
+    req: &RagQueryRequest,
+) -> (RagQueryResponse, QueryIntent) {
     let intent = classify_query_intent(&req.query);
     let mut effective = req.clone();
     effective.top_k = clamp_top_k(effective.top_k);
@@ -301,7 +312,7 @@ pub fn retrieve_adaptive(
     if intent == QueryIntent::TemporalRecent {
         effective.recency_boost = true;
     }
-    let response = retrieve_hybrid(chunks, bm25, vectors, &effective);
+    let response = retrieve_with_query_vector(chunks, bm25, vectors, query_vec, &effective);
     (response, intent)
 }
 
@@ -335,12 +346,33 @@ pub fn retrieve_scoped(
     vectors: &VectorIndex,
     allowed_scopes: Option<&[String]>,
 ) -> anyhow::Result<RagQueryResponse> {
+    retrieve_scoped_with_query_vector(query, chunks, bm25, vectors, None, allowed_scopes)
+}
+
+/// Scoped variant of [`retrieve_with_query_vector`] with fail-closed namespace
+/// scope narrowing.
+pub fn retrieve_scoped_with_query_vector(
+    query: &RagQueryRequest,
+    chunks: &[BrainChunk],
+    bm25: &Bm25Index,
+    vectors: &VectorIndex,
+    query_vec: Option<&[f32]>,
+    allowed_scopes: Option<&[String]>,
+) -> anyhow::Result<RagQueryResponse> {
     let Some(scopes) = allowed_scopes else {
-        return Ok(retrieve_hybrid(chunks, bm25, vectors, query));
+        return Ok(retrieve_with_query_vector(
+            chunks, bm25, vectors, query_vec, query,
+        ));
     };
 
     let scoped_chunks = narrow_chunks_for_scopes(query, chunks, scopes)?;
-    Ok(retrieve_hybrid(&scoped_chunks, bm25, vectors, query))
+    Ok(retrieve_with_query_vector(
+        &scoped_chunks,
+        bm25,
+        vectors,
+        query_vec,
+        query,
+    ))
 }
 
 /// Adaptive-intent variant of [`retrieve_scoped`] with the same fail-closed
@@ -358,12 +390,33 @@ pub fn retrieve_adaptive_scoped(
     vectors: &VectorIndex,
     allowed_scopes: Option<&[String]>,
 ) -> anyhow::Result<RagQueryResponse> {
+    retrieve_adaptive_scoped_with_query_vector(query, chunks, bm25, vectors, None, allowed_scopes)
+}
+
+/// Adaptive-intent scoped retrieval with an optional precomputed dense query embedding.
+pub fn retrieve_adaptive_scoped_with_query_vector(
+    query: &RagQueryRequest,
+    chunks: &[BrainChunk],
+    bm25: &Bm25Index,
+    vectors: &VectorIndex,
+    query_vec: Option<&[f32]>,
+    allowed_scopes: Option<&[String]>,
+) -> anyhow::Result<RagQueryResponse> {
     let Some(scopes) = allowed_scopes else {
-        return Ok(retrieve_adaptive(chunks, bm25, vectors, query).0);
+        return Ok(
+            retrieve_adaptive_with_query_vector(chunks, bm25, vectors, query_vec, query).0,
+        );
     };
 
     let scoped_chunks = narrow_chunks_for_scopes(query, chunks, scopes)?;
-    Ok(retrieve_adaptive(&scoped_chunks, bm25, vectors, query).0)
+    Ok(retrieve_adaptive_with_query_vector(
+        &scoped_chunks,
+        bm25,
+        vectors,
+        query_vec,
+        query,
+    )
+    .0)
 }
 
 fn scope_matches_namespace(scope: &str, namespace: &str) -> bool {

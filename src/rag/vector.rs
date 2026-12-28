@@ -17,12 +17,13 @@ use std::path::PathBuf;
 use std::time::Duration;
 use unicode_normalization::UnicodeNormalization;
 
-use crate::brain::types::{BrainChunk, EmbeddingConfig};
+use crate::brain::types::{BrainChunk, EmbeddingConfig, RetrievalMode};
 use crate::config::{atomic_write, StorePaths};
 use crate::rag::tokenizer::tokenize_with_ngrams;
 
 const MIN_DIM: usize = 32;
 const MAX_DIM: usize = 2048;
+pub const MAX_OPENAI_COMPAT_DIM: usize = 8192;
 const DEFAULT_DIM: usize = 256;
 
 const TOKEN_WEIGHT: f64 = 1.0;
@@ -32,6 +33,13 @@ const LOCAL_PROVIDER: &str = "local_hash";
 const OPENAI_COMPAT_PROVIDER: &str = "openai_compat";
 const DEFAULT_OPENAI_EMBED_MODEL: &str = "text-embedding-3-small";
 const ALLOW_REMOTE_EMBEDDINGS_ENV: &str = "PANYAFORGE_ALLOW_REMOTE_EMBEDDINGS";
+const EMBEDDING_CONFIG_FILENAME: &str = "embedding_config.json";
+const ENV_EMBED_PROVIDER: &str = "PANYAFORGE_EMBEDDING_PROVIDER";
+const ENV_EMBED_ENDPOINT: &str = "PANYAFORGE_EMBEDDING_ENDPOINT";
+const ENV_EMBED_ENDPOINT_URL: &str = "PANYAFORGE_EMBEDDING_ENDPOINT_URL";
+const ENV_EMBED_MODEL: &str = "PANYAFORGE_EMBEDDING_MODEL";
+const ENV_EMBED_API_KEY_ENV: &str = "PANYAFORGE_EMBEDDING_API_KEY_ENV";
+const ENV_EMBED_DIM: &str = "PANYAFORGE_EMBEDDING_DIM";
 
 const BLOCKED_METADATA_HOSTS: &[&str] = &[
     "metadata",
@@ -54,6 +62,11 @@ const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 /// Return the canonical on-disk path for the serialized vector index.
 pub fn vector_index_path(paths: &StorePaths) -> PathBuf {
     paths.rag.join("vectors.json")
+}
+
+/// Return the canonical on-disk path for the persisted non-secret embedding config.
+pub fn embedding_config_path(paths: &StorePaths) -> PathBuf {
+    paths.rag.join(EMBEDDING_CONFIG_FILENAME)
 }
 
 /// Deterministic, zero-dependency, offline embedding using Weinberger signed
@@ -488,13 +501,591 @@ fn validate_embedding_hostname(host: &str, allow_remote: bool) -> Result<()> {
     Ok(())
 }
 
-fn allow_remote_embeddings_from_env() -> bool {
+pub fn allow_remote_embeddings_from_env() -> bool {
     std::env::var(ALLOW_REMOTE_EMBEDDINGS_ENV)
         .ok()
         .is_some_and(|v| {
             let trimmed = v.trim();
             trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
         })
+}
+
+/// Strictly validate `api_key_env` as a shell environment variable identifier
+/// (`^[A-Za-z_][A-Za-z0-9_]{0,127}$`), rejecting raw API keys/secrets such as `sk-...`.
+pub fn validate_api_key_env(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    let bytes = trimmed.as_bytes();
+    let valid = !bytes.is_empty()
+        && bytes.len() <= 128
+        && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
+        && bytes[1..]
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || b == b'_');
+    if !valid {
+        bail!(
+            "invalid api_key_env: must be an environment variable identifier matching ^[A-Za-z_][A-Za-z0-9_]{{0,127}}$ (pass an env var name, never a raw secret)"
+        );
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Validate and normalize an [`EmbeddingConfig`] for safe persistence or use.
+///
+/// Enforces:
+/// - `provider` is `"local_hash"` or `"openai_compat"`
+/// - `api_key_env` (when non-empty) matches `^[A-Za-z_][A-Za-z0-9_]{0,127}$`
+/// - `endpoint_url` (when non-empty) passes SSRF validation via [`validate_embedding_endpoint`]
+/// - `dim` is in `1..=2048` for `local_hash` or `1..=8192` for `openai_compat`
+/// - Switching to `local_hash` clears remote-only fields (`endpoint_url`, `model`, `api_key_env`).
+pub fn normalize_and_validate_embedding_config(cfg: &EmbeddingConfig) -> Result<EmbeddingConfig> {
+    let provider = cfg.provider.trim().to_ascii_lowercase();
+    if provider != LOCAL_PROVIDER && provider != OPENAI_COMPAT_PROVIDER {
+        bail!(
+            "unsupported embedding provider {provider:?}; expected \"local_hash\" or \"openai_compat\""
+        );
+    }
+
+    let api_key_env = match cfg
+        .api_key_env
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(validate_api_key_env(raw)?),
+        None => None,
+    };
+
+    if provider == LOCAL_PROVIDER {
+        let dim = if cfg.dim == 0 {
+            DEFAULT_DIM
+        } else {
+            cfg.dim.clamp(MIN_DIM, MAX_DIM)
+        };
+        return Ok(EmbeddingConfig {
+            provider: LOCAL_PROVIDER.to_string(),
+            dim,
+            endpoint_url: None,
+            model: None,
+            api_key_env: None,
+        });
+    }
+
+    if cfg.dim == 0 || cfg.dim > MAX_OPENAI_COMPAT_DIM {
+        bail!(
+            "embedding dim for openai_compat must be between 1 and {MAX_OPENAI_COMPAT_DIM} (got {})",
+            cfg.dim
+        );
+    }
+
+    let allow_remote = allow_remote_embeddings_from_env();
+    let endpoint_url = match cfg
+        .endpoint_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(validate_embedding_endpoint(raw, allow_remote)?),
+        None => None,
+    };
+    let model = cfg
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_string);
+
+    Ok(EmbeddingConfig {
+        provider: OPENAI_COMPAT_PROVIDER.to_string(),
+        dim: cfg.dim,
+        endpoint_url,
+        model,
+        api_key_env,
+    })
+}
+
+/// Atomically persist non-secret embedding config to `<store>/rag/embedding_config.json`
+/// with `0o600` permissions on Unix.
+pub fn save_embedding_config(paths: &StorePaths, cfg: &EmbeddingConfig) -> Result<()> {
+    let clean = normalize_and_validate_embedding_config(cfg)?;
+    let path = embedding_config_path(paths);
+    let bytes =
+        serde_json::to_vec_pretty(&clean).context("failed to serialize embedding config")?;
+    atomic_write_restricted(&path, &bytes)
+        .with_context(|| format!("failed to write embedding config to {}", path.display()))
+}
+
+/// Load `<store>/rag/embedding_config.json`, re-validating `api_key_env` and SSRF
+/// endpoint rules on every load. Returns `Ok(None)` if the file does not exist.
+pub fn load_embedding_config(paths: &StorePaths) -> Result<Option<EmbeddingConfig>> {
+    let path = embedding_config_path(paths);
+    let bytes = match fs::read(&path) {
+        Ok(data) => data,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!("failed to read embedding config from {}", path.display())
+            });
+        }
+    };
+    let parsed: EmbeddingConfig = serde_json::from_slice(&bytes)
+        .with_context(|| format!("failed to parse embedding config from {}", path.display()))?;
+    let clean = normalize_and_validate_embedding_config(&parsed)?;
+    Ok(Some(clean))
+}
+
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Build an optional [`EmbeddingConfig`] from `PANYAFORGE_EMBEDDING_*` environment variables.
+pub fn embedding_config_from_env() -> Option<EmbeddingConfig> {
+    let provider_env = non_empty_env(ENV_EMBED_PROVIDER);
+    let endpoint_url = non_empty_env(ENV_EMBED_ENDPOINT)
+        .or_else(|| non_empty_env(ENV_EMBED_ENDPOINT_URL));
+    let model = non_empty_env(ENV_EMBED_MODEL);
+    let api_key_env = non_empty_env(ENV_EMBED_API_KEY_ENV);
+    let dim_env = non_empty_env(ENV_EMBED_DIM).and_then(|v| v.parse::<usize>().ok());
+
+    if provider_env.is_none()
+        && endpoint_url.is_none()
+        && model.is_none()
+        && api_key_env.is_none()
+        && dim_env.is_none()
+    {
+        return None;
+    }
+
+    let provider = provider_env.unwrap_or_else(|| {
+        if endpoint_url.is_some() {
+            OPENAI_COMPAT_PROVIDER.to_string()
+        } else {
+            LOCAL_PROVIDER.to_string()
+        }
+    });
+    let dim = dim_env.unwrap_or(DEFAULT_DIM);
+    Some(EmbeddingConfig {
+        provider,
+        dim,
+        endpoint_url,
+        model,
+        api_key_env,
+    })
+}
+
+/// Checked variant of [`resolve_effective_embedding_config`] that propagates
+/// validation/SSRF errors from persisted config, index metadata, or env vars.
+pub fn resolve_effective_embedding_config_checked(
+    paths: &StorePaths,
+    existing_index: Option<&VectorIndex>,
+) -> Result<EmbeddingConfig> {
+    if let Some(cfg) = load_embedding_config(paths)? {
+        return Ok(cfg);
+    }
+
+    if let Some(idx) = existing_index.filter(|idx| !idx.provider().trim().is_empty()) {
+        let env_cfg = embedding_config_from_env();
+        let mut cfg = EmbeddingConfig {
+            provider: idx.provider().to_string(),
+            dim: if idx.dim() > 0 { idx.dim() } else { DEFAULT_DIM },
+            endpoint_url: idx.endpoint_url().map(str::to_string),
+            model: idx.model().map(str::to_string),
+            api_key_env: idx.api_key_env().map(str::to_string),
+        };
+        if idx.is_openai_compat() {
+            if let Some(env_cfg) = env_cfg {
+                if cfg.endpoint_url.is_none() {
+                    cfg.endpoint_url = env_cfg.endpoint_url;
+                }
+                if cfg.model.is_none() {
+                    cfg.model = env_cfg.model;
+                }
+                if cfg.api_key_env.is_none() {
+                    cfg.api_key_env = env_cfg.api_key_env;
+                }
+            }
+        }
+        return normalize_and_validate_embedding_config(&cfg);
+    }
+
+    if let Some(env_cfg) = embedding_config_from_env() {
+        return normalize_and_validate_embedding_config(&env_cfg);
+    }
+
+    Ok(EmbeddingConfig::default())
+}
+
+/// Resolve the effective [`EmbeddingConfig`] with precedence:
+/// `rag/embedding_config.json` -> `existing_index` metadata -> `PANYAFORGE_EMBEDDING_*` env vars
+/// -> `EmbeddingConfig::default()`.
+pub fn resolve_effective_embedding_config(
+    paths: &StorePaths,
+    existing_index: Option<&VectorIndex>,
+) -> EmbeddingConfig {
+    resolve_effective_embedding_config_checked(paths, existing_index)
+        .unwrap_or_else(|_| EmbeddingConfig::default())
+}
+
+/// Resolve the validated `openai_compat` config needed to embed queries or incremental
+/// chunks against an existing `openai_compat` [`VectorIndex`].
+pub(crate) fn resolve_openai_compat_config_for_index(
+    paths: &StorePaths,
+    existing_index: &VectorIndex,
+) -> Result<EmbeddingConfig> {
+    let mut cfg = match load_embedding_config(paths)? {
+        Some(persisted) if persisted.provider.eq_ignore_ascii_case(OPENAI_COMPAT_PROVIDER) => {
+            persisted
+        }
+        _ => EmbeddingConfig {
+            provider: OPENAI_COMPAT_PROVIDER.to_string(),
+            dim: if existing_index.dim() > 0 {
+                existing_index.dim()
+            } else {
+                DEFAULT_DIM
+            },
+            endpoint_url: existing_index.endpoint_url().map(str::to_string),
+            model: existing_index.model().map(str::to_string),
+            api_key_env: existing_index.api_key_env().map(str::to_string),
+        },
+    };
+
+    if cfg.endpoint_url.is_none() {
+        cfg.endpoint_url = existing_index.endpoint_url().map(str::to_string);
+    }
+    if cfg.model.is_none() {
+        cfg.model = existing_index.model().map(str::to_string);
+    }
+    if cfg.api_key_env.is_none() {
+        cfg.api_key_env = existing_index.api_key_env().map(str::to_string);
+    }
+    if let Some(env_cfg) = embedding_config_from_env() {
+        if cfg.endpoint_url.is_none() {
+            cfg.endpoint_url = env_cfg.endpoint_url;
+        }
+        if cfg.model.is_none() {
+            cfg.model = env_cfg.model;
+        }
+        if cfg.api_key_env.is_none() {
+            cfg.api_key_env = env_cfg.api_key_env;
+        }
+    }
+
+    let clean = normalize_and_validate_embedding_config(&cfg)?;
+    if clean.endpoint_url.is_none() {
+        bail!(
+            "openai_compat vector index has no configured embedding endpoint_url (set via `panyaforge rag index --provider openai_compat --endpoint <URL>` or PANYAFORGE_EMBEDDING_ENDPOINT)"
+        );
+    }
+    Ok(clean)
+}
+
+#[cfg(unix)]
+fn atomic_write_restricted(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    use std::fs::{OpenOptions, Permissions};
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create parent dir {}", parent.display()))?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(EMBEDDING_CONFIG_FILENAME);
+    let tmp_name = format!(".{}.{}.tmp", file_name, uuid::Uuid::new_v4().simple());
+    let tmp_path = path.with_file_name(tmp_name);
+
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp_path)
+        .with_context(|| format!("failed to create temp file {}", tmp_path.display()))?;
+
+    if let Err(err) = file
+        .set_permissions(Permissions::from_mode(0o600))
+        .with_context(|| format!("failed to set 0600 permissions on {}", tmp_path.display()))
+        .and_then(|()| {
+            file.write_all(bytes)
+                .with_context(|| format!("failed to write temp file {}", tmp_path.display()))
+        })
+        .and_then(|()| {
+            file.sync_all()
+                .with_context(|| format!("failed to sync temp file {}", tmp_path.display()))
+        })
+    {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    drop(file);
+
+    if let Err(err) = fs::rename(&tmp_path, path)
+        .with_context(|| format!("failed to rename {} -> {}", tmp_path.display(), path.display()))
+    {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn atomic_write_restricted(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    atomic_write(path, bytes)
+}
+
+/// Strictly embed `texts` via an OpenAI-compatible `/embeddings` endpoint with NO
+/// `local_hash` fallback. Re-validates `api_key_env` and SSRF endpoint rules on every call.
+pub async fn embed_texts_openai_compat_strict(
+    texts: &[String],
+    cfg: &EmbeddingConfig,
+) -> Result<Vec<Vec<f32>>> {
+    if !cfg
+        .provider
+        .trim()
+        .eq_ignore_ascii_case(OPENAI_COMPAT_PROVIDER)
+    {
+        bail!(
+            "embed_texts_openai_compat_strict requires provider \"openai_compat\" (got {:?})",
+            cfg.provider
+        );
+    }
+
+    let allow_remote = allow_remote_embeddings_from_env();
+    let raw_endpoint = cfg
+        .endpoint_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("openai_compat embedding endpoint_url is not configured"))?;
+    let base_url = validate_embedding_endpoint(raw_endpoint, allow_remote)?;
+    let url = resolve_embeddings_endpoint(&base_url)
+        .ok_or_else(|| anyhow::anyhow!("invalid openai_compat embedding endpoint_url"))?;
+
+    let api_key_env = match cfg
+        .api_key_env
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(name) => Some(validate_api_key_env(name)?),
+        None => None,
+    };
+
+    if texts.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let model = cfg
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or(DEFAULT_OPENAI_EMBED_MODEL);
+
+    let bearer = api_key_env
+        .as_deref()
+        .and_then(|name| std::env::var(name).ok())
+        .map(|val| val.trim().to_string())
+        .filter(|val| !val.is_empty());
+
+    let parsed = reqwest::Url::parse(&url)
+        .with_context(|| format!("invalid resolved embeddings URL: {url:?}"))?;
+    let mut client_builder = reqwest::Client::builder()
+        .timeout(Duration::from_secs(EMBED_TIMEOUT_SECS))
+        .redirect(reqwest::redirect::Policy::none());
+
+    // Post-DNS SSRF validation + socket address pinning prevents DNS-rebinding attacks
+    // when connecting to hostnames under `PANYAFORGE_ALLOW_REMOTE_EMBEDDINGS=1`.
+    if let (Some(url_host), Some(port)) = (parsed.host_str(), parsed.port_or_known_default()) {
+        let trimmed_host = url_host.trim_matches(|c| c == '[' || c == ']');
+        if trimmed_host.parse::<IpAddr>().is_err() {
+            let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((url_host, port))
+                .await
+                .with_context(|| format!("failed to resolve embedding host {url_host:?}"))?
+                .collect();
+            if resolved.is_empty() {
+                bail!("embedding host {url_host:?} resolved to no socket addresses");
+            }
+            for addr in &resolved {
+                match addr.ip() {
+                    IpAddr::V4(v4) => validate_embedding_ipv4(v4, allow_remote)?,
+                    IpAddr::V6(v6) => validate_embedding_ipv6(v6, allow_remote)?,
+                }
+            }
+            client_builder = client_builder.resolve_to_addrs(url_host, &resolved);
+        }
+    }
+
+    let client = client_builder
+        .build()
+        .context("failed to build HTTP client for openai_compat embeddings")?;
+
+    let mut all_vectors: Vec<Vec<f32>> = Vec::with_capacity(texts.len());
+    let mut expected_dim: Option<usize> = None;
+
+    for batch in texts.chunks(EMBED_BATCH_SIZE) {
+        let payload = OpenAiEmbeddingRequest {
+            model,
+            input: batch,
+        };
+        let mut req = client.post(&url).json(&payload);
+        if let Some(ref token) = bearer {
+            req = req.bearer_auth(token);
+        }
+
+        let resp = req
+            .send()
+            .await
+            .with_context(|| format!("openai_compat embedding request to {url} failed"))?;
+        if !resp.status().is_success() {
+            bail!(
+                "openai_compat embedding endpoint {url} returned HTTP {}",
+                resp.status()
+            );
+        }
+        let parsed: OpenAiEmbeddingResponse = resp
+            .json()
+            .await
+            .with_context(|| format!("failed to decode openai_compat embedding response from {url}"))?;
+        if parsed.data.len() != batch.len() {
+            bail!(
+                "openai_compat embedding endpoint returned {} vectors for batch of {}",
+                parsed.data.len(),
+                batch.len()
+            );
+        }
+
+        let mut indexed: Vec<(usize, Vec<f32>)> = parsed
+            .data
+            .into_iter()
+            .enumerate()
+            .map(|(pos, item)| (item.index.unwrap_or(pos), item.embedding))
+            .collect();
+        indexed.sort_by_key(|(idx, _)| *idx);
+
+        for (_, mut vec) in indexed {
+            if vec.is_empty() || vec.len() > MAX_OPENAI_COMPAT_DIM {
+                bail!(
+                    "openai_compat embedding vector length {} out of allowed range 1..={MAX_OPENAI_COMPAT_DIM}",
+                    vec.len()
+                );
+            }
+            if !vec.iter().all(|v| v.is_finite()) {
+                bail!("openai_compat embedding vector contains non-finite (NaN/Inf) value");
+            }
+            match expected_dim {
+                Some(dim) if dim != vec.len() => {
+                    bail!(
+                        "openai_compat embedding response returned inconsistent dimensions ({dim} vs {})",
+                        vec.len()
+                    );
+                }
+                None => expected_dim = Some(vec.len()),
+                _ => {}
+            }
+            l2_normalize_in_place(&mut vec);
+            all_vectors.push(vec);
+        }
+    }
+
+    if all_vectors.len() != texts.len() {
+        bail!(
+            "openai_compat embedding count mismatch: expected {}, got {}",
+            texts.len(),
+            all_vectors.len()
+        );
+    }
+
+    Ok(all_vectors)
+}
+
+/// Blocking wrapper around [`embed_texts_openai_compat_strict`] that is safe to call
+/// from synchronous code, multi-thread Tokio runtimes, `spawn_blocking` threads, AND
+/// `current_thread` `#[tokio::test]` contexts.
+pub fn embed_texts_openai_compat_strict_blocking(
+    texts: &[String],
+    cfg: &EmbeddingConfig,
+) -> Result<Vec<Vec<f32>>> {
+    if tokio::runtime::Handle::try_current().is_ok() {
+        let texts_owned = texts.to_vec();
+        let cfg_owned = cfg.clone();
+        let handle = std::thread::Builder::new()
+            .name("pf-embed-blocking".to_string())
+            .spawn(move || -> Result<Vec<Vec<f32>>> {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .context("failed to build temporary tokio runtime for embeddings")?;
+                rt.block_on(embed_texts_openai_compat_strict(&texts_owned, &cfg_owned))
+            })
+            .context("failed to spawn embedding worker thread")?;
+        handle
+            .join()
+            .map_err(|_| anyhow::anyhow!("embedding worker thread panicked"))?
+    } else {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .context("failed to build tokio runtime for embeddings")?;
+        rt.block_on(embed_texts_openai_compat_strict(texts, cfg))
+    }
+}
+
+/// Resolve a dense query vector for `query` when `vectors` is an `openai_compat` index.
+///
+/// - Returns `Ok(None)` for non-vector modes (`Bm25`, graph modes), empty queries,
+///   empty indexes, or `local_hash` indexes.
+/// - For `openai_compat` indexes in `Vector` or `Hybrid` mode, embeds `[query]`
+///   strictly against the configured endpoint and verifies `qvec.len() == vectors.dim()`.
+/// - On remote error or dimension mismatch: returns `Err` in `RetrievalMode::Vector`,
+///   and logs a warning + degrades cleanly to `Ok(None)` (BM25-only) in `RetrievalMode::Hybrid`.
+pub fn resolve_query_vector(
+    paths: &StorePaths,
+    vectors: &VectorIndex,
+    query: &str,
+    mode: RetrievalMode,
+) -> Result<Option<Vec<f32>>> {
+    if !matches!(mode, RetrievalMode::Vector | RetrievalMode::Hybrid) {
+        return Ok(None);
+    }
+    if query.trim().is_empty() || vectors.is_empty() || !vectors.is_openai_compat() {
+        return Ok(None);
+    }
+
+    let embed_result: Result<Vec<f32>> = (|| {
+        let cfg = resolve_openai_compat_config_for_index(paths, vectors)?;
+        let mut vecs = embed_texts_openai_compat_strict_blocking(&[query.to_string()], &cfg)?;
+        let qvec = vecs
+            .pop()
+            .ok_or_else(|| anyhow::anyhow!("openai_compat endpoint returned no query vector"))?;
+        if vectors.dim() > 0 && qvec.len() != vectors.dim() {
+            bail!(
+                "embedding dimension mismatch: index expects {}d vectors, but endpoint returned {}d",
+                vectors.dim(),
+                qvec.len()
+            );
+        }
+        Ok(qvec)
+    })();
+
+    match embed_result {
+        Ok(qvec) => Ok(Some(qvec)),
+        Err(err) => match mode {
+            RetrievalMode::Vector => Err(err),
+            RetrievalMode::Hybrid => {
+                let safe_err = crate::redact::redact(&err.to_string());
+                eprintln!(
+                    "panyaforge warning: remote query embedding unavailable ({safe_err}); degrading hybrid search to BM25-only"
+                );
+                Ok(None)
+            }
+            _ => Ok(None),
+        },
+    }
 }
 
 /// Embed a batch of texts using the configured embedding provider.
@@ -515,18 +1106,8 @@ pub async fn embed_texts_async(
     }
 
     if cfg.provider.trim().eq_ignore_ascii_case(OPENAI_COMPAT_PROVIDER) {
-        let allow_remote = allow_remote_embeddings_from_env();
-        let validated_url = cfg
-            .endpoint_url
-            .as_deref()
-            .and_then(|raw| validate_embedding_endpoint(raw, allow_remote).ok())
-            .and_then(|base| resolve_embeddings_endpoint(&base));
-        if let Some(url) = validated_url {
-            if let Some(remote_vecs) =
-                try_embed_openai_compat(texts, cfg, &url, allow_remote).await
-            {
-                return (remote_vecs, OPENAI_COMPAT_PROVIDER.to_string());
-            }
+        if let Ok(remote_vecs) = embed_texts_openai_compat_strict(texts, cfg).await {
+            return (remote_vecs, OPENAI_COMPAT_PROVIDER.to_string());
         }
     }
 
@@ -592,6 +1173,12 @@ pub struct VectorIndex {
     dim: usize,
     #[serde(default)]
     provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    endpoint_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    api_key_env: Option<String>,
     #[serde(
         default,
         serialize_with = "serialize_finite_vectors",
@@ -616,6 +1203,9 @@ impl VectorIndex {
         Self {
             dim: effective_dim,
             provider: LOCAL_PROVIDER.to_string(),
+            endpoint_url: None,
+            model: None,
+            api_key_env: None,
             vectors,
         }
     }
@@ -624,16 +1214,16 @@ impl VectorIndex {
     /// to `local_hash`).
     pub async fn build_with_config(chunks: &[BrainChunk], cfg: &EmbeddingConfig) -> Self {
         let allow_remote = allow_remote_embeddings_from_env();
+        let validated_endpoint = cfg
+            .endpoint_url
+            .as_deref()
+            .and_then(|raw| validate_embedding_endpoint(raw, allow_remote).ok())
+            .filter(|base| resolve_embeddings_endpoint(base).is_some());
         let wants_remote = cfg
             .provider
             .trim()
             .eq_ignore_ascii_case(OPENAI_COMPAT_PROVIDER)
-            && cfg
-                .endpoint_url
-                .as_deref()
-                .and_then(|raw| validate_embedding_endpoint(raw, allow_remote).ok())
-                .and_then(|base| resolve_embeddings_endpoint(&base))
-                .is_some();
+            && validated_endpoint.is_some();
 
         if chunks.is_empty() || !wants_remote {
             return Self::build_local(chunks, cfg.dim);
@@ -651,11 +1241,130 @@ impl VectorIndex {
             .map(|(chunk, vec)| (chunk.id.clone(), vec))
             .collect();
 
+        let is_remote = provider.eq_ignore_ascii_case(OPENAI_COMPAT_PROVIDER);
+        let api_key_env = if is_remote {
+            cfg.api_key_env
+                .as_deref()
+                .and_then(|raw| validate_api_key_env(raw).ok())
+        } else {
+            None
+        };
         Self {
             dim,
             provider,
+            endpoint_url: if is_remote { validated_endpoint } else { None },
+            model: if is_remote {
+                cfg.model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+                    .map(str::to_string)
+            } else {
+                None
+            },
+            api_key_env,
             vectors,
         }
+    }
+
+    /// Build a vector index using `cfg` with strict error reporting whenever an explicit
+    /// `openai_compat` `endpoint_url` is configured (no silent downgrade to `local_hash`).
+    /// When `provider == "openai_compat"` and `endpoint_url` is `None`, cleanly falls back
+    /// to `local_hash` with `cfg.dim`.
+    pub async fn build_with_config_strict(
+        chunks: &[BrainChunk],
+        cfg: &EmbeddingConfig,
+    ) -> Result<Self> {
+        let clean = normalize_and_validate_embedding_config(cfg)?;
+        if clean.provider == LOCAL_PROVIDER {
+            return Ok(Self::build_local(chunks, clean.dim));
+        }
+
+        if clean.endpoint_url.is_none() {
+            return Ok(Self::build_local(chunks, clean.dim));
+        }
+
+        if chunks.is_empty() {
+            return Ok(Self {
+                dim: clean.dim,
+                provider: OPENAI_COMPAT_PROVIDER.to_string(),
+                endpoint_url: clean.endpoint_url,
+                model: clean.model,
+                api_key_env: clean.api_key_env,
+                vectors: BTreeMap::new(),
+            });
+        }
+
+        let texts: Vec<String> = chunks.par_iter().map(chunk_embedding_text).collect();
+        let vecs = embed_texts_openai_compat_strict(&texts, &clean).await?;
+        let dim = vecs
+            .first()
+            .map(Vec::len)
+            .filter(|&d| d > 0)
+            .ok_or_else(|| anyhow::anyhow!("openai_compat endpoint returned empty vectors"))?;
+
+        let vectors: BTreeMap<String, Vec<f32>> = chunks
+            .iter()
+            .zip(vecs)
+            .map(|(chunk, vec)| (chunk.id.clone(), vec))
+            .collect();
+
+        Ok(Self {
+            dim,
+            provider: OPENAI_COMPAT_PROVIDER.to_string(),
+            endpoint_url: clean.endpoint_url,
+            model: clean.model,
+            api_key_env: clean.api_key_env,
+            vectors,
+        })
+    }
+
+    /// Synchronous strict builder for `openai_compat` re-indexing from sync callers
+    /// such as `crate::rag::index_brain`.
+    pub(crate) fn build_openai_compat_blocking(
+        chunks: &[BrainChunk],
+        cfg: &EmbeddingConfig,
+    ) -> Result<Self> {
+        let clean = normalize_and_validate_embedding_config(cfg)?;
+        if clean.provider != OPENAI_COMPAT_PROVIDER || clean.endpoint_url.is_none() {
+            bail!(
+                "openai_compat re-index requires provider=\"openai_compat\" and a valid endpoint_url"
+            );
+        }
+
+        if chunks.is_empty() {
+            return Ok(Self {
+                dim: clean.dim,
+                provider: OPENAI_COMPAT_PROVIDER.to_string(),
+                endpoint_url: clean.endpoint_url,
+                model: clean.model,
+                api_key_env: clean.api_key_env,
+                vectors: BTreeMap::new(),
+            });
+        }
+
+        let texts: Vec<String> = chunks.par_iter().map(chunk_embedding_text).collect();
+        let vecs = embed_texts_openai_compat_strict_blocking(&texts, &clean)?;
+        let dim = vecs
+            .first()
+            .map(Vec::len)
+            .filter(|&d| d > 0)
+            .ok_or_else(|| anyhow::anyhow!("openai_compat endpoint returned empty vectors"))?;
+
+        let vectors: BTreeMap<String, Vec<f32>> = chunks
+            .iter()
+            .zip(vecs)
+            .map(|(chunk, vec)| (chunk.id.clone(), vec))
+            .collect();
+
+        Ok(Self {
+            dim,
+            provider: OPENAI_COMPAT_PROVIDER.to_string(),
+            endpoint_url: clean.endpoint_url,
+            model: clean.model,
+            api_key_env: clean.api_key_env,
+            vectors,
+        })
     }
 
     /// Persist this vector index atomically to `paths.rag/vectors.json`.
@@ -689,6 +1398,7 @@ impl VectorIndex {
         if top_k == 0
             || self.vectors.is_empty()
             || query_vec.is_empty()
+            || (self.dim > 0 && query_vec.len() != self.dim)
             || !query_vec.iter().all(|v| v.is_finite())
             || !query_vec.iter().any(|&v| v != 0.0)
         {
@@ -698,7 +1408,7 @@ impl VectorIndex {
         let mut scored: Vec<(String, f64)> = self
             .vectors
             .iter()
-            .filter(|(_, vec)| vec.iter().all(|v| v.is_finite()))
+            .filter(|(_, vec)| vec.len() == query_vec.len() && vec.iter().all(|v| v.is_finite()))
             .map(|(chunk_id, vec)| (chunk_id.clone(), cosine_similarity(query_vec, vec)))
             .collect();
 
@@ -751,7 +1461,11 @@ impl VectorIndex {
         let mut scored: Vec<(String, f64)> = self
             .vectors
             .iter()
-            .filter(|(id, vec)| id.as_str() != chunk_id && vec.iter().all(|v| v.is_finite()))
+            .filter(|(id, vec)| {
+                id.as_str() != chunk_id
+                    && vec.len() == query_vec.len()
+                    && vec.iter().all(|v| v.is_finite())
+            })
             .filter_map(|(id, vec)| {
                 let sim = cosine_similarity(query_vec, vec);
                 (sim >= min_similarity).then(|| (id.clone(), sim))
@@ -871,12 +1585,110 @@ impl VectorIndex {
         &self.provider
     }
 
+    pub fn endpoint_url(&self) -> Option<&str> {
+        self.endpoint_url.as_deref()
+    }
+
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
+    pub fn api_key_env(&self) -> Option<&str> {
+        self.api_key_env.as_deref()
+    }
+
+    pub fn is_openai_compat(&self) -> bool {
+        self.provider
+            .trim()
+            .eq_ignore_ascii_case(OPENAI_COMPAT_PROVIDER)
+    }
+
+    /// Insert a precomputed embedding vector for `chunk_id`, verifying finiteness and
+    /// matching index dimensionality while preserving `provider`, `dim`, and non-secret metadata.
+    pub fn insert_vector(&mut self, chunk_id: String, vec: Vec<f32>) -> Result<()> {
+        if vec.is_empty() || vec.len() > MAX_OPENAI_COMPAT_DIM {
+            bail!(
+                "cannot insert vector of length {} (expected 1..={MAX_OPENAI_COMPAT_DIM})",
+                vec.len()
+            );
+        }
+        if !vec.iter().all(|v| v.is_finite()) {
+            bail!("cannot insert vector containing non-finite (NaN/Inf) values");
+        }
+        if self.dim > 0 && vec.len() != self.dim {
+            bail!(
+                "vector dimension mismatch: index expects {}d, got {}d",
+                self.dim,
+                vec.len()
+            );
+        }
+        if self.dim == 0 {
+            self.dim = vec.len();
+        }
+        self.vectors.insert(chunk_id, vec);
+        Ok(())
+    }
+
     pub fn len(&self) -> usize {
         self.vectors.len()
     }
 
     pub fn is_empty(&self) -> bool {
         self.vectors.is_empty()
+    }
+
+    /// Return a scoped diagnostic health summary restricted to `allowed_chunk_ids`,
+    /// preserving this index's actual `provider` and `dim` without leaking out-of-scope stats.
+    pub fn health_for_chunk_ids(&self, allowed_chunk_ids: &HashSet<&str>) -> VectorIndexHealth {
+        let mut count = 0_usize;
+        let mut zero_vectors = 0_usize;
+        let mut norm_sum = 0.0_f64;
+        let mut approx_ram_bytes =
+            std::mem::size_of::<Self>().saturating_add(self.provider.capacity());
+
+        for (id, vec) in &self.vectors {
+            if !allowed_chunk_ids.contains(id.as_str()) {
+                continue;
+            }
+            count += 1;
+            approx_ram_bytes = approx_ram_bytes
+                .saturating_add(std::mem::size_of::<String>())
+                .saturating_add(id.capacity())
+                .saturating_add(std::mem::size_of::<Vec<f32>>())
+                .saturating_add(vec.capacity().saturating_mul(std::mem::size_of::<f32>()));
+
+            if vec.is_empty() || !vec.iter().all(|v| v.is_finite()) {
+                zero_vectors += 1;
+                continue;
+            }
+
+            let norm_sq: f64 = vec.iter().map(|&v| f64::from(v) * f64::from(v)).sum();
+            if norm_sq <= f64::MIN_POSITIVE || !norm_sq.is_finite() {
+                zero_vectors += 1;
+            } else {
+                norm_sum += norm_sq.sqrt();
+            }
+        }
+
+        let mean_l2_norm = if count == 0 {
+            0.0
+        } else {
+            let mean = norm_sum / (count as f64);
+            if mean.is_finite() {
+                mean
+            } else {
+                0.0
+            }
+        };
+
+        VectorIndexHealth {
+            count,
+            dim: self.dim,
+            provider: self.provider.clone(),
+            zero_vectors,
+            mean_l2_norm,
+            approx_ram_bytes,
+        }
     }
 
     /// Return a diagnostic health summary of this vector index.
@@ -1055,110 +1867,6 @@ struct OpenAiEmbeddingItem {
     embedding: Vec<f32>,
 }
 
-async fn try_embed_openai_compat(
-    texts: &[String],
-    cfg: &EmbeddingConfig,
-    url: &str,
-    allow_remote: bool,
-) -> Option<Vec<Vec<f32>>> {
-    let model = cfg
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-        .unwrap_or(DEFAULT_OPENAI_EMBED_MODEL);
-
-    let bearer = cfg
-        .api_key_env
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .and_then(|name| std::env::var(name).ok())
-        .map(|val| val.trim().to_string())
-        .filter(|val| !val.is_empty());
-
-    let parsed = reqwest::Url::parse(url).ok()?;
-    let mut client_builder = reqwest::Client::builder()
-        .timeout(Duration::from_secs(EMBED_TIMEOUT_SECS))
-        .redirect(reqwest::redirect::Policy::none());
-
-    // Post-DNS SSRF validation + socket address pinning prevents DNS-rebinding attacks
-    // when connecting to hostnames under `PANYAFORGE_ALLOW_REMOTE_EMBEDDINGS=1`.
-    if let (Some(url_host), Some(port)) = (parsed.host_str(), parsed.port_or_known_default()) {
-        let trimmed_host = url_host.trim_matches(|c| c == '[' || c == ']');
-        if trimmed_host.parse::<std::net::IpAddr>().is_err() {
-            let resolved: Vec<std::net::SocketAddr> =
-                tokio::net::lookup_host((url_host, port)).await.ok()?.collect();
-            if resolved.is_empty() {
-                return None;
-            }
-            for addr in &resolved {
-                match addr.ip() {
-                    std::net::IpAddr::V4(v4) => {
-                        validate_embedding_ipv4(v4, allow_remote).ok()?;
-                    }
-                    std::net::IpAddr::V6(v6) => {
-                        validate_embedding_ipv6(v6, allow_remote).ok()?;
-                    }
-                }
-            }
-            client_builder = client_builder.resolve_to_addrs(url_host, &resolved);
-        }
-    }
-
-    let client = client_builder.build().ok()?;
-
-    let mut all_vectors: Vec<Vec<f32>> = Vec::with_capacity(texts.len());
-    let mut expected_dim: Option<usize> = None;
-
-    for batch in texts.chunks(EMBED_BATCH_SIZE) {
-        let payload = OpenAiEmbeddingRequest {
-            model,
-            input: batch,
-        };
-        let mut req = client.post(url).json(&payload);
-        if let Some(ref token) = bearer {
-            req = req.bearer_auth(token);
-        }
-
-        let resp = req.send().await.ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let parsed: OpenAiEmbeddingResponse = resp.json().await.ok()?;
-        if parsed.data.len() != batch.len() {
-            return None;
-        }
-
-        let mut indexed: Vec<(usize, Vec<f32>)> = parsed
-            .data
-            .into_iter()
-            .enumerate()
-            .map(|(pos, item)| (item.index.unwrap_or(pos), item.embedding))
-            .collect();
-        indexed.sort_by_key(|(idx, _)| *idx);
-
-        for (_, mut vec) in indexed {
-            if vec.is_empty() || !vec.iter().all(|v| v.is_finite()) {
-                return None;
-            }
-            match expected_dim {
-                Some(dim) if dim != vec.len() => return None,
-                None => expected_dim = Some(vec.len()),
-                _ => {}
-            }
-            l2_normalize_in_place(&mut vec);
-            all_vectors.push(vec);
-        }
-    }
-
-    if all_vectors.len() == texts.len() {
-        Some(all_vectors)
-    } else {
-        None
-    }
-}
-
 fn resolve_embeddings_endpoint(raw: &str) -> Option<String> {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
@@ -1187,7 +1895,7 @@ fn l2_normalize_in_place(vec: &mut [f32]) {
     }
 }
 
-fn chunk_embedding_text(chunk: &BrainChunk) -> String {
+pub(crate) fn chunk_embedding_text(chunk: &BrainChunk) -> String {
     let mut parts: Vec<&str> = Vec::with_capacity(3);
     let title = chunk.doc_title.trim();
     if !title.is_empty() {
@@ -2349,6 +3057,7 @@ mod tests {
             dim: 3,
             provider: LOCAL_PROVIDER.to_string(),
             vectors,
+            ..Default::default()
         };
 
         // Query vectors with any NaN or Inf element return empty results (even with finite elements present).
@@ -2603,6 +3312,7 @@ mod tests {
             dim: 8,
             provider: String::new(),
             vectors: BTreeMap::new(),
+            ..Default::default()
         };
         assert_eq!(
             too_small.upsert_local_chunks(&HashSet::new(), std::slice::from_ref(&batch[0])),
@@ -2616,6 +3326,7 @@ mod tests {
             dim: 4096,
             provider: String::new(),
             vectors: BTreeMap::new(),
+            ..Default::default()
         };
         assert_eq!(
             too_large.upsert_local_chunks(&HashSet::new(), std::slice::from_ref(&batch[0])),

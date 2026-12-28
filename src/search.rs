@@ -319,10 +319,21 @@ pub fn unified_search_scoped(
         };
         let vectors = match crate::rag::vector::VectorIndex::load(paths) {
             Ok(Some(idx)) if !idx.is_empty() => idx,
+            Ok(Some(idx)) if idx.is_openai_compat() => idx,
             _ => crate::rag::vector::VectorIndex::build_local(&chunks, DEFAULT_LOCAL_EMBEDDING_DIM),
         };
-        match crate::rag::retriever::retrieve_scoped(&rag_req, &chunks, &bm25, &vectors, Some(scopes))
-        {
+        let query_vec =
+            crate::rag::vector::resolve_query_vector(paths, &vectors, &rag_req.query, rag_req.mode)
+                .ok()
+                .flatten();
+        match crate::rag::retriever::retrieve_scoped_with_query_vector(
+            &rag_req,
+            &chunks,
+            &bm25,
+            &vectors,
+            query_vec.as_deref(),
+            Some(scopes),
+        ) {
             Ok(resp) => (resp.hits, resp.packed_context),
             Err(_) => (Vec::new(), PackedContext::default()),
         }
