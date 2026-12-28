@@ -2092,6 +2092,7 @@ fn load_or_build_rag_indexes(
 
     let vectors = match crate::rag::vector::VectorIndex::load(paths)? {
         Some(idx) if !idx.is_empty() => idx,
+        Some(idx) if idx.is_openai_compat() => idx,
         _ => {
             let idx = crate::rag::vector::VectorIndex::build_local(chunks, DEFAULT_EMBEDDING_DIM);
             if persist {
@@ -2780,7 +2781,20 @@ fn retrieve_packed_context(
         let resp = if let Some(scopes) = allowed_scopes.as_deref() {
             let chunks = crate::brain::ingest::load_chunks(paths)?;
             let (bm25, vectors) = load_or_build_rag_indexes(paths, &chunks, false)?;
-            crate::rag::retriever::retrieve_scoped(&rag_req, &chunks, &bm25, &vectors, Some(scopes))?
+            let query_vec = crate::rag::vector::resolve_query_vector(
+                paths,
+                &vectors,
+                &rag_req.query,
+                rag_req.mode,
+            )?;
+            crate::rag::retriever::retrieve_scoped_with_query_vector(
+                &rag_req,
+                &chunks,
+                &bm25,
+                &vectors,
+                query_vec.as_deref(),
+                Some(scopes),
+            )?
         } else {
             crate::rag::query_rag(paths, &rag_req)?
         };

@@ -85,16 +85,43 @@ pub fn load_stats(paths: &StorePaths) -> Option<RagIndexStats> {
     serde_json::from_str(&raw).ok()
 }
 
-/// Loads all Second Brain chunks, builds the BM25F and local 256-d vector indexes,
+/// Loads all Second Brain chunks, builds the BM25F and vector indexes using the
+/// effective persisted embedding configuration (`embedding_config.json` -> existing
+/// `vectors.json` metadata -> `PANYAFORGE_EMBEDDING_*` env -> `local_hash` 256d),
 /// and persists both indexes along with `stats.json` atomically.
+///
+/// When the effective configuration is `openai_compat`, re-indexes strictly via the
+/// configured remote endpoint and returns an error WITHOUT clobbering existing
+/// `vectors.json` / `stats.json` if the endpoint is unreachable or misconfigured.
 pub fn index_brain(paths: &StorePaths) -> Result<RagIndexStats> {
+    let existing_vector = VectorIndex::load(paths)?;
+    let cfg = vector::resolve_effective_embedding_config_checked(paths, existing_vector.as_ref())?;
     let chunks = crate::brain::ingest::load_chunks(paths)?;
-    index_chunks_local(paths, &chunks)
+    if cfg.provider.eq_ignore_ascii_case("openai_compat") {
+        let started = Instant::now();
+        let vector = VectorIndex::build_openai_compat_blocking(&chunks, &cfg)?;
+        let bm25 = Bm25Index::build(&chunks);
+        let persisted_cfg = EmbeddingConfig {
+            provider: vector.provider().to_string(),
+            dim: vector.dim(),
+            endpoint_url: vector.endpoint_url().map(str::to_string),
+            model: vector.model().map(str::to_string),
+            api_key_env: vector.api_key_env().map(str::to_string),
+        };
+        let stats = persist_indexes_and_stats(paths, &bm25, &vector, started)?;
+        vector::save_embedding_config(paths, &persisted_cfg)?;
+        return Ok(stats);
+    }
+
+    let started = Instant::now();
+    let bm25 = Bm25Index::build(&chunks);
+    let vector = VectorIndex::build_local(&chunks, cfg.dim);
+    persist_indexes_and_stats(paths, &bm25, &vector, started)
 }
 
 /// Loads all Second Brain chunks, builds the BM25F index and a vector index configured
-/// by `cfg` (`openai_compat` with automatic fallback to `local_hash`), and persists
-/// both indexes along with `stats.json` atomically.
+/// by `cfg` (`local_hash` or strict `openai_compat` when `endpoint_url` is set), and
+/// persists both indexes, `stats.json`, and `embedding_config.json` atomically.
 pub async fn index_brain_with_config(
     paths: &StorePaths,
     cfg: &EmbeddingConfig,
@@ -133,14 +160,22 @@ pub fn query_rag_adaptive(
     }
 
     let (bm25, vectors) = load_or_build_indexes(paths, &chunks)?;
-    Ok(retriever::retrieve_adaptive(&chunks, &bm25, &vectors, req))
+    let query_vec = vector::resolve_query_vector(paths, &vectors, &req.query, req.mode)?;
+    Ok(retriever::retrieve_adaptive_with_query_vector(
+        &chunks,
+        &bm25,
+        &vectors,
+        query_vec.as_deref(),
+        req,
+    ))
 }
 
 /// Finds up to `top_k` (clamped to `1..=50`) chunks semantically similar to `chunk_id`
 /// with cosine similarity at least `min_similarity`.
 ///
 /// Loads chunks together with the persisted vector index, building and saving a local
-/// vector index on demand if it is missing or empty while chunks exist.
+/// vector index on demand only when no index exists on disk yet. Never overwrites an
+/// existing non-empty or `openai_compat` `vectors.json` on a read.
 pub fn similar_chunks(
     paths: &StorePaths,
     chunk_id: &str,
@@ -154,6 +189,7 @@ pub fn similar_chunks(
 
     let vectors = match VectorIndex::load(paths)? {
         Some(idx) if !idx.is_empty() => idx,
+        Some(idx) if idx.is_openai_compat() => return Ok(Vec::new()),
         _ => {
             let idx = VectorIndex::build_local(&chunks, DEFAULT_LOCAL_EMBEDDING_DIM);
             idx.save(paths)?;
@@ -207,7 +243,15 @@ pub fn query_rag_scoped(
 
     let (bm25, vectors) =
         load_or_build_indexes_with_persist(paths, &chunks, allowed_scopes.is_none())?;
-    retriever::retrieve_scoped(req, &chunks, &bm25, &vectors, allowed_scopes)
+    let query_vec = vector::resolve_query_vector(paths, &vectors, &req.query, req.mode)?;
+    retriever::retrieve_scoped_with_query_vector(
+        req,
+        &chunks,
+        &bm25,
+        &vectors,
+        query_vec.as_deref(),
+        allowed_scopes,
+    )
 }
 
 /// Adaptive-intent variant of [`query_rag_scoped`] with automatic query intent
@@ -243,7 +287,15 @@ pub fn query_rag_adaptive_scoped(
 
     let (bm25, vectors) =
         load_or_build_indexes_with_persist(paths, &chunks, allowed_scopes.is_none())?;
-    let resp = retriever::retrieve_adaptive_scoped(req, &chunks, &bm25, &vectors, allowed_scopes)?;
+    let query_vec = vector::resolve_query_vector(paths, &vectors, &req.query, req.mode)?;
+    let resp = retriever::retrieve_adaptive_scoped_with_query_vector(
+        req,
+        &chunks,
+        &bm25,
+        &vectors,
+        query_vec.as_deref(),
+        allowed_scopes,
+    )?;
     Ok((resp, intent))
 }
 
@@ -278,7 +330,13 @@ pub fn similar_chunks_scoped(
     }
 
     let vectors = match VectorIndex::load(paths)? {
-        Some(idx) if !idx.is_empty() && idx.vector_for(chunk_id).is_some() => idx,
+        Some(idx) if !idx.is_empty() => {
+            if idx.vector_for(chunk_id).is_none() {
+                return Ok(Vec::new());
+            }
+            idx
+        }
+        Some(idx) if idx.is_openai_compat() => return Ok(Vec::new()),
         _ => {
             let idx = VectorIndex::build_local(&chunks, DEFAULT_LOCAL_EMBEDDING_DIM);
             if allowed_scopes.is_none() {
@@ -469,19 +527,74 @@ pub fn remove_chunk_from_indexes(paths: &StorePaths, chunk_id: &str) -> Result<b
     Ok(true)
 }
 
-/// Incrementally upserts `new_chunks` into the persisted BM25F and local vector
-/// indexes without rebuilding the full corpus when both indexes already exist on disk.
+/// Incrementally upserts `new_chunks` into the persisted BM25F and vector indexes
+/// without rebuilding the full corpus when indexes already exist on disk.
 ///
-/// If either index is missing on disk, falls back to building both indexes from
-/// `crate::brain::ingest::load_chunks(paths)` merged with any unpersisted or updated
-/// entries in `new_chunks`, saves both atomically, refreshes `stats.json`, and returns
-/// the updated [`RagIndexStats`].
+/// Golden invariant for `openai_compat`:
+/// - Always updates and saves BM25F (rebuilding BM25F if missing without touching vectors).
+/// - Embeds ONLY `new_chunks` via the persisted `openai_compat` endpoint, checking that
+///   every returned vector matches `vector.dim()`.
+/// - On success, inserts into `vector` preserving `provider/dim/endpoint_url/model/api_key_env`
+///   and atomically saves `vectors.json` + `stats.json`.
+/// - On failure (endpoint offline, SSRF rejection, or dim mismatch), leaves `vectors.json`
+///   and `stats.json` UNTOUCHED as `openai_compat` and returns `Err(...)`.
 pub fn upsert_chunks_into_indexes(
     paths: &StorePaths,
     new_chunks: &[BrainChunk],
 ) -> Result<RagIndexStats> {
     let started = Instant::now();
     match (Bm25Index::load(paths)?, VectorIndex::load(paths)?) {
+        (bm25_opt, Some(mut vector)) if vector.is_openai_compat() => {
+            let bm25 = match bm25_opt {
+                Some(mut existing_bm25) if existing_bm25.doc_count() > 0 => {
+                    for chunk in new_chunks {
+                        existing_bm25.upsert_chunk(chunk);
+                    }
+                    existing_bm25
+                }
+                _ => {
+                    let merged = merge_chunks_for_rebuild(
+                        crate::brain::ingest::load_chunks(paths)?,
+                        new_chunks,
+                    );
+                    Bm25Index::build(&merged)
+                }
+            };
+            bm25.save(paths)?;
+
+            if new_chunks.is_empty() {
+                return save_stats(paths, &bm25, &vector, started);
+            }
+
+            let cfg = vector::resolve_openai_compat_config_for_index(paths, &vector)?;
+            let texts: Vec<String> = new_chunks
+                .iter()
+                .map(vector::chunk_embedding_text)
+                .collect();
+            let vecs = vector::embed_texts_openai_compat_strict_blocking(&texts, &cfg)?;
+            if vecs.len() != new_chunks.len() {
+                anyhow::bail!(
+                    "openai_compat upsert count mismatch: expected {}, got {}",
+                    new_chunks.len(),
+                    vecs.len()
+                );
+            }
+            let expected_dim = vector.dim();
+            for vec in &vecs {
+                if expected_dim > 0 && vec.len() != expected_dim {
+                    anyhow::bail!(
+                        "embedding dimension mismatch during incremental upsert: index expects {}d, got {}d",
+                        expected_dim,
+                        vec.len()
+                    );
+                }
+            }
+            for (chunk, vec) in new_chunks.iter().zip(vecs) {
+                vector.insert_vector(chunk.id.clone(), vec)?;
+            }
+            vector.save(paths)?;
+            save_stats(paths, &bm25, &vector, started)
+        }
         (Some(mut bm25), Some(mut vector))
             if bm25.doc_count() > 0
                 && !vector.is_empty()
@@ -511,11 +624,15 @@ pub fn upsert_chunks_into_indexes(
     }
 }
 
-/// Incrementally updates persisted BM25F and local vector indexes for removed and
+/// Incrementally updates persisted BM25F and vector indexes for removed and
 /// newly added/modified chunks without re-indexing untouched chunks, and atomically
 /// updates `rag/stats.json`.
 ///
-/// Falls back to a full local re-index if either persisted index is missing.
+/// When `vectors.provider() == "openai_compat"`, embeds `added_chunks` strictly via
+/// `openai_compat` (never mixing `local_hash` vectors into an `openai_compat` index)
+/// and leaves `vectors.json` / `stats.json` untouched on remote failure.
+/// Falls back to `index_brain(paths)` (which preserves persisted config) if either
+/// persisted index is missing.
 pub fn sync_doc_chunks_incremental(
     paths: &StorePaths,
     removed_chunk_ids: &[String],
@@ -533,10 +650,50 @@ pub fn sync_doc_chunks_incremental(
 
     let removed_set: HashSet<String> = removed_chunk_ids.iter().cloned().collect();
     bm25.upsert_chunks(&removed_set, added_chunks);
-    vectors.upsert_local_chunks(&removed_set, added_chunks);
 
-    bm25.save(paths)?;
-    vectors.save(paths)?;
+    if vectors.is_openai_compat() {
+        bm25.save(paths)?;
+        let embedded_new = if added_chunks.is_empty() {
+            Vec::new()
+        } else {
+            let cfg = vector::resolve_openai_compat_config_for_index(paths, &vectors)?;
+            let texts: Vec<String> = added_chunks
+                .iter()
+                .map(vector::chunk_embedding_text)
+                .collect();
+            let vecs = vector::embed_texts_openai_compat_strict_blocking(&texts, &cfg)?;
+            if vecs.len() != added_chunks.len() {
+                anyhow::bail!(
+                    "openai_compat incremental sync count mismatch: expected {}, got {}",
+                    added_chunks.len(),
+                    vecs.len()
+                );
+            }
+            let expected_dim = vectors.dim();
+            for vec in &vecs {
+                if expected_dim > 0 && vec.len() != expected_dim {
+                    anyhow::bail!(
+                        "embedding dimension mismatch during incremental sync: index expects {}d, got {}d",
+                        expected_dim,
+                        vec.len()
+                    );
+                }
+            }
+            vecs
+        };
+
+        for chunk_id in &removed_set {
+            vectors.remove_chunk(chunk_id);
+        }
+        for (chunk, vec) in added_chunks.iter().zip(embedded_new) {
+            vectors.insert_vector(chunk.id.clone(), vec)?;
+        }
+        vectors.save(paths)?;
+    } else {
+        vectors.upsert_local_chunks(&removed_set, added_chunks);
+        bm25.save(paths)?;
+        vectors.save(paths)?;
+    }
 
     let stats = RagIndexStats {
         chunks_indexed: bm25.chunk_ids.len(),
@@ -586,6 +743,7 @@ fn merge_chunks_for_rebuild(
     persisted
 }
 
+#[cfg(test)]
 fn index_chunks_local(paths: &StorePaths, chunks: &[BrainChunk]) -> Result<RagIndexStats> {
     let started = Instant::now();
     let bm25 = Bm25Index::build(chunks);
@@ -599,9 +757,28 @@ async fn index_chunks_with_config(
     cfg: &EmbeddingConfig,
 ) -> Result<RagIndexStats> {
     let started = Instant::now();
+    let vector = VectorIndex::build_with_config_strict(chunks, cfg).await?;
     let bm25 = Bm25Index::build(chunks);
-    let vector = VectorIndex::build_with_config(chunks, cfg).await;
-    persist_indexes_and_stats(paths, &bm25, &vector, started)
+    let persisted_cfg = if vector.is_openai_compat() {
+        EmbeddingConfig {
+            provider: vector.provider().to_string(),
+            dim: vector.dim(),
+            endpoint_url: vector.endpoint_url().map(str::to_string),
+            model: vector.model().map(str::to_string),
+            api_key_env: vector.api_key_env().map(str::to_string),
+        }
+    } else {
+        EmbeddingConfig {
+            provider: "local_hash".to_string(),
+            dim: vector.dim(),
+            endpoint_url: None,
+            model: None,
+            api_key_env: None,
+        }
+    };
+    let stats = persist_indexes_and_stats(paths, &bm25, &vector, started)?;
+    vector::save_embedding_config(paths, &persisted_cfg)?;
+    Ok(stats)
 }
 
 fn load_or_build_bm25(paths: &StorePaths) -> Result<Option<Bm25Index>> {
@@ -641,6 +818,7 @@ pub fn load_or_build_indexes_with_persist(
 
     let vector = match VectorIndex::load(paths)? {
         Some(idx) if !idx.is_empty() => idx,
+        Some(idx) if idx.is_openai_compat() => idx,
         _ => {
             let idx = VectorIndex::build_local(chunks, DEFAULT_LOCAL_EMBEDDING_DIM);
             if persist {
@@ -782,7 +960,14 @@ fn query_rag_with_chunks(
     }
 
     let (bm25, vector) = load_or_build_indexes(paths, chunks)?;
-    Ok(retriever::retrieve_hybrid(chunks, &bm25, &vector, req))
+    let query_vec = vector::resolve_query_vector(paths, &vector, &req.query, req.mode)?;
+    Ok(retriever::retrieve_with_query_vector(
+        chunks,
+        &bm25,
+        &vector,
+        query_vec.as_deref(),
+        req,
+    ))
 }
 
 fn persist_indexes_and_stats(

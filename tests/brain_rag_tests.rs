@@ -1372,3 +1372,99 @@ fn e2e_phase49_wave2_sufficiency_bridge_hits_scoped_zero_writes() {
         "collect_wave2_sufficiency_bridge_hits must not create files in paths.rag"
     );
 }
+
+#[test]
+fn test_issue26_thai_h1_propagation_and_ranking() {
+    use panyaforge::brain::chunker::{
+        chunk_document, DEFAULT_CHUNK_OVERLAP_TOKENS, DEFAULT_CHUNK_TOKENS,
+    };
+    use panyaforge::rag::retriever::retrieve_hybrid;
+
+    let tmp = tempdir().expect("create tempdir");
+    let store_paths = StorePaths::from_root(tmp.path().join("store"));
+    store_paths.ensure_dirs().expect("ensure store dirs");
+
+    let notes_dir = tmp.path().join("notes");
+    fs::create_dir_all(&notes_dir).expect("create notes dir");
+
+    fs::write(
+        notes_dir.join("A.md"),
+        concat!(
+            "# คู่มือ YouTube Auto\n",
+            "## ตารางผลิตคลิปประจำวัน\n",
+            "16:00 ทีมวิดีโอผลิตคลิป\n",
+            "18:15 ผู้ดูแลสรุปผล\n",
+            "## การจัดเก็บ\n",
+            "เก็บวิดีโอและภาพปกตามชื่อรายการ\n",
+        ),
+    )
+    .expect("write A.md");
+    fs::write(
+        notes_dir.join("B.md"),
+        concat!(
+            "# ข่าวรายวัน\n",
+            "## รอบเช้า\n",
+            "เวลา 16:00 และ 18:15 เวลาประเทศไทย\n",
+            "## รอบบ่าย\n",
+            "เวลา 16:00 และ 18:15 ตรวจข่าว\n",
+            "## รอบเย็น\n",
+            "เวลา 16:00 และ 18:15 ติดตามข่าว\n",
+        ),
+    )
+    .expect("write B.md");
+
+    let cfg = BrainIngestConfig {
+        namespace: "default".to_string(),
+        include_sessions: false,
+        include_memories: false,
+        include_ocr_asr: false,
+        paths: vec![notes_dir.to_string_lossy().into_owned()],
+        ..BrainIngestConfig::default()
+    };
+    let report = ingest_brain(&store_paths, &cfg).expect("ingest A.md and B.md");
+    assert_eq!(report.files_ingested, 2);
+
+    let docs = load_documents(&store_paths).expect("load ingested documents");
+    assert_eq!(docs.len(), 2);
+
+    let chunks: Vec<_> = docs
+        .iter()
+        .flat_map(|doc| {
+            chunk_document(doc, DEFAULT_CHUNK_TOKENS, DEFAULT_CHUNK_OVERLAP_TOKENS)
+        })
+        .collect();
+    assert!(
+        chunks.len() >= 5,
+        "expected >= 5 chunks across A.md and B.md, got {}",
+        chunks.len()
+    );
+
+    let bm25 = Bm25Index::build(&chunks);
+    let vectors = VectorIndex::build_local(&chunks, 256);
+    let resp = retrieve_hybrid(
+        &chunks,
+        &bm25,
+        &vectors,
+        &RagQueryRequest {
+            query: "ตามคู่มือ YouTube Auto เวลา 16:00 และ 18:15 ใครทำอะไร".to_string(),
+            mode: RetrievalMode::Hybrid,
+            top_k: 5,
+            ..RagQueryRequest::default()
+        },
+    );
+
+    assert!(!resp.hits.is_empty(), "expected hybrid retrieval hits");
+    let top = &resp.hits[0];
+    assert!(
+        top.chunk.text.contains("ทีมวิดีโอผลิตคลิป"),
+        "expected A.md schedule chunk at Rank 1, got doc='{}' section='{}' text='{}'",
+        top.chunk.doc_title,
+        top.chunk.section,
+        top.chunk.text
+    );
+    assert_eq!(top.chunk.doc_title, "คู่มือ YouTube Auto");
+    assert_eq!(
+        top.chunk.section,
+        "คู่มือ YouTube Auto > ตารางผลิตคลิปประจำวัน"
+    );
+}

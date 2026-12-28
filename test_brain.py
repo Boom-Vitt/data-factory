@@ -718,5 +718,141 @@ with closing(brain.connect()) as db:
     db.execute("DELETE FROM gv_meta WHERE key='embed'")
     db.commit()
 
+# --- Issue #26: Thai H1 heading propagation, label BM25 weighting, embedding H1, per-file diversity, chunk-level eval
+(brain.NOTES / "A.md").write_text(
+    "# คู่มือ YouTube Auto\n"
+    "## ตารางผลิตคลิปประจำวัน\n"
+    "16:00 ทีมวิดีโอผลิตคลิป\n"
+    "18:15 ผู้ดูแลสรุปผล\n"
+    "## การจัดเก็บ\n"
+    "เก็บวิดีโอและภาพปกตามชื่อรายการ\n", encoding="utf-8")
+(brain.NOTES / "B.md").write_text(
+    "# ข่าวรายวัน\n"
+    "## รอบเช้า\n"
+    "เวลา 16:00 และ 18:15 เวลาประเทศไทย\n"
+    "## รอบบ่าย\n"
+    "เวลา 16:00 และ 18:15 ตรวจข่าว\n"
+    "## รอบเย็น\n"
+    "เวลา 16:00 และ 18:15 ติดตามข่าว\n", encoding="utf-8")
+q26 = "ตามคู่มือ YouTube Auto เวลา 16:00 และ 18:15 ใครทำอะไร"
+r26 = brain.retrieve(q26, 5)
+a2 = next(p for p in r26["passages"] if p["path"] == "A.md" and p["line"] == 2)
+assert a2["heading"] == "คู่มือ YouTube Auto > ตารางผลิตคลิปประจำวัน", a2
+locs26 = [(p["path"], p["line"]) for p in r26["passages"]]
+assert ("A.md", 2) in locs26[:3], locs26
+with closing(brain.connect()) as db:
+    fts26 = [r[0] for r in db.execute(
+        "SELECT node_id FROM gv_fts JOIN gv_nodes ON id = node_id WHERE gv_fts MATCH ? "
+        "ORDER BY bm25(gv_fts, 0.0, 4.0, 1.0), node_id LIMIT 20",
+        (brain.match(list(dict.fromkeys(brain.terms(q26)))[:64]),))]
+b_fts = [i for i, pid in enumerate(fts26) if pid.startswith("c:B.md:")]
+assert b_fts and fts26.index("c:A.md:2") < min(b_fts), fts26
+r26_direct = brain.retrieve("คู่มือ YouTube Auto ทีมวิดีโอ", 5)
+assert (r26_direct["passages"][0]["path"], r26_direct["passages"][0]["line"]) == ("A.md", 2), r26_direct
+
+# embedding H1 propagation: /v1/embeddings input carries H1 and vector-only retrieval matches H1 terms
+embed_inputs = []
+
+
+class FakeH1(BaseHTTPRequestHandler):
+    def do_POST(self):
+        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        embed_inputs.extend(req["input"])
+        vecs = []
+        for t in req["input"]:
+            low = t.lower()
+            v = [1.0 if ("คู่มือ youtube auto" in low or "ytguide" in low) else 0.0,
+                 1.0 if "ข่าวรายวัน" in low else 0.0, 0.01]
+            vecs.append(v)
+        data = json.dumps({"data": [{"embedding": v, "index": i} for i, v in enumerate(vecs)]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *a):
+        pass
+
+
+h1_srv = HTTPServer(("127.0.0.1", 0), FakeH1)
+threading.Thread(target=h1_srv.serve_forever, daemon=True).start()
+os.environ["NOSEKNOWS_EMBED_URL"] = f"http://127.0.0.1:{h1_srv.server_port}/v1/embeddings"
+os.environ["NOSEKNOWS_EMBED_MODEL"] = "fake-h1"
+assert "vectors" in brain.build()
+assert any("16:00 ทีมวิดีโอผลิตคลิป" in t and "คู่มือ YouTube Auto" in t for t in embed_inputs), embed_inputs
+vec_h1 = brain.retrieve("ytguide", 5, hops=0)
+assert vec_h1["mode"] == "vectors + FTS + graph", vec_h1
+vec_a2 = next(p for p in vec_h1["passages"][:3] if p["path"] == "A.md" and p["line"] == 2)
+assert vec_a2["match"] == ["vector"], vec_a2
+for k in ("NOSEKNOWS_EMBED_URL", "NOSEKNOWS_EMBED_MODEL"):
+    os.environ.pop(k, None)
+h1_srv.shutdown()
+h1_srv.server_close()
+with closing(brain.connect()) as db:
+    db.execute("DELETE FROM gv_meta WHERE key='embed'")
+    db.commit()
+
+for name in ("A.md", "B.md"):
+    (brain.NOTES / name).unlink()
+
+# per-file diversity: 6 repetitive Noise.md sections cannot crowd out Target.md:2, scores stay non-increasing
+(brain.NOTES / "Noise.md").write_text(
+    "# ข่าวทั่วไป\n" + "".join(f"## รอบ {i}\nเวลา 16:00 และ 18:15 รายงานรอบ {i}\n" for i in range(1, 7)),
+    encoding="utf-8")
+(brain.NOTES / "Target.md").write_text(
+    "# YouTube Auto\n## ตารางผลิตคลิป\n16:00 ทีมผลิต 18:15 สรุปผล\n", encoding="utf-8")
+for qdiv in ("เวลา 16:00 และ 18:15", "YouTube Auto 16:00 18:15"):
+    div = brain.retrieve(qdiv, 5, hops=0)
+    assert ("Target.md", 2) in [(p["path"], p["line"]) for p in div["passages"][:3]], (qdiv, div)
+    assert all(a["score"] >= b["score"] for a, b in zip(div["passages"], div["passages"][1:])), div
+
+# heading-stack edge cases: H1->H2->H3->H2 nesting, frontmatter title without H1 (and no dup), # in fenced code
+_, nested = brain.parse("# Alpha\n## Beta\nBody B.\n### Gamma\nBody G.\n## Delta\nBody D.\n")
+assert [h for _, h, _ in nested] == ["Alpha > Beta", "Alpha > Beta > Gamma", "Alpha > Delta"], nested
+_, fenced = brain.parse("# Real\n## Code\n```python\n# not a heading\nx = 1\n```\nAfter code.\n")
+assert len(fenced) == 1 and fenced[0][1] == "Real > Code", fenced
+(brain.NOTES / "FmOnly.md").write_text(
+    "---\ntitle: \"Frontmatter Title\"\n---\n## Section One\nUnique fmbody token xylophone.\n", encoding="utf-8")
+(brain.NOTES / "FmDup.md").write_text(
+    "---\ntitle: \"frontmatter dup\"\n---\n# Frontmatter Dup\n## Sub\nUnique fmdup token marimba.\n", encoding="utf-8")
+fm1 = brain.retrieve("xylophone", 5, hops=0)["passages"][0]
+assert fm1["heading"] == "Frontmatter Title > Section One", fm1
+fm2 = brain.retrieve("marimba", 5, hops=0)["passages"][0]
+assert fm2["heading"] == "Frontmatter Dup > Sub", fm2
+for name in ("Noise.md", "Target.md", "FmOnly.md", "FmDup.md"):
+    (brain.NOTES / name).unlink()
+
+# eval_brain.score chunk-level top3 unit tests: distinguishes wrong section and excludes brain.start()
+import eval_brain
+
+wrong_sec_ps = [
+    {"path": "A.md", "line": 5, "text": "เก็บวิดีโอและภาพปกตามชื่อรายการ"},
+    {"path": "B.md", "line": 2, "text": "เวลา 16:00 และ 18:15 เวลาประเทศไทย"},
+    {"path": "B.md", "line": 4, "text": "เวลา 16:00 และ 18:15 ตรวจข่าว"},
+    {"path": "B.md", "line": 6, "text": "เวลา 16:00 และ 18:15 ติดตามข่าว"},
+    {"path": "A.md", "line": 2, "text": "16:00 ทีมวิดีโอผลิตคลิป"},
+]
+wrong_sec_arm = lambda c: ([p["path"] for p in wrong_sec_ps], 100, wrong_sec_ps)
+for case in (
+    {"q": q26, "want": ["A.md:2"]},
+    {"q": q26, "want": ["A.md"], "want_chunk": ["A:2"]},
+    {"q": q26, "want": ["A.md"], "want_contains": ["ทีมวิดีโอผลิตคลิป"]},
+):
+    s = eval_brain.score(wrong_sec_arm, [case])
+    assert s["found"] == 1.0 and s["top3"] == 0.0, (case, s)
+right_sec_ps = [wrong_sec_ps[4], *wrong_sec_ps[:4]]
+right_sec_arm = lambda c: ([p["path"] for p in right_sec_ps], 100, right_sec_ps)
+for case in (
+    {"q": q26, "want": ["A.md:2"]},
+    {"q": q26, "want": ["A.md"], "want_chunk": ["A:2"]},
+    {"q": q26, "want": ["A.md"], "want_contains": ["ทีมวิดีโอผลิตคลิป"]},
+):
+    s = eval_brain.score(right_sec_arm, [case])
+    assert s["found"] == 1.0 and s["top3"] == 1.0, (case, s)
+start_only_arm = lambda c: (["Rule.md"], 40, [])
+s_start = eval_brain.score(start_only_arm, [{"q": "anything", "want": ["Rule.md"]}])
+assert s_start["found"] == 1.0 and s_start["top3"] == 0.0, s_start
+
 assert legacy.read_bytes() == b"not ours", "graph_vector.db must stay untouched"
 print("ok")
