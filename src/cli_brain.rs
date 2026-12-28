@@ -2557,11 +2557,21 @@ pub fn run_brain_command(paths: &StorePaths, cmd: BrainCommand) -> Result<()> {
             Ok(())
         }
         BrainCommand::Skills { scope, save, json } => {
-            let skills = crate::brain::mine_procedural_skills(paths, scope.as_deref(), None)?;
-            let saved_path = if save {
-                Some(crate::brain::save_mined_skills(paths, &skills)?)
+            let mined = crate::brain::mine_procedural_skills(paths, scope.as_deref(), None)?;
+            let (skills, saved_path) = if save {
+                let mut merged = crate::brain::upsert_merge_skills(paths, &mined, None)?;
+                merged.retain(|s| {
+                    s.level != crate::brain::SkillLevel::Lv0Quarantined
+                        && s.status != crate::brain::SkillStatus::Quarantined
+                });
+                if let Some(target_scope) =
+                    scope.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                {
+                    merged.retain(|s| s.scope.trim().eq_ignore_ascii_case(target_scope));
+                }
+                (merged, Some(crate::brain::skills_file_path(paths)))
             } else {
-                None
+                (mined, None)
             };
             if json {
                 return print_json(&json!({

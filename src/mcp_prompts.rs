@@ -10993,6 +10993,7 @@ mod tests {
                     evidence_memory_ids: vec!["mem-alpha-1".to_string()],
                     confidence: 0.92,
                     updated_at: "2026-12-26T12:00:00Z".to_string(),
+                    ..Default::default()
                 },
                 SkillPlaybook {
                     id: "skill-beta-1".to_string(),
@@ -11004,6 +11005,7 @@ mod tests {
                     evidence_memory_ids: vec!["mem-beta-1".to_string()],
                     confidence: 0.85,
                     updated_at: "2026-12-26T12:00:00Z".to_string(),
+                    ..Default::default()
                 },
                 SkillPlaybook {
                     id: "skill-beta-2".to_string(),
@@ -11015,6 +11017,7 @@ mod tests {
                     evidence_memory_ids: vec!["mem-beta-2".to_string()],
                     confidence: 0.88,
                     updated_at: "2026-12-26T12:00:00Z".to_string(),
+                    ..Default::default()
                 },
             ],
         )

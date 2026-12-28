@@ -73,17 +73,23 @@ pub fn patch_graph_snapshot(
 
     // 1. Collect deduplicated affected document IDs.
     let mut changed_by_id: BTreeMap<&str, &BrainDocument> = BTreeMap::new();
+    let mut removed_set: HashSet<&str> = HashSet::new();
     for doc in changed_docs {
         let trimmed = doc.id.trim();
-        if !trimmed.is_empty() {
+        if trimmed.is_empty() {
+            continue;
+        }
+        if graph::is_skipped_skill_doc(doc) {
+            removed_set.insert(trimmed);
+        } else {
             changed_by_id.insert(trimmed, doc);
         }
     }
 
-    let mut removed_set: HashSet<&str> = HashSet::new();
     for doc_id in removed_doc_ids {
         let trimmed = doc_id.trim();
         if !trimmed.is_empty() {
+            changed_by_id.remove(trimmed);
             removed_set.insert(trimmed);
         }
     }
@@ -362,10 +368,19 @@ pub fn patch_graph_snapshot(
         Vec::with_capacity(changed_by_id.len());
 
     for (&doc_id, &doc) in &changed_by_id {
-        let doc_chunks: &[&BrainChunk] = chunks_by_doc.get(doc_id).map_or(&[], Vec::as_slice);
-        let output = extract_from_document_and_chunks(doc, doc_chunks);
+        let doc_chunks: Vec<&BrainChunk> = chunks_by_doc
+            .get(doc_id)
+            .map(|v| {
+                v.iter()
+                    .copied()
+                    .filter(|c| !graph::is_skipped_skill_chunk(c))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut output = extract_from_document_and_chunks(doc, &doc_chunks);
+        graph::augment_trusted_skill_extraction(doc, &mut output);
 
-        let (doc_first_ts, doc_last_ts) = doc_timestamp_bounds(doc, doc_chunks);
+        let (doc_first_ts, doc_last_ts) = doc_timestamp_bounds(doc, &doc_chunks);
         let doc_ns = doc.namespace.trim();
         let chunk_lowers: Vec<DocChunkIndex<'_>> = doc_chunks
             .iter()

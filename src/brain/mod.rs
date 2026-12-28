@@ -10,6 +10,7 @@ pub mod start;
 pub mod sync_bundle;
 pub mod tokens;
 pub mod types;
+pub mod video_skill;
 pub mod watcher;
 pub mod workflows;
 
@@ -19,9 +20,12 @@ pub use blackboard::{
     BlackboardPostRequest,
 };
 pub use consolidate::{
-    compute_memory_retention, consolidate_memories_sleep, load_mined_skills,
-    mine_procedural_skills, save_mined_skills, skills_file_path, ConsolidatedCard,
-    ConsolidationConfig, ConsolidationReport, RetentionScore, SkillPlaybook,
+    build_skill_graph_nodes, compute_memory_retention, compute_skill_retention,
+    consolidate_memories_sleep, is_corroborated_skill, load_mined_skills,
+    mine_procedural_skills, render_skill_markdown, report_skill_outcome, save_mined_skills,
+    skills_file_path, upsert_merge_skills, ConsolidatedCard, ConsolidationConfig,
+    ConsolidationReport, ExecStats, ProofRef, RetentionScore, SkillGraphNode, SkillLevel,
+    SkillPlaybook, SkillProvenance, SkillStatus,
 };
 pub use exclude::{
     add_excluded_folder, is_path_excluded, list_excluded_folders, purge_excluded_from_brain,
@@ -32,7 +36,8 @@ pub use export_noseknows::{
 };
 pub use ingest::{
     detect_git_repo_context, ingest_brain, ingest_single_path, load_chunks, load_documents,
-    prune_missing_file_docs, remove_memory_from_corpus, sync_memory_to_corpus,
+    prune_missing_file_docs, remove_memory_from_corpus, remove_skill_from_corpus,
+    sync_memory_to_corpus, sync_skill_to_corpus,
 };
 pub use learn::{
     approve_draft, draft_from_corrections_local, list_pending_drafts, reject_draft,
@@ -70,6 +75,7 @@ use self::types::{
     BrainOverviewExtended, BrainOverviewGovernance, BrainTimelineEntry, KnowledgeGraphSnapshot,
     MemoryItem, RagIndexStats, RememberRequest,
 };
+pub use video_skill::*;
 use crate::config::{atomic_write, truncate_chars, StorePaths};
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};

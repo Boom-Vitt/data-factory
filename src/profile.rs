@@ -2878,6 +2878,7 @@ mod tests {
                 evidence_memory_ids: vec![],
                 confidence: 0.9,
                 updated_at: "2026-12-26T20:00:00Z".to_string(),
+                ..Default::default()
             }],
         )
         .unwrap();

@@ -843,7 +843,10 @@ fn score_and_rank_supporting_chunks(
 
     let chunk_map: HashMap<&str, &BrainChunk> = chunks
         .iter()
-        .filter(|chunk| chunk_in_namespace(chunk, namespace))
+        .filter(|chunk| {
+            chunk_in_namespace(chunk, namespace)
+                && !crate::graphrag::graph::is_quarantined_skill_tags(&chunk.tags)
+        })
         .map(|chunk| (chunk.id.as_str(), chunk))
         .collect();
 
@@ -851,7 +854,7 @@ fn score_and_rank_supporting_chunks(
         return Vec::new();
     }
 
-    let mut candidates: Vec<(&BrainChunk, f64, Vec<String>)> = Vec::new();
+    let mut candidates: Vec<(&BrainChunk, f64, f64, Vec<String>)> = Vec::new();
     let mut max_raw = 0.0_f64;
 
     for (chunk_id, &raw_score) in raw_chunk_scores {
@@ -868,7 +871,16 @@ fn score_and_rank_supporting_chunks(
             if adjusted > max_raw {
                 max_raw = adjusted;
             }
-            candidates.push((chunk, adjusted, matched));
+            let mut weight = 1.0_f64;
+            for tag in &chunk.tags {
+                let low = tag.trim().to_ascii_lowercase();
+                if low == "skill_level:lv1_draft" {
+                    weight *= 0.6;
+                } else if low == "skill_status:disputed" {
+                    weight *= 0.5;
+                }
+            }
+            candidates.push((chunk, adjusted, weight, matched));
         }
     }
 
@@ -879,8 +891,8 @@ fn score_and_rank_supporting_chunks(
     };
     let mut hits: Vec<RagHit> = candidates
         .into_iter()
-        .map(|(chunk, adjusted, matched_terms)| {
-            let ratio = adjusted / denom;
+        .map(|(chunk, adjusted, weight, matched_terms)| {
+            let ratio = (adjusted / denom) * weight;
             let graph_score = if ratio.is_finite() {
                 ratio.clamp(0.0, 1.0)
             } else {

@@ -5,19 +5,23 @@
 //! offline Pure Rust with zero LLM calls, UTF-8/Thai safety, atomic persistence, and
 //! fail-closed scope isolation.
 
-use crate::brain::ingest::sync_memory_to_corpus;
+use crate::brain::ingest::{remove_skill_from_corpus, sync_memory_to_corpus, sync_skill_to_corpus};
 use crate::brain::memory::{list_active_memories, list_active_memories_scoped, remember};
+use crate::brain::tokens::narrow_scopes;
 use crate::brain::types::{MemoryItem, MemoryKind, RememberRequest};
+use crate::collect::{read_bounded_line, BoundedLineRead, MAX_JSONL_LINE_BYTES};
 use crate::config::{atomic_write, truncate_chars, StorePaths};
 use crate::rag::tokenizer::{is_stopword, tokenize};
+use crate::redact::redact_secrets;
 use anyhow::{bail, Context, Result};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{ErrorKind, Read};
+use std::io::{BufReader, ErrorKind, Read};
 use std::path::PathBuf;
 
 const SKILLS_FILE_NAME: &str = "skills.json";
@@ -217,6 +221,141 @@ pub struct ConsolidationReport {
     pub generated_at: String,
 }
 
+fn default_plasticity() -> f64 {
+    1.0
+}
+
+fn default_playbook_level() -> SkillLevel {
+    SkillLevel::Lv2Trusted
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillProvenance {
+    #[default]
+    MinedSession,
+    FirstPartySop,
+    ExternalVideo,
+}
+
+impl SkillProvenance {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::MinedSession => "mined_session",
+            Self::FirstPartySop => "first_party_sop",
+            Self::ExternalVideo => "external_video",
+        }
+    }
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillLevel {
+    #[default]
+    Lv0Quarantined,
+    Lv1Draft,
+    Lv2Trusted,
+    Lv3Verified,
+}
+
+impl SkillLevel {
+    pub fn as_u8(&self) -> u8 {
+        match self {
+            Self::Lv0Quarantined => 0,
+            Self::Lv1Draft => 1,
+            Self::Lv2Trusted => 2,
+            Self::Lv3Verified => 3,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Lv0Quarantined => "lv0_quarantined",
+            Self::Lv1Draft => "lv1_draft",
+            Self::Lv2Trusted => "lv2_trusted",
+            Self::Lv3Verified => "lv3_verified",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillStatus {
+    Quarantined,
+    #[default]
+    Active,
+    Stale,
+    Disputed,
+}
+
+impl SkillStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Quarantined => "quarantined",
+            Self::Active => "active",
+            Self::Stale => "stale",
+            Self::Disputed => "disputed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ProofRef {
+    #[serde(default)]
+    pub t_sec: u64,
+    #[serde(default)]
+    pub source_uri: String,
+    #[serde(default)]
+    pub caption: String,
+}
+
+impl ProofRef {
+    pub fn timestamp_fragment(&self) -> String {
+        format!("t={:02}:{:02}", self.t_sec / 60, self.t_sec % 60)
+    }
+
+    pub fn timestamped_uri(&self) -> String {
+        let frag = self.timestamp_fragment();
+        let uri = self.source_uri.trim();
+        if uri.is_empty() {
+            format!("#{frag}")
+        } else {
+            format!("{uri}#{frag}")
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExecStats {
+    #[serde(default)]
+    pub worked_count: u64,
+    #[serde(default)]
+    pub outdated_count: u64,
+    #[serde(default)]
+    pub distinct_sessions: Vec<String>,
+    #[serde(default = "default_plasticity")]
+    pub plasticity: f64,
+    #[serde(default)]
+    pub last_outcome_at: Option<String>,
+    #[serde(default)]
+    pub last_ltd_at: Option<String>,
+}
+
+impl Default for ExecStats {
+    fn default() -> Self {
+        Self {
+            worked_count: 0,
+            outdated_count: 0,
+            distinct_sessions: Vec::new(),
+            plasticity: default_plasticity(),
+            last_outcome_at: None,
+            last_ltd_at: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillPlaybook {
     pub id: String,
@@ -228,6 +367,89 @@ pub struct SkillPlaybook {
     pub evidence_memory_ids: Vec<String>,
     pub confidence: f64,
     pub updated_at: String,
+
+    // v0.3 Evolving Brain extensions (backward-compatible)
+    #[serde(default)]
+    pub provenance: SkillProvenance,
+    #[serde(default = "default_playbook_level")]
+    pub level: SkillLevel,
+    #[serde(default)]
+    pub status: SkillStatus,
+    #[serde(default)]
+    pub domain_lobe: u8,
+    #[serde(default)]
+    pub evergreen: bool,
+    #[serde(default)]
+    pub preconditions: Vec<String>,
+    #[serde(default)]
+    pub verification_checks: Vec<String>,
+    #[serde(default)]
+    pub proof_refs: Vec<ProofRef>,
+    #[serde(default)]
+    pub tool_versions: Vec<String>,
+    #[serde(default)]
+    pub source_uri: Option<String>,
+    #[serde(default)]
+    pub source_published_at: Option<String>,
+    #[serde(default)]
+    pub supersedes: Option<String>,
+    #[serde(default)]
+    pub requires_skill_ids: Vec<String>,
+    #[serde(default)]
+    pub safety_flags: Vec<String>,
+    #[serde(default)]
+    pub exec_stats: ExecStats,
+}
+
+impl Default for SkillPlaybook {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            title: String::new(),
+            scope: String::new(),
+            trigger_keywords: Vec::new(),
+            steps: Vec::new(),
+            pitfalls: Vec::new(),
+            evidence_memory_ids: Vec::new(),
+            confidence: 0.5,
+            updated_at: String::new(),
+            provenance: SkillProvenance::default(),
+            level: default_playbook_level(),
+            status: SkillStatus::Active,
+            domain_lobe: 0,
+            evergreen: false,
+            preconditions: Vec::new(),
+            verification_checks: Vec::new(),
+            proof_refs: Vec::new(),
+            tool_versions: Vec::new(),
+            source_uri: None,
+            source_published_at: None,
+            supersedes: None,
+            requires_skill_ids: Vec::new(),
+            safety_flags: Vec::new(),
+            exec_stats: ExecStats::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillGraphNode {
+    pub id: String,
+    pub title: String,
+    pub scope: String,
+    pub level: SkillLevel,
+    pub level_num: u8,
+    pub status: SkillStatus,
+    pub provenance: SkillProvenance,
+    pub domain_lobe: u8,
+    pub retention: f64,
+    pub stale_candidate: bool,
+    pub plasticity: f64,
+    pub worked_count: u64,
+    pub outdated_count: u64,
+    pub safety_flags: Vec<String>,
+    pub proof_refs: Vec<ProofRef>,
+    pub linked_entity_ids: Vec<String>,
 }
 
 /// Canonical JSON storage path for mined procedural skill playbooks (`<store>/brain/skills.json`).
@@ -632,6 +854,785 @@ pub fn consolidate_with_workflow_summary(
         "workflows": workflows,
         "gaps": gaps,
     }))
+}
+
+const SKILL_DRAFTS_FILE_NAME: &str = "skill_drafts.jsonl";
+const SKILL_STALE_RETENTION_THRESHOLD: f64 = 0.45;
+const MAX_LINKED_ENTITY_IDS: usize = 8;
+const MAX_DISTINCT_SESSIONS_RECORDED: usize = 256;
+const SKILL_CORROBORATION_MIN_SIMILARITY: f64 = 0.45;
+
+#[derive(Debug, Deserialize)]
+struct DraftCorroborationProbe {
+    #[serde(default)]
+    scope: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    source_uri: String,
+    #[serde(default)]
+    trigger_keywords: Vec<String>,
+}
+
+/// Compute retention freshness (`0.0..=1.0`) and `stale_candidate` (`retention < 0.45`)
+/// for a [`SkillPlaybook`].
+pub fn compute_skill_retention(skill: &SkillPlaybook) -> (f64, bool) {
+    let now = Utc::now();
+    let ts = skill
+        .exec_stats
+        .last_outcome_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
+        .or_else(|| {
+            let updated = skill.updated_at.trim();
+            if updated.is_empty() {
+                None
+            } else {
+                DateTime::parse_from_rfc3339(updated).ok()
+            }
+        })
+        .map(|dt| dt.with_timezone(&Utc));
+
+    let age_days = match ts {
+        Some(dt) => (now - dt).num_seconds().max(0) as f64 / 86_400.0,
+        None => 0.0,
+    };
+    let plasticity = if skill.exec_stats.plasticity.is_finite() {
+        skill.exec_stats.plasticity
+    } else {
+        1.0
+    };
+    let stability_days = (14.0
+        + skill.exec_stats.worked_count as f64 * 12.0
+        + (plasticity - 1.0).max(0.0) * 30.0)
+        .clamp(MIN_STABILITY_DAYS, MAX_STABILITY_DAYS);
+    let retention = (-age_days.max(0.0) / stability_days).exp().clamp(0.0, 1.0);
+    let stale_candidate = retention < SKILL_STALE_RETENTION_THRESHOLD;
+    (retention, stale_candidate)
+}
+
+/// Non-destructively merge `incoming` skill playbooks into `<store>/brain/skills.json`,
+/// preserving existing `FirstPartySop` / `ExternalVideo` skills, `level`, `exec_stats`,
+/// `proof_refs`, and governance fields while syncing non-`Lv.0` skills to the corpus.
+pub fn upsert_merge_skills(
+    paths: &StorePaths,
+    incoming: &[SkillPlaybook],
+    allowed_scopes: Option<&[String]>,
+) -> Result<Vec<SkillPlaybook>> {
+    if let Some(scopes) = allowed_scopes {
+        let _ = narrow_scopes(None, Some(scopes))?;
+        for inc in incoming {
+            let inc_scope = normalize_namespace(&inc.scope);
+            let _ = narrow_scopes(Some(&inc_scope), Some(scopes))?;
+        }
+    }
+
+    let mut existing = load_mined_skills(paths, None)?;
+    let mut touched_ids: HashSet<String> = HashSet::new();
+
+    for raw_inc in incoming {
+        let mut inc = sanitize_and_redact_skill(raw_inc.clone());
+        let inc_scope = normalize_namespace(&inc.scope);
+        inc.scope = inc_scope.clone();
+        let inc_title = inc.title.trim().to_string();
+
+        let matched_idx = existing.iter().position(|ex| {
+            (!inc.id.trim().is_empty() && ex.id == inc.id)
+                || (ex.provenance == SkillProvenance::MinedSession
+                    && inc.provenance == SkillProvenance::MinedSession
+                    && !inc_title.is_empty()
+                    && normalize_namespace(&ex.scope).eq_ignore_ascii_case(&inc_scope)
+                    && ex.title.trim().eq_ignore_ascii_case(&inc_title))
+        });
+
+        if let Some(idx) = matched_idx {
+            let ex = &mut existing[idx];
+            if !inc.title.trim().is_empty() {
+                ex.title = inc.title;
+            }
+            if ex.provenance == SkillProvenance::MinedSession
+                && inc.provenance != SkillProvenance::MinedSession
+            {
+                ex.provenance = inc.provenance;
+            }
+            ex.level = ex.level.max(inc.level);
+            if ex.status == SkillStatus::Quarantined
+                && ex.level > SkillLevel::Lv0Quarantined
+                && inc.status == SkillStatus::Active
+            {
+                ex.status = SkillStatus::Active;
+            }
+            if ex.domain_lobe == 0 && inc.domain_lobe > 0 {
+                ex.domain_lobe = inc.domain_lobe.min(4);
+            } else {
+                ex.domain_lobe = ex.domain_lobe.min(4);
+            }
+            ex.evergreen |= inc.evergreen;
+            merge_proof_refs(&mut ex.proof_refs, &inc.proof_refs);
+            merge_unique_strings(&mut ex.tool_versions, &inc.tool_versions);
+            merge_unique_strings(&mut ex.preconditions, &inc.preconditions);
+            merge_unique_strings(&mut ex.verification_checks, &inc.verification_checks);
+            merge_unique_strings(&mut ex.requires_skill_ids, &inc.requires_skill_ids);
+            merge_unique_strings(&mut ex.safety_flags, &inc.safety_flags);
+            if ex.source_uri.is_none() {
+                ex.source_uri = inc.source_uri;
+            }
+            if ex.source_published_at.is_none() {
+                ex.source_published_at = inc.source_published_at;
+            }
+            if ex.supersedes.is_none() {
+                ex.supersedes = inc.supersedes;
+            }
+            if !inc.steps.is_empty() {
+                ex.steps = inc.steps;
+            }
+            if !inc.pitfalls.is_empty() {
+                ex.pitfalls = inc.pitfalls;
+            }
+            if !inc.trigger_keywords.is_empty() {
+                ex.trigger_keywords = inc.trigger_keywords;
+            }
+            if !inc.evidence_memory_ids.is_empty() {
+                ex.evidence_memory_ids = inc.evidence_memory_ids;
+            }
+            if inc.confidence.is_finite() {
+                ex.confidence = inc.confidence.clamp(0.0, 1.0);
+            }
+            if !inc.updated_at.trim().is_empty() {
+                ex.updated_at = inc.updated_at;
+            }
+            touched_ids.insert(ex.id.clone());
+        } else {
+            if inc.id.trim().is_empty() {
+                inc.id = deterministic_skill_id(
+                    &inc.scope,
+                    &[inc.title.clone(), inc.updated_at.clone()],
+                );
+            }
+            touched_ids.insert(inc.id.clone());
+            existing.push(inc);
+        }
+    }
+
+    existing.sort_by(|a, b| {
+        b.level
+            .cmp(&a.level)
+            .then_with(|| b.confidence.total_cmp(&a.confidence))
+            .then_with(|| a.scope.cmp(&b.scope))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    save_mined_skills(paths, &existing)?;
+
+    for skill in &existing {
+        if !touched_ids.contains(&skill.id) {
+            continue;
+        }
+        if skill.level == SkillLevel::Lv0Quarantined || skill.status == SkillStatus::Quarantined {
+            let _ = remove_skill_from_corpus(paths, &skill.id)?;
+        } else {
+            let _ = sync_skill_to_corpus(paths, skill)?;
+        }
+    }
+
+    if let Some(scopes) = allowed_scopes {
+        let allowed: HashSet<String> = scopes
+            .iter()
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if allowed.is_empty() {
+            return Ok(Vec::new());
+        }
+        existing.retain(|skill| allowed.contains(&skill.scope.trim().to_lowercase()));
+    }
+
+    Ok(existing)
+}
+
+/// Build [`SkillGraphNode`] summaries for UI / 3D Living Cortex rendering, resolving
+/// read-only Knowledge Graph neighbors for `skill:<id>` entities when present.
+pub fn build_skill_graph_nodes(
+    paths: &StorePaths,
+    skills: &[SkillPlaybook],
+) -> Result<Vec<SkillGraphNode>> {
+    let snapshot = crate::graphrag::graph::load_graph(paths)?;
+
+    let mut entity_id_by_key: HashMap<String, String> = HashMap::new();
+    let mut neighbors_by_entity: HashMap<String, BTreeSet<String>> = HashMap::new();
+
+    if let Some(snap) = snapshot.as_ref() {
+        for entity in &snap.entities {
+            entity_id_by_key.insert(
+                entity.canonical_key.trim().to_ascii_lowercase(),
+                entity.id.clone(),
+            );
+        }
+        for edge in &snap.edges {
+            if edge.source_id != edge.target_id {
+                neighbors_by_entity
+                    .entry(edge.source_id.clone())
+                    .or_default()
+                    .insert(edge.target_id.clone());
+                neighbors_by_entity
+                    .entry(edge.target_id.clone())
+                    .or_default()
+                    .insert(edge.source_id.clone());
+            }
+        }
+    }
+
+    let nodes = skills
+        .iter()
+        .map(|skill| {
+            let (retention, stale_candidate) = compute_skill_retention(skill);
+            let skill_key = format!("skill:{}", skill.id.trim().to_ascii_lowercase());
+            let linked_entity_ids = entity_id_by_key
+                .get(&skill_key)
+                .and_then(|ent_id| neighbors_by_entity.get(ent_id))
+                .map(|neighbors| {
+                    neighbors
+                        .iter()
+                        .take(MAX_LINKED_ENTITY_IDS)
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let plasticity = if skill.exec_stats.plasticity.is_finite() {
+                skill.exec_stats.plasticity.clamp(0.25, 2.0)
+            } else {
+                1.0
+            };
+
+            SkillGraphNode {
+                id: skill.id.clone(),
+                title: skill.title.clone(),
+                scope: skill.scope.clone(),
+                level: skill.level,
+                level_num: skill.level.as_u8(),
+                status: skill.status,
+                provenance: skill.provenance,
+                domain_lobe: skill.domain_lobe.min(4),
+                retention,
+                stale_candidate,
+                plasticity,
+                worked_count: skill.exec_stats.worked_count,
+                outdated_count: skill.exec_stats.outdated_count,
+                safety_flags: skill.safety_flags.clone(),
+                proof_refs: skill.proof_refs.clone(),
+                linked_entity_ids,
+            }
+        })
+        .collect();
+
+    Ok(nodes)
+}
+
+/// Check whether an external skill is corroborated by >= 2 distinct `source_uri`s across
+/// drafts/skills OR by an existing active non-`Lv.0` skill/memory in the same `scope`
+/// with normalized title equality or Jaccard token similarity >= 0.45 and a distinct source.
+pub fn is_corroborated_skill(
+    paths: &StorePaths,
+    scope: &str,
+    title: &str,
+    source_uri: &str,
+    keywords: &[String],
+) -> Result<bool> {
+    let scope_norm = normalize_namespace(scope).to_lowercase();
+    let title_norm = collapse_whitespace(title).to_lowercase();
+    let incoming_uri = source_uri.trim().to_lowercase();
+
+    let incoming_tokens = build_topic_token_set(title, keywords);
+    let mut distinct_uris: HashSet<String> = HashSet::new();
+    if !incoming_uri.is_empty() {
+        distinct_uris.insert(incoming_uri.clone());
+    }
+
+    let topic_matches = |other_title: &str, other_keywords: &[String]| -> bool {
+        let other_norm = collapse_whitespace(other_title).to_lowercase();
+        if !title_norm.is_empty() && !other_norm.is_empty() && title_norm == other_norm {
+            return true;
+        }
+        let other_tokens = build_topic_token_set(other_title, other_keywords);
+        jaccard_similarity(&incoming_tokens, &other_tokens) >= SKILL_CORROBORATION_MIN_SIMILARITY
+    };
+
+    for ex in load_mined_skills(paths, None)? {
+        if normalize_namespace(&ex.scope).to_lowercase() != scope_norm {
+            continue;
+        }
+        if ex.level == SkillLevel::Lv0Quarantined || ex.status == SkillStatus::Quarantined {
+            continue;
+        }
+        if !topic_matches(&ex.title, &ex.trigger_keywords) {
+            continue;
+        }
+        let ex_uri = ex
+            .source_uri
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_lowercase();
+        if !ex_uri.is_empty() {
+            distinct_uris.insert(ex_uri.clone());
+        }
+        if !incoming_uri.is_empty() {
+            if !ex_uri.is_empty() && ex_uri != incoming_uri {
+                return Ok(true);
+            }
+            if ex.provenance != SkillProvenance::ExternalVideo && ex_uri != incoming_uri {
+                return Ok(true);
+            }
+        }
+    }
+
+    for mem in list_active_memories(paths, Some(scope))? {
+        let mem_title = display_title(&mem, MAX_SKILL_TITLE_CHARS);
+        if !topic_matches(&mem_title, &mem.tags) {
+            continue;
+        }
+        let mem_uri = mem
+            .source_ref
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_lowercase();
+        if !mem_uri.is_empty() {
+            distinct_uris.insert(mem_uri.clone());
+        }
+        if !incoming_uri.is_empty() && mem_uri != incoming_uri {
+            return Ok(true);
+        }
+    }
+
+    let drafts_path = paths.brain.join(SKILL_DRAFTS_FILE_NAME);
+    if let Ok(file) = File::open(&drafts_path) {
+        let mut reader = BufReader::new(file);
+        let mut buf = Vec::new();
+        let mut lines_read = 0usize;
+        while lines_read < 10_000 {
+            match read_bounded_line(&mut reader, &mut buf, MAX_JSONL_LINE_BYTES)? {
+                BoundedLineRead::Eof => break,
+                BoundedLineRead::Line => {
+                    lines_read += 1;
+                    let Ok(line) = std::str::from_utf8(&buf) else {
+                        continue;
+                    };
+                    let trimmed = line.trim().trim_start_matches('\u{feff}').trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let Ok(draft) = serde_json::from_str::<DraftCorroborationProbe>(trimmed) else {
+                        continue;
+                    };
+                    if normalize_namespace(&draft.scope).to_lowercase() != scope_norm {
+                        continue;
+                    }
+                    if !topic_matches(&draft.title, &draft.trigger_keywords) {
+                        continue;
+                    }
+                    let draft_uri = draft.source_uri.trim().to_lowercase();
+                    if !draft_uri.is_empty() {
+                        distinct_uris.insert(draft_uri.clone());
+                    }
+                    if !incoming_uri.is_empty() && !draft_uri.is_empty() && draft_uri != incoming_uri
+                    {
+                        return Ok(true);
+                    }
+                }
+                BoundedLineRead::TooLong => {
+                    lines_read += 1;
+                    continue;
+                }
+            }
+        }
+    }
+
+    Ok(distinct_uris.len() >= 2)
+}
+
+/// Record `"worked"` (LTP) or `"outdated"` (asymmetric LTD) execution outcome for a skill,
+/// enforcing scope isolation before mutating `<store>/brain/skills.json`, updating `Lv.2 <-> Lv.3`
+/// / `Disputed` state, and syncing the updated skill to the RAG corpus.
+pub fn report_skill_outcome(
+    paths: &StorePaths,
+    skill_id: &str,
+    outcome: &str,
+    session_id: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<(SkillPlaybook, SkillGraphNode)> {
+    let clean_id = skill_id.trim();
+    if clean_id.is_empty()
+        || clean_id
+            .chars()
+            .any(|ch| ch == '\0' || ch.is_control() || ch == '/' || ch == '\\')
+    {
+        bail!("invalid skill_id");
+    }
+
+    if let Some(scopes) = allowed_scopes {
+        let _ = narrow_scopes(None, Some(scopes))?;
+    }
+
+    let mut skills = load_mined_skills(paths, None)?;
+    let pos = match skills.iter().position(|s| s.id == clean_id) {
+        Some(idx) => idx,
+        None => {
+            let mined = mine_procedural_skills(paths, None, allowed_scopes)?
+                .into_iter()
+                .find(|s| {
+                    s.id == clean_id
+                        && s.level != SkillLevel::Lv0Quarantined
+                        && s.status != SkillStatus::Quarantined
+                });
+            let Some(skill) = mined else {
+                bail!("skill '{clean_id}' not found");
+            };
+            skills.push(skill);
+            skills.len() - 1
+        }
+    };
+
+    if let Some(scopes) = allowed_scopes {
+        let target_scope = normalize_namespace(&skills[pos].scope);
+        let _ = narrow_scopes(Some(&target_scope), Some(scopes))?;
+    }
+
+    if skills[pos].level == SkillLevel::Lv0Quarantined
+        || skills[pos].status == SkillStatus::Quarantined
+    {
+        bail!("cannot report outcome for quarantined skill '{clean_id}'");
+    }
+
+    let now = Utc::now();
+    let now_iso = now.to_rfc3339();
+    let normalized_outcome = outcome.trim().to_ascii_lowercase();
+
+    let updated = &mut skills[pos];
+    if !updated.exec_stats.plasticity.is_finite() {
+        updated.exec_stats.plasticity = 1.0;
+    }
+
+    match normalized_outcome.as_str() {
+        "worked" => {
+            updated.exec_stats.worked_count = updated.exec_stats.worked_count.saturating_add(1);
+            let session_key = session_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("mcp-default");
+            if !updated
+                .exec_stats
+                .distinct_sessions
+                .iter()
+                .any(|s| s == session_key)
+            {
+                if updated.exec_stats.distinct_sessions.len() < MAX_DISTINCT_SESSIONS_RECORDED {
+                    updated
+                        .exec_stats
+                        .distinct_sessions
+                        .push(session_key.to_string());
+                }
+                updated.exec_stats.plasticity =
+                    (updated.exec_stats.plasticity + 0.18).clamp(0.25, 2.0);
+            }
+            updated.exec_stats.last_outcome_at = Some(now_iso.clone());
+            updated.updated_at = now_iso.clone();
+
+            if (updated.status == SkillStatus::Disputed && updated.exec_stats.plasticity >= 0.85)
+                || updated.status == SkillStatus::Stale
+            {
+                updated.status = SkillStatus::Active;
+            }
+
+            let no_recent_ltd = updated
+                .exec_stats
+                .last_ltd_at
+                .as_deref()
+                .and_then(|raw| DateTime::parse_from_rfc3339(raw.trim()).ok())
+                .is_none_or(|dt| dt.with_timezone(&Utc) < now - ChronoDuration::days(30));
+
+            if updated.level == SkillLevel::Lv2Trusted
+                && updated.exec_stats.distinct_sessions.len() >= 2
+                && updated.exec_stats.plasticity >= 1.15
+                && no_recent_ltd
+            {
+                updated.level = SkillLevel::Lv3Verified;
+                updated.status = SkillStatus::Active;
+            }
+        }
+        "outdated" => {
+            updated.exec_stats.outdated_count =
+                updated.exec_stats.outdated_count.saturating_add(1);
+            updated.exec_stats.plasticity =
+                (updated.exec_stats.plasticity - 0.32).clamp(0.25, 2.0);
+            updated.exec_stats.last_outcome_at = Some(now_iso.clone());
+            updated.exec_stats.last_ltd_at = Some(now_iso.clone());
+            updated.updated_at = now_iso.clone();
+
+            if updated.exec_stats.plasticity < 0.85 {
+                updated.status = SkillStatus::Disputed;
+                if updated.level == SkillLevel::Lv3Verified {
+                    updated.level = SkillLevel::Lv2Trusted;
+                } else if updated.level == SkillLevel::Lv2Trusted
+                    && updated.provenance == SkillProvenance::ExternalVideo
+                {
+                    updated.level = SkillLevel::Lv1Draft;
+                }
+            }
+        }
+        other => bail!("unsupported outcome '{other}': expected 'worked' or 'outdated'"),
+    }
+
+    let result_skill = updated.clone();
+    save_mined_skills(paths, &skills)?;
+    let _ = sync_skill_to_corpus(paths, &result_skill)?;
+
+    let node = build_skill_graph_nodes(paths, std::slice::from_ref(&result_skill))?
+        .into_iter()
+        .next()
+        .context("failed to build SkillGraphNode for updated skill")?;
+    Ok((result_skill, node))
+}
+
+/// Render a [`SkillPlaybook`] as a secret-redacted `SKILL.md` document (pure in-memory,
+/// performing zero disk writes).
+pub fn render_skill_markdown(skill: &SkillPlaybook) -> String {
+    let clean = sanitize_and_redact_skill(skill.clone());
+    let verified = clean.level >= SkillLevel::Lv2Trusted && clean.status != SkillStatus::Quarantined;
+    let raw_title = if clean.title.trim().is_empty() {
+        "Procedural Skill"
+    } else {
+        clean.title.trim()
+    };
+    let display_title = if clean.level == SkillLevel::Lv1Draft
+        && !raw_title.to_ascii_lowercase().starts_with("[unverified]")
+    {
+        format!("[unverified] {raw_title}")
+    } else {
+        raw_title.to_string()
+    };
+    let name = if clean.id.trim().is_empty() {
+        display_title.clone()
+    } else {
+        clean.id.trim().to_string()
+    };
+    let scope = normalize_namespace(&clean.scope);
+
+    let mut out = String::with_capacity(512);
+    out.push_str("---\n");
+    let _ = writeln!(out, "name: \"{}\"", escape_yaml_double_quoted(&name));
+    let _ = writeln!(
+        out,
+        "description: \"{}\"",
+        escape_yaml_double_quoted(&display_title)
+    );
+    let _ = writeln!(out, "provenance: \"{}\"", clean.provenance.as_str());
+    let _ = writeln!(out, "level: \"{}\"", clean.level.as_str());
+    let _ = writeln!(out, "verified: {verified}");
+    let _ = writeln!(out, "status: \"{}\"", clean.status.as_str());
+    let _ = writeln!(out, "scope: \"{}\"", escape_yaml_double_quoted(&scope));
+    if !clean.trigger_keywords.is_empty() {
+        out.push_str("triggers:\n");
+        for kw in &clean.trigger_keywords {
+            let trimmed = kw.trim();
+            if !trimmed.is_empty() {
+                let _ = writeln!(out, "  - \"{}\"", escape_yaml_double_quoted(trimmed));
+            }
+        }
+    }
+    if !clean.tool_versions.is_empty() {
+        out.push_str("tool_versions:\n");
+        for tv in &clean.tool_versions {
+            let trimmed = tv.trim();
+            if !trimmed.is_empty() {
+                let _ = writeln!(out, "  - \"{}\"", escape_yaml_double_quoted(trimmed));
+            }
+        }
+    }
+    out.push_str("---\n\n");
+    let _ = writeln!(out, "# {display_title}\n");
+
+    if !clean.preconditions.is_empty() {
+        out.push_str("## Preconditions\n\n");
+        for item in &clean.preconditions {
+            let trimmed = item.trim();
+            if !trimmed.is_empty() {
+                let _ = writeln!(out, "- {trimmed}");
+            }
+        }
+        out.push('\n');
+    }
+
+    if !clean.steps.is_empty() {
+        out.push_str("## Steps\n\n");
+        for (idx, step) in clean.steps.iter().enumerate() {
+            let trimmed = step.trim();
+            if !trimmed.is_empty() {
+                let _ = writeln!(out, "{}. {trimmed}", idx + 1);
+            }
+        }
+        out.push('\n');
+    }
+
+    if !clean.pitfalls.is_empty() {
+        out.push_str("## Pitfalls\n\n");
+        for pitfall in &clean.pitfalls {
+            let trimmed = pitfall.trim();
+            if !trimmed.is_empty() {
+                let _ = writeln!(out, "- {trimmed}");
+            }
+        }
+        out.push('\n');
+    }
+
+    if !clean.verification_checks.is_empty() {
+        out.push_str("## Verification Checks\n\n");
+        for check in &clean.verification_checks {
+            let trimmed = check.trim();
+            if !trimmed.is_empty() {
+                let _ = writeln!(out, "- [ ] {trimmed}");
+            }
+        }
+        out.push('\n');
+    }
+
+    if !clean.proof_refs.is_empty() {
+        out.push_str("## Timestamp Proofs\n\n");
+        for proof in &clean.proof_refs {
+            let uri = proof.timestamped_uri();
+            let caption = proof.caption.trim();
+            if caption.is_empty() {
+                let _ = writeln!(out, "- `{uri}`");
+            } else {
+                let _ = writeln!(out, "- `{uri}` — {caption}");
+            }
+        }
+        out.push('\n');
+    }
+
+    out
+}
+
+fn escape_yaml_double_quoted(raw: &str) -> String {
+    raw.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace(['\r', '\n'], " ")
+}
+
+fn build_topic_token_set(title: &str, keywords: &[String]) -> HashSet<String> {
+    let mut set = HashSet::new();
+    for tok in tokenize(title) {
+        if is_valid_keyword(&tok) {
+            set.insert(tok);
+        }
+    }
+    for kw in keywords {
+        for tok in tokenize(kw) {
+            if is_valid_keyword(&tok) {
+                set.insert(tok);
+            }
+        }
+    }
+    set
+}
+
+fn merge_proof_refs(existing: &mut Vec<ProofRef>, incoming: &[ProofRef]) {
+    let mut seen: HashSet<(u64, String)> = existing
+        .iter()
+        .map(|p| (p.t_sec, p.source_uri.trim().to_string()))
+        .collect();
+    for p in incoming {
+        let key = (p.t_sec, p.source_uri.trim().to_string());
+        if seen.insert(key) {
+            existing.push(p.clone());
+        }
+    }
+}
+
+fn merge_unique_strings(existing: &mut Vec<String>, incoming: &[String]) {
+    let mut seen: HashSet<String> = existing.iter().map(|s| s.trim().to_lowercase()).collect();
+    for item in incoming {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen.insert(trimmed.to_lowercase()) {
+            existing.push(trimmed.to_string());
+        }
+    }
+}
+
+fn sanitize_and_redact_skill(mut skill: SkillPlaybook) -> SkillPlaybook {
+    skill.id = redact_secrets(skill.id.trim()).0;
+    skill.title = redact_secrets(&skill.title).0;
+    skill.scope = redact_secrets(&skill.scope).0;
+    skill.trigger_keywords = skill
+        .trigger_keywords
+        .into_iter()
+        .map(|s| redact_secrets(&s).0)
+        .collect();
+    skill.steps = skill
+        .steps
+        .into_iter()
+        .map(|s| redact_secrets(&s).0)
+        .collect();
+    skill.pitfalls = skill
+        .pitfalls
+        .into_iter()
+        .map(|s| redact_secrets(&s).0)
+        .collect();
+    skill.evidence_memory_ids = skill
+        .evidence_memory_ids
+        .into_iter()
+        .map(|s| redact_secrets(&s).0)
+        .collect();
+    skill.preconditions = skill
+        .preconditions
+        .into_iter()
+        .map(|s| redact_secrets(&s).0)
+        .collect();
+    skill.verification_checks = skill
+        .verification_checks
+        .into_iter()
+        .map(|s| redact_secrets(&s).0)
+        .collect();
+    skill.tool_versions = skill
+        .tool_versions
+        .into_iter()
+        .map(|s| redact_secrets(&s).0)
+        .collect();
+    skill.safety_flags = skill
+        .safety_flags
+        .into_iter()
+        .map(|s| redact_secrets(&s).0)
+        .collect();
+    skill.requires_skill_ids = skill
+        .requires_skill_ids
+        .into_iter()
+        .map(|s| redact_secrets(&s).0)
+        .collect();
+    skill.source_uri = skill.source_uri.map(|s| redact_secrets(&s).0);
+    skill.source_published_at = skill.source_published_at.map(|s| redact_secrets(&s).0);
+    skill.supersedes = skill.supersedes.map(|s| redact_secrets(&s).0);
+    for proof in &mut skill.proof_refs {
+        proof.source_uri = redact_secrets(&proof.source_uri).0;
+        proof.caption = redact_secrets(&proof.caption).0;
+    }
+    skill.domain_lobe = skill.domain_lobe.min(4);
+    skill.confidence = if skill.confidence.is_finite() {
+        skill.confidence.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    skill.exec_stats.plasticity = if skill.exec_stats.plasticity.is_finite() {
+        skill.exec_stats.plasticity.clamp(0.25, 2.0)
+    } else {
+        1.0
+    };
+    skill
 }
 
 fn sanitize_f64(value: f64, default: f64, min: f64, max: f64) -> f64 {
@@ -1112,6 +2113,7 @@ fn build_skill_playbook(members: &[&MemoryItem], now_iso: &str) -> SkillPlaybook
         evidence_memory_ids,
         confidence,
         updated_at,
+        ..Default::default()
     }
 }
 

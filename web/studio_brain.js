@@ -207,6 +207,14 @@
     mcpPayload: null,
     mcpClients: [],
     mcpTransportPref: Object.create(null),
+    // v0.3 Evolving Skills & Video-to-Skill state
+    skills: [],
+    skillNodes: [],
+    skillDrafts: [],
+    connectedLocalAi: null,
+    paxaDefaults: null,
+    tier1Tools: null,
+    skillKeyframes: Object.create(null),
     // Beyond Paper optional module refresh debounce timer
     beyondPaperRefreshTimer: null,
   };
@@ -5375,6 +5383,831 @@
     });
   }
 
+  // --- v0.3 Evolving Skills & Video-to-Skill Studio -------------------------
+
+  function isSafeHttpUrl(uri) {
+    return /^https?:\/\//i.test(String(uri || '').trim());
+  }
+
+  function formatProofChipHtml(pr) {
+    const sec = Number(pr && pr.t_sec) || 0;
+    const mm = String(Math.floor(sec / 60)).padStart(2, '0');
+    const ss = String(sec % 60).padStart(2, '0');
+    const frag = '#t=' + mm + ':' + ss;
+    const rawUri = String((pr && pr.source_uri) || '').trim();
+    const caption = String((pr && pr.caption) || '').trim();
+    const shortCap = caption.length > 48 ? caption.slice(0, 48) + '…' : caption;
+    const fullUri = rawUri ? (rawUri.includes('#') ? rawUri : rawUri + frag) : frag;
+    const label = frag + (shortCap ? ' · ' + shortCap : '');
+    if (isSafeHttpUrl(rawUri)) {
+      return (
+        '<a class="pf-skill-proof-chip" href="' +
+        esc(fullUri) +
+        '" target="_blank" rel="noopener noreferrer">' +
+        esc(label) +
+        '</a>'
+      );
+    }
+    return '<span class="pf-skill-proof-chip">' + esc(rawUri ? fullUri : label) + '</span>';
+  }
+
+  function formatSkillRouteBadgeText() {
+    const paxa = state.paxaDefaults || {};
+    const asr = paxa.audio_asr_model || 'paxalabs/paxa-poopeyasr-50m';
+    const ocr = paxa.frame_ocr_model || 'wayu-ai/wayu-paxa-ocr-zero';
+    const localAi = state.connectedLocalAi;
+    if (localAi && localAi.configured) {
+      return tr(
+        'Connected AI: ' +
+          (localAi.provider || 'local') +
+          ' (' +
+          (localAi.model || 'active') +
+          ') · Paxa (' +
+          asr +
+          ' + ' +
+          ocr +
+          ')',
+        'AI ที่เชื่อมไว้: ' +
+          (localAi.provider || 'local') +
+          ' (' +
+          (localAi.model || 'active') +
+          ') · Paxa (' +
+          asr +
+          ' + ' +
+          ocr +
+          ')'
+      );
+    }
+    return tr(
+      'AI Route: Connected MCP / Local AI · Paxa (' + asr + ' + ' + ocr + ')',
+      'เส้นทาง AI: MCP / Local AI ที่เชื่อมไว้ · Paxa (' + asr + ' + ' + ocr + ')'
+    );
+  }
+
+  function renderSkillRouteBadges() {
+    const text = formatSkillRouteBadgeText();
+    ['qs-video-route-badge', 'brain-skill-route-badge'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    });
+  }
+
+  function seekVideoElement(video, targetSec) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        video.removeEventListener('seeked', done);
+        video.removeEventListener('error', done);
+        resolve();
+      };
+      const timer = setTimeout(done, 1500);
+      const finish = () => {
+        clearTimeout(timer);
+        done();
+      };
+      video.addEventListener('seeked', finish, { once: true });
+      video.addEventListener('error', finish, { once: true });
+      try {
+        video.currentTime = Math.max(0, targetSec);
+      } catch (_err) {
+        finish();
+      }
+    });
+  }
+
+  async function sampleVideoKeyframes(file, infoEl) {
+    if (!file || typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      return [];
+    }
+    if (infoEl) {
+      infoEl.textContent = tr('Sampling keyframes in browser memory…', 'กำลังสุ่มภาพเฟรมสำคัญในเบราว์เซอร์…');
+    }
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'auto';
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      video.src = objectUrl;
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('Video metadata timeout')), 12000);
+        video.onloadedmetadata = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        video.onerror = () => {
+          clearTimeout(timer);
+          reject(new Error('Unsupported video format'));
+        };
+      });
+
+      const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+      const sampleCount = duration > 0 ? Math.min(18, Math.max(4, Math.ceil(duration / 4))) : 1;
+      const candidates = [];
+      for (let i = 0; i < sampleCount; i++) {
+        candidates.push(sampleCount === 1 ? 0 : (duration * i) / sampleCount);
+      }
+
+      const diffW = 64;
+      const diffH = 36;
+      const diffCanvas = document.createElement('canvas');
+      diffCanvas.width = diffW;
+      diffCanvas.height = diffH;
+      const diffCtx = diffCanvas.getContext('2d', { willReadFrequently: true });
+
+      const vw = Math.max(1, video.videoWidth || 640);
+      const vh = Math.max(1, video.videoHeight || 360);
+      const scale = Math.min(1, 960 / vw, 540 / vh);
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = Math.max(1, Math.round(vw * scale));
+      outCanvas.height = Math.max(1, Math.round(vh * scale));
+      const outCtx = outCanvas.getContext('2d');
+
+      if (!diffCtx || !outCtx) return [];
+
+      let prevData = null;
+      const scored = [];
+      for (let i = 0; i < candidates.length; i++) {
+        const t = candidates[i];
+        await seekVideoElement(video, t);
+        diffCtx.drawImage(video, 0, 0, diffW, diffH);
+        const cur = diffCtx.getImageData(0, 0, diffW, diffH).data;
+        let diff = i === 0 ? 999 : 0;
+        if (prevData) {
+          let sum = 0;
+          for (let p = 0; p < cur.length; p += 4) {
+            sum +=
+              Math.abs(cur[p] - prevData[p]) +
+              Math.abs(cur[p + 1] - prevData[p + 1]) +
+              Math.abs(cur[p + 2] - prevData[p + 2]);
+          }
+          diff = sum / ((cur.length / 4) * 3);
+        }
+        prevData = new Uint8ClampedArray(cur);
+        if (i === 0 || diff >= 12 || scored.length < 2) {
+          outCtx.drawImage(video, 0, 0, outCanvas.width, outCanvas.height);
+          const dataUrl = outCanvas.toDataURL('image/jpeg', 0.72);
+          if (dataUrl && dataUrl.length <= 524288) {
+            scored.push({ t_sec: Math.round(t), data_url: dataUrl, diff });
+          }
+        }
+        if (scored.length >= 6 && diff >= 12) break;
+      }
+
+      const selected = scored.slice(0, 6).map((item) => ({
+        t_sec: item.t_sec,
+        data_url: item.data_url,
+      }));
+      if (infoEl) {
+        infoEl.textContent = selected.length
+          ? tr(
+              'Sampled ' + selected.length + ' keyframes in memory (0 written to disk)',
+              'สุ่มภาพ ' + selected.length + ' เฟรมในหน่วยความจำแล้ว (ไม่เขียนลงดิสก์)'
+            )
+          : tr('No keyframes extracted from video', 'ไม่สามารถสุ่มภาพเฟรมจากวิดีโอได้');
+      }
+      return selected;
+    } catch (err) {
+      if (infoEl) {
+        infoEl.textContent = tr('Keyframe sampling skipped: ', 'ข้ามการสุ่มภาพ: ') + errMsg(err);
+      }
+      return [];
+    } finally {
+      video.removeAttribute('src');
+      if (typeof video.load === 'function') {
+        try {
+          video.load();
+        } catch (_e) {
+          // Ignore load reset failures.
+        }
+      }
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+
+  function renderDraftCardHtml(draft, contextKey) {
+    const flags = Array.isArray(draft && draft.safety_flags) ? draft.safety_flags : [];
+    const hasFlags = flags.length > 0;
+    const steps = Array.isArray(draft && draft.steps) ? draft.steps : [];
+    const proofs = Array.isArray(draft && draft.proof_refs) ? draft.proof_refs : [];
+    const prov = String((draft && draft.provenance) || 'external_video').toLowerCase();
+    const selId = 'pf-draft-prov-' + contextKey + '-' + String(draft.id || '');
+    const chkId = 'pf-draft-safety-' + contextKey + '-' + String(draft.id || '');
+
+    return (
+      '<article class="pf-skill-item" data-skill-draft-card="' +
+      esc(draft.id) +
+      '">' +
+      '<div class="pf-skill-item-head">' +
+      '<strong>' +
+      esc(draft.title || draft.id) +
+      '</strong>' +
+      '<span class="pf-skill-badges">' +
+      '<span class="pf-skill-badge">' +
+      esc(tr('Lv.0 Quarantined', 'Lv.0 กักกัน')) +
+      '</span>' +
+      '<span class="pf-skill-badge">' +
+      esc(draft.scope || 'default') +
+      '</span>' +
+      '</span>' +
+      '</div>' +
+      (hasFlags
+        ? '<div class="pf-skill-safety-gate" role="alert">' +
+          '<strong>' +
+          esc(tr('Safety Gate Triggered — Manual Confirmation Required', 'ตรวจพบธงความปลอดภัย — ต้องยืนยันก่อนอนุมัติ')) +
+          '</strong>' +
+          '<div>' +
+          esc(tr('Matched flags: ', 'ธงที่ตรวจพบ: ')) +
+          flags.map((f) => '<code>' + esc(f) + '</code>').join(' ') +
+          '</div>' +
+          '<label class="pf-skill-check" for="' +
+          esc(chkId) +
+          '">' +
+          '<input type="checkbox" id="' +
+          esc(chkId) +
+          '" data-skill-confirm-safety="' +
+          esc(draft.id) +
+          '">' +
+          '<span>' +
+          esc(
+            tr(
+              'I reviewed these commands/flags and confirm promoting this draft.',
+              'ฉันตรวจสอบคำสั่ง/ธงความปลอดภัยเหล่านี้แล้ว และยืนยันให้อนุมัติร่างทักษะนี้'
+            )
+          ) +
+          '</span>' +
+          '</label>' +
+          '</div>'
+        : '') +
+      (steps.length
+        ? '<ol class="pf-skill-steps">' +
+          steps
+            .slice(0, 5)
+            .map((s) => '<li>' + esc(s) + '</li>')
+            .join('') +
+          '</ol>'
+        : '') +
+      (proofs.length
+        ? '<div class="pf-skill-proofs">' + proofs.slice(0, 4).map(formatProofChipHtml).join('') + '</div>'
+        : '') +
+      '<div class="pf-skill-form-foot">' +
+      '<select id="' +
+      esc(selId) +
+      '" data-skill-draft-prov="' +
+      esc(draft.id) +
+      '" aria-label="Approval provenance">' +
+      '<option value="external_video"' +
+      (prov === 'external_video' ? ' selected' : '') +
+      '>' +
+      esc(tr('External Video (Lv.1 [unverified])', 'วิดีโอภายนอก (Lv.1 [ยังไม่ยืนยัน])')) +
+      '</option>' +
+      '<option value="first_party_sop"' +
+      (prov === 'first_party_sop' ? ' selected' : '') +
+      '>' +
+      esc(tr('My SOP (First-Party Lv.2)', 'SOP ของฉัน (ยืนยันเอง Lv.2)')) +
+      '</option>' +
+      '</select>' +
+      '<div class="btn-row">' +
+      '<button type="button" class="btn btn-primary btn-sm" data-skill-approve="' +
+      esc(draft.id) +
+      '"' +
+      (hasFlags ? ' disabled' : '') +
+      '>' +
+      esc(tr('Approve & Promote', 'อนุมัติและยกระดับ')) +
+      '</button>' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-skill-reject="' +
+      esc(draft.id) +
+      '">' +
+      esc(tr('Reject', 'ปฏิเสธ')) +
+      '</button>' +
+      '</div>' +
+      '</div>' +
+      '</article>'
+    );
+  }
+
+  function renderSkillDraftsList() {
+    const container = document.getElementById('brain-skill-drafts-list');
+    if (!container) return;
+    const drafts = Array.isArray(state.skillDrafts) ? state.skillDrafts : [];
+    if (!drafts.length) {
+      container.innerHTML =
+        '<p class="pfb-muted">' +
+        esc(tr('No pending Lv.0 drafts in queue.', 'ไม่มีร่างทักษะ Lv.0 รออนุมัติ')) +
+        '</p>';
+      return;
+    }
+    container.innerHTML = drafts.map((d) => renderDraftCardHtml(d, 'brain')).join('');
+  }
+
+  function renderActiveSkillsList() {
+    const container = document.getElementById('brain-skills-list');
+    if (!container) return;
+    const skills = Array.isArray(state.skills) ? state.skills : [];
+    const nodeById = new Map((state.skillNodes || []).map((n) => [n.id, n]));
+    const active = skills.filter((s) => {
+      const lv = String((s && s.level) || '').toLowerCase();
+      return lv !== 'lv0_quarantined' && String((s && s.status) || '').toLowerCase() !== 'quarantined';
+    });
+    if (!active.length) {
+      container.innerHTML =
+        '<p class="pfb-muted">' +
+        esc(tr('No active skills yet. Extract a video/transcript draft or run consolidation.', 'ยังไม่มีทักษะที่ใช้งาน ลองสกัดจากวิดีโอ/บทถอดความหรือรัน Consolidation')) +
+        '</p>';
+      return;
+    }
+    container.innerHTML = active
+      .map((skill) => {
+        const node = nodeById.get(skill.id) || {};
+        const lvStr = String(skill.level || '').toLowerCase();
+        const lvNum =
+          typeof node.level_num === 'number'
+            ? node.level_num
+            : lvStr === 'lv3_verified'
+              ? 3
+              : lvStr === 'lv2_trusted'
+                ? 2
+                : 1;
+        const lvBadge =
+          lvNum === 3
+            ? tr('Lv.3 Verified', 'Lv.3 ยืนยันจากการใช้งานจริง')
+            : lvNum === 2
+              ? tr('Lv.2 Trusted', 'Lv.2 เชื่อถือได้')
+              : tr('Lv.1 Draft [unverified]', 'Lv.1 ร่าง [ยังไม่ยืนยัน]');
+        const prov = String(skill.provenance || node.provenance || 'mined_session').toLowerCase();
+        const provLabel =
+          prov === 'first_party_sop'
+            ? tr('My SOP', 'SOP ของฉัน')
+            : prov === 'external_video'
+              ? tr('External Video', 'วิดีโอภายนอก')
+              : tr('Mined Session', 'สกัดจากแชต');
+        const execStats = skill.exec_stats || {};
+        const plasticity = Number.isFinite(Number(node.plasticity))
+          ? Number(node.plasticity)
+          : Number.isFinite(Number(execStats.plasticity))
+            ? Number(execStats.plasticity)
+            : 1.0;
+        const retention = Number.isFinite(Number(node.retention)) ? Number(node.retention) : 1.0;
+        const status = String(skill.status || node.status || 'active').toLowerCase();
+        const isDisputed = status === 'disputed' || plasticity < 0.85;
+        const isStale = Boolean(node.stale_candidate) || retention < 0.45;
+        const worked = Number.isFinite(Number(node.worked_count))
+          ? Number(node.worked_count)
+          : Number(execStats.worked_count) || 0;
+        const outdated = Number.isFinite(Number(node.outdated_count))
+          ? Number(node.outdated_count)
+          : Number(execStats.outdated_count) || 0;
+        const proofs = Array.isArray(skill.proof_refs) && skill.proof_refs.length
+          ? skill.proof_refs
+          : Array.isArray(node.proof_refs)
+            ? node.proof_refs
+            : [];
+        const steps = Array.isArray(skill.steps) ? skill.steps : [];
+
+        return (
+          '<article class="pf-skill-item' +
+          (isDisputed ? ' is-disputed' : '') +
+          (isStale ? ' is-stale' : '') +
+          '" data-skill-id="' +
+          esc(skill.id) +
+          '">' +
+          '<div class="pf-skill-item-head">' +
+          '<strong>' +
+          esc(skill.title || skill.id) +
+          '</strong>' +
+          '<span class="pf-skill-badges">' +
+          '<span class="pf-skill-badge lv-' +
+          esc(String(lvNum)) +
+          '">' +
+          esc(lvBadge) +
+          '</span>' +
+          '<span class="pf-skill-badge">' +
+          esc(provLabel) +
+          '</span>' +
+          '<span class="pf-skill-badge">' +
+          esc(plasticity.toFixed(2) + 'x') +
+          '</span>' +
+          '<span class="pf-skill-badge">' +
+          esc(Math.round(retention * 100) + '%') +
+          '</span>' +
+          (isStale ? '<span class="pf-skill-badge pf-skill-badge-stale">[stale]</span>' : '') +
+          (isDisputed ? '<span class="pf-skill-badge pf-skill-badge-disputed">disputed</span>' : '') +
+          '</span>' +
+          '</div>' +
+          (steps.length
+            ? '<ol class="pf-skill-steps">' +
+              steps
+                .slice(0, 4)
+                .map((s) => '<li>' + esc(s) + '</li>')
+                .join('') +
+              '</ol>'
+            : '') +
+          (proofs.length
+            ? '<div class="pf-skill-proofs">' + proofs.slice(0, 4).map(formatProofChipHtml).join('') + '</div>'
+            : '') +
+          '<div class="pf-skill-form-foot">' +
+          '<span class="pfb-muted">' +
+          esc(
+            tr(
+              'Outcomes: ' + worked + ' worked · ' + outdated + ' outdated',
+              'ผลใช้งาน: สำเร็จ ' + worked + ' · ล้าสมัย ' + outdated
+            )
+          ) +
+          '</span>' +
+          '<div class="btn-row">' +
+          '<button type="button" class="btn btn-secondary btn-sm" data-skill-outcome="worked" data-skill-target="' +
+          esc(skill.id) +
+          '">✓ ' +
+          esc(tr('Worked', 'ใช้ได้ผล')) +
+          '</button>' +
+          '<button type="button" class="btn btn-secondary btn-sm" data-skill-outcome="outdated" data-skill-target="' +
+          esc(skill.id) +
+          '">✗ ' +
+          esc(tr('Outdated', 'ล้าสมัย')) +
+          '</button>' +
+          '<button type="button" class="btn btn-secondary btn-sm" data-skill-copy-md="' +
+          esc(skill.id) +
+          '">' +
+          esc(tr('Copy SKILL.md', 'คัดลอก SKILL.md')) +
+          '</button>' +
+          '<button type="button" class="btn btn-secondary btn-sm" data-skill-download-md="' +
+          esc(skill.id) +
+          '">' +
+          esc(tr('Download SKILL.md', 'ดาวน์โหลด SKILL.md')) +
+          '</button>' +
+          '</div>' +
+          '</div>' +
+          '</article>'
+        );
+      })
+      .join('');
+  }
+
+  async function loadSkillsStudio() {
+    if (!isLiveMode()) return null;
+    try {
+      const data = await apiJson('/api/brain/skills?include_drafts=true');
+      state.skills = Array.isArray(data && data.skills) ? data.skills : [];
+      state.skillNodes = Array.isArray(data && data.skill_nodes) ? data.skill_nodes : [];
+      state.skillDrafts = Array.isArray(data && data.drafts) ? data.drafts : [];
+      state.connectedLocalAi = (data && data.connected_local_ai) || null;
+      state.paxaDefaults = (data && data.paxa_defaults) || null;
+      state.tier1Tools = (data && data.tier1_tools) || null;
+      renderSkillRouteBadges();
+      renderSkillDraftsList();
+      renderActiveSkillsList();
+      return data;
+    } catch (err) {
+      if (!isAbortError(err)) {
+        const listEl = document.getElementById('brain-skills-list');
+        if (listEl && !state.skills.length) {
+          listEl.innerHTML = '<div class="pfb-err">' + esc(errMsg(err)) + '</div>';
+        }
+      }
+      return null;
+    }
+  }
+
+  async function submitVideoToSkill(opts) {
+    if (!guardLiveMode()) return null;
+    const urlEl = document.getElementById(opts.urlId);
+    const titleEl = document.getElementById(opts.titleId);
+    const provEl = document.getElementById(opts.provId);
+    const scopeEl = opts.scopeId ? document.getElementById(opts.scopeId) : null;
+    const fileEl = document.getElementById(opts.fileId);
+    const transcriptEl = document.getElementById(opts.transcriptId);
+    const networkEl = document.getElementById(opts.networkId);
+    const infoEl = document.getElementById(opts.infoId);
+    const btnEl = document.getElementById(opts.btnId);
+    const outEl = document.getElementById(opts.outId);
+
+    const sourceUri = urlEl ? urlEl.value.trim() : '';
+    const titleHint = titleEl ? titleEl.value.trim() : '';
+    const transcript = transcriptEl ? transcriptEl.value.trim() : '';
+    const provenance = provEl ? provEl.value : 'external_video';
+    const scope = scopeEl && scopeEl.value.trim() ? scopeEl.value.trim() : 'default';
+    const allowNetwork = Boolean(networkEl && networkEl.checked);
+    const file = fileEl && fileEl.files && fileEl.files[0] ? fileEl.files[0] : null;
+
+    let keyframes = state.skillKeyframes[opts.fileId] || [];
+    if (file && !keyframes.length) {
+      keyframes = await sampleVideoKeyframes(file, infoEl);
+      state.skillKeyframes[opts.fileId] = keyframes;
+    }
+
+    if (!sourceUri && !transcript && !keyframes.length) {
+      toast(
+        tr(
+          'Enter a video URL/path, paste a transcript/SRT, or select a local video file.',
+          'กรุณาใส่ลิงก์วิดีโอ วางบทถอดความ/SRT หรือเลือกไฟล์วิดีโอในเครื่อง'
+        ),
+        'warn'
+      );
+      return null;
+    }
+
+    return withBusyLock('skill-video-' + opts.contextKey, btnEl, tr('Extracting…', 'กำลังสกัด…'), async () => {
+      try {
+        const res = await apiJson('/api/brain/skills/video', {
+          method: 'POST',
+          body: {
+            source_uri: sourceUri || (file ? file.name : null),
+            title_hint: titleHint || null,
+            transcript: transcript || null,
+            keyframes,
+            provenance,
+            scope,
+            allow_network: allowNetwork,
+          },
+        });
+        if (res && res.connected_local_ai) {
+          state.connectedLocalAi = res.connected_local_ai;
+          renderSkillRouteBadges();
+        }
+        const draft = res && res.draft;
+        const capNotice = res && res.capabilities && res.capabilities.capability_notice;
+        if (outEl) {
+          outEl.hidden = false;
+          outEl.innerHTML =
+            (capNotice
+              ? '<div class="pfb-muted" style="margin-bottom:6px">' + esc(capNotice) + '</div>'
+              : '') + (draft ? renderDraftCardHtml(draft, opts.contextKey) : '');
+        }
+        toast(
+          tr('Extracted quarantined Lv.0 skill draft!', 'สกัดร่างทักษะ Lv.0 เข้าเขตกักกันสำเร็จ!'),
+          'success'
+        );
+        await loadSkillsStudio();
+        return res;
+      } catch (err) {
+        if (outEl) {
+          outEl.hidden = false;
+          outEl.innerHTML = '<div class="pfb-err">' + esc(errMsg(err)) + '</div>';
+        }
+        toast(tr('Video-to-Skill failed: ', 'แปลงวิดีโอเป็นทักษะไม่สำเร็จ: ') + errMsg(err), 'error');
+        return null;
+      }
+    });
+  }
+
+  async function approveSkillDraft(draftId, cardRoot, btnEl) {
+    if (!guardLiveMode() || !draftId) return null;
+    const provSel = cardRoot ? cardRoot.querySelector('[data-skill-draft-prov]') : null;
+    const safetyChk = cardRoot ? cardRoot.querySelector('[data-skill-confirm-safety]') : null;
+    if (safetyChk && !safetyChk.checked) {
+      toast(
+        tr(
+          'Please check the safety confirmation box before approving this flagged draft.',
+          'กรุณาติ๊กยืนยันธงความปลอดภัยก่อนอนุมัติร่างทักษะนี้'
+        ),
+        'warn'
+      );
+      return null;
+    }
+    const provenance = provSel ? provSel.value : 'external_video';
+    const confirmSafetyFlags = Boolean(safetyChk && safetyChk.checked);
+
+    return withBusyLock('skill-approve-' + draftId, btnEl, tr('Approving…', 'กำลังอนุมัติ…'), async () => {
+      try {
+        const res = await apiJson('/api/brain/skills/drafts/' + encodeURIComponent(draftId) + '/approve', {
+          method: 'POST',
+          body: {
+            provenance,
+            confirm_safety_flags: confirmSafetyFlags,
+          },
+        });
+        if (typeof CustomEvent === 'function') {
+          global.dispatchEvent(
+            new CustomEvent('pf:skill-approved', {
+              detail: { skill: res && res.skill, skillNode: res && res.skill_node },
+            })
+          );
+        }
+        if (cardRoot && cardRoot.closest && (cardRoot.closest('#qs-video-draft-result') || cardRoot.closest('#brain-skill-ingest-status'))) {
+          const lvNum = res && res.skill_node ? res.skill_node.level_num : provenance === 'first_party_sop' ? 2 : 1;
+          cardRoot.innerHTML =
+            '<div class="pfb-ok-notice">' +
+            esc(
+              tr(
+                'Approved & promoted to Lv.' + lvNum + '!',
+                'อนุมัติและยกระดับเป็น Lv.' + lvNum + ' แล้ว!'
+              )
+            ) +
+            '</div>';
+        }
+        toast(tr('Skill approved and promoted!', 'อนุมัติทักษะและอัปเดตสมอง 3 มิติแล้ว!'), 'success');
+        await loadSkillsStudio();
+        return res;
+      } catch (err) {
+        toast(tr('Approval failed: ', 'อนุมัติไม่สำเร็จ: ') + errMsg(err), 'error');
+        return null;
+      }
+    });
+  }
+
+  async function rejectSkillDraft(draftId, cardRoot, btnEl) {
+    if (!guardLiveMode() || !draftId) return null;
+    return withBusyLock('skill-reject-' + draftId, btnEl, tr('Rejecting…', 'กำลังปฏิเสธ…'), async () => {
+      try {
+        await apiJson('/api/brain/skills/drafts/' + encodeURIComponent(draftId) + '/reject', {
+          method: 'POST',
+          body: {},
+        });
+        if (cardRoot && cardRoot.closest && (cardRoot.closest('#qs-video-draft-result') || cardRoot.closest('#brain-skill-ingest-status'))) {
+          cardRoot.innerHTML = '<div class="pfb-muted">' + esc(tr('Draft rejected.', 'ปฏิเสธร่างทักษะแล้ว')) + '</div>';
+        }
+        toast(tr('Draft rejected.', 'ปฏิเสธร่างทักษะแล้ว'), 'info');
+        await loadSkillsStudio();
+        return true;
+      } catch (err) {
+        toast(tr('Reject failed: ', 'ปฏิเสธไม่สำเร็จ: ') + errMsg(err), 'error');
+        return null;
+      }
+    });
+  }
+
+  async function reportSkillOutcome(skillId, outcome, btnEl) {
+    if (!guardLiveMode() || !skillId) return null;
+    return withBusyLock('skill-outcome-' + skillId, btnEl, null, async () => {
+      try {
+        const res = await apiJson('/api/brain/skills/' + encodeURIComponent(skillId) + '/outcome', {
+          method: 'POST',
+          body: { outcome },
+        });
+        toast(
+          outcome === 'worked'
+            ? tr('Recorded ✓ Worked — plasticity strengthened.', 'บันทึก ✓ ใช้ได้ผล — เพิ่มค่า Plasticity แล้ว')
+            : tr('Recorded ✗ Outdated — plasticity decayed.', 'บันทึก ✗ ล้าสมัย — ลดค่า Plasticity แล้ว'),
+          outcome === 'worked' ? 'success' : 'warn'
+        );
+        await loadSkillsStudio();
+        if (typeof PF.refreshHeroBrainData === 'function') {
+          PF.refreshHeroBrainData();
+        }
+        return res;
+      } catch (err) {
+        toast(tr('Outcome update failed: ', 'อัปเดตผลใช้งานไม่สำเร็จ: ') + errMsg(err), 'error');
+        return null;
+      }
+    });
+  }
+
+  async function exportSkillMd(skillId, download, btnEl) {
+    if (!guardLiveMode() || !skillId) return null;
+    return withBusyLock('skill-export-' + skillId, btnEl, null, async () => {
+      try {
+        const res = await apiJson('/api/brain/skills/' + encodeURIComponent(skillId) + '/export-md');
+        const markdown = String((res && res.markdown) || '');
+        if (!markdown) {
+          toast(tr('No SKILL.md returned.', 'ไม่พบเนื้อหา SKILL.md'), 'warn');
+          return null;
+        }
+        if (download) {
+          downloadTextFile((res && res.filename) || 'SKILL.md', markdown, 'text/markdown;charset=utf-8');
+          toast(tr('Downloaded SKILL.md', 'ดาวน์โหลด SKILL.md แล้ว'), 'success');
+        } else {
+          await copyToClipboard(markdown, tr('Copied SKILL.md to clipboard!', 'คัดลอก SKILL.md แล้ว!'));
+        }
+        return res;
+      } catch (err) {
+        toast(tr('Export SKILL.md failed: ', 'ส่งออก SKILL.md ไม่สำเร็จ: ') + errMsg(err), 'error');
+        return null;
+      }
+    });
+  }
+
+  function wireSkillsContainerEvents(rootEl) {
+    if (!rootEl || rootEl.dataset.pfSkillEventsBound) return;
+    rootEl.dataset.pfSkillEventsBound = '1';
+
+    rootEl.addEventListener('change', (evt) => {
+      const chk = evt.target && evt.target.closest ? evt.target.closest('[data-skill-confirm-safety]') : null;
+      if (!chk) return;
+      const card = chk.closest('[data-skill-draft-card]');
+      const approveBtn = card ? card.querySelector('[data-skill-approve]') : null;
+      if (approveBtn) {
+        approveBtn.disabled = !chk.checked;
+      }
+    });
+
+    rootEl.addEventListener('click', (evt) => {
+      const target = evt.target && evt.target.closest ? evt.target.closest('button') : null;
+      if (!target) return;
+
+      const approveId = target.getAttribute('data-skill-approve');
+      if (approveId) {
+        approveSkillDraft(approveId, target.closest('[data-skill-draft-card]'), target);
+        return;
+      }
+      const rejectId = target.getAttribute('data-skill-reject');
+      if (rejectId) {
+        rejectSkillDraft(rejectId, target.closest('[data-skill-draft-card]'), target);
+        return;
+      }
+      const outcomeVal = target.getAttribute('data-skill-outcome');
+      const outcomeTarget = target.getAttribute('data-skill-target');
+      if (outcomeVal && outcomeTarget) {
+        reportSkillOutcome(outcomeTarget, outcomeVal, target);
+        return;
+      }
+      const copyId = target.getAttribute('data-skill-copy-md');
+      if (copyId) {
+        exportSkillMd(copyId, false, target);
+        return;
+      }
+      const dlId = target.getAttribute('data-skill-download-md');
+      if (dlId) {
+        exportSkillMd(dlId, true, target);
+      }
+    });
+  }
+
+  function wireSkillsStudioEvents() {
+    const qsFile = document.getElementById('qs-video-file');
+    if (qsFile && !qsFile.dataset.pfSkillFileBound) {
+      qsFile.dataset.pfSkillFileBound = '1';
+      qsFile.addEventListener('change', async () => {
+        const f = qsFile.files && qsFile.files[0];
+        state.skillKeyframes['qs-video-file'] = f
+          ? await sampleVideoKeyframes(f, document.getElementById('qs-video-keyframe-info'))
+          : [];
+      });
+    }
+
+    const brainFile = document.getElementById('brain-skill-file');
+    if (brainFile && !brainFile.dataset.pfSkillFileBound) {
+      brainFile.dataset.pfSkillFileBound = '1';
+      brainFile.addEventListener('change', async () => {
+        const f = brainFile.files && brainFile.files[0];
+        state.skillKeyframes['brain-skill-file'] = f
+          ? await sampleVideoKeyframes(f, document.getElementById('brain-skill-keyframe-info'))
+          : [];
+      });
+    }
+
+    const qsSubmit = document.getElementById('qs-video-submit-btn');
+    if (qsSubmit && !qsSubmit.dataset.pfSkillBtnBound) {
+      qsSubmit.dataset.pfSkillBtnBound = '1';
+      qsSubmit.addEventListener('click', () =>
+        submitVideoToSkill({
+          contextKey: 'qs',
+          urlId: 'qs-video-url',
+          titleId: 'qs-video-title',
+          provId: 'qs-video-provenance',
+          fileId: 'qs-video-file',
+          transcriptId: 'qs-video-transcript',
+          networkId: 'qs-video-allow-network',
+          infoId: 'qs-video-keyframe-info',
+          btnId: 'qs-video-submit-btn',
+          outId: 'qs-video-draft-result',
+        })
+      );
+    }
+
+    const brainSubmit = document.getElementById('btn-brain-skill-ingest');
+    if (brainSubmit && !brainSubmit.dataset.pfSkillBtnBound) {
+      brainSubmit.dataset.pfSkillBtnBound = '1';
+      brainSubmit.addEventListener('click', () =>
+        submitVideoToSkill({
+          contextKey: 'brain',
+          urlId: 'brain-skill-url',
+          titleId: 'brain-skill-title',
+          provId: 'brain-skill-provenance',
+          scopeId: 'brain-skill-scope',
+          fileId: 'brain-skill-file',
+          transcriptId: 'brain-skill-transcript',
+          networkId: 'brain-skill-allow-network',
+          infoId: 'brain-skill-keyframe-info',
+          btnId: 'btn-brain-skill-ingest',
+          outId: 'brain-skill-ingest-status',
+        })
+      );
+    }
+
+    const refreshDraftsBtn = document.getElementById('btn-brain-skill-drafts-refresh');
+    if (refreshDraftsBtn && !refreshDraftsBtn.dataset.pfSkillBtnBound) {
+      refreshDraftsBtn.dataset.pfSkillBtnBound = '1';
+      refreshDraftsBtn.addEventListener('click', () => {
+        if (!guardLiveMode()) return;
+        withBusyLock('skill-drafts-refresh', refreshDraftsBtn, null, loadSkillsStudio);
+      });
+    }
+
+    const refreshSkillsBtn = document.getElementById('btn-brain-skills-refresh');
+    if (refreshSkillsBtn && !refreshSkillsBtn.dataset.pfSkillBtnBound) {
+      refreshSkillsBtn.dataset.pfSkillBtnBound = '1';
+      refreshSkillsBtn.addEventListener('click', () => {
+        if (!guardLiveMode()) return;
+        withBusyLock('skills-refresh', refreshSkillsBtn, null, loadSkillsStudio);
+      });
+    }
+
+    wireSkillsContainerEvents(document.getElementById('qs-video-draft-result'));
+    wireSkillsContainerEvents(document.getElementById('brain-skills-panel'));
+  }
+
   // --- Tab Activation & Event Wiring ----------------------------------------
 
   function refreshGovernance() {
@@ -5414,6 +6247,7 @@
     return Promise.all([
       loadOverview(),
       loadReadiness(),
+      loadSkillsStudio(),
       loadGraphSnapshot(),
       loadMemories(),
       loadTimeline(),
@@ -5437,6 +6271,7 @@
       await Promise.all([
         loadOverview(),
         loadReadiness(),
+        loadSkillsStudio(),
         loadGraphSnapshot(),
         loadMemories(),
         loadTimeline(),
@@ -5446,10 +6281,12 @@
     } else {
       loadOverview();
       loadReadiness();
+      loadSkillsStudio();
     }
   }
 
   function wireDomEvents() {
+    wireSkillsStudioEvents();
     // Ingest, Sync & 1-Click Backup
     const btnIngest = document.getElementById('btn-brain-ingest');
     if (btnIngest) btnIngest.addEventListener('click', () => runBrainIngest(false));
@@ -6060,6 +6897,9 @@
       else if (state.bridgeEvalReport) renderBridgeEval(state.bridgeEvalReport);
       renderMcpClients();
       renderApiPresets();
+      renderSkillRouteBadges();
+      renderSkillDraftsList();
+      renderActiveSkillsList();
       updateGraphStatsBar();
       renderGraphCanvas();
     };
@@ -6076,6 +6916,7 @@
           onBrainTabOpened();
         } else {
           loadOverview();
+          loadSkillsStudio();
           refreshGovernance();
         }
       }
@@ -6106,12 +6947,16 @@
     renderCommunitiesList();
     renderRagResults(null, false);
     renderMcpClients();
+    renderSkillRouteBadges();
+    renderSkillDraftsList();
+    renderActiveSkillsList();
 
     const brainTab = document.getElementById('tab-brain');
     if (brainTab && brainTab.classList.contains('active')) {
       onBrainTabOpened();
     } else if (isLiveMode()) {
       loadOverview();
+      loadSkillsStudio();
       refreshGovernance();
     }
   }
@@ -6121,6 +6966,7 @@
     refresh,
     loadOverview,
     loadReadiness,
+    loadSkillsStudio,
     runBrainBackup,
     loadGraphSnapshot,
     selectAndFocusGraphEntity,

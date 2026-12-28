@@ -517,6 +517,26 @@ pub fn retrieve_with_query_vector(
     )
 }
 
+pub(crate) fn is_quarantined_skill_chunk(chunk: &BrainChunk) -> bool {
+    chunk.tags.iter().any(|t| {
+        let low = t.trim().to_ascii_lowercase();
+        low == "skill_level:lv0_quarantined" || low == "skill_status:quarantined"
+    })
+}
+
+fn skill_chunk_weight(chunk: &BrainChunk) -> f64 {
+    let mut weight = 1.0_f64;
+    for tag in &chunk.tags {
+        let low = tag.trim().to_ascii_lowercase();
+        if low == "skill_level:lv1_draft" {
+            weight *= 0.6;
+        } else if low == "skill_status:disputed" {
+            weight *= 0.5;
+        }
+    }
+    weight
+}
+
 struct MetadataFilter {
     namespace: Option<String>,
     source: Option<String>,
@@ -577,6 +597,9 @@ impl MetadataFilter {
     /// `after`/`before` compare RFC3339 timestamps when both sides parse cleanly,
     /// falling back to ISO-8601 lexicographical string comparison otherwise.
     fn matches(&self, chunk: &BrainChunk) -> bool {
+        if is_quarantined_skill_chunk(chunk) {
+            return false;
+        }
         if self
             .namespace
             .as_deref()
@@ -797,10 +820,11 @@ where
             0.0
         };
 
-        let final_score = sanitize_unit_weight(
+        let base_score = sanitize_unit_weight(
             rrf_weight * base_rrf + exact_bonus + phrase_ident_bonus + recency_bonus,
             0.0,
         );
+        let final_score = sanitize_unit_weight(base_score * skill_chunk_weight(entry.chunk), 0.0);
         scored.push(ScoredCandidate {
             chunk: entry.chunk,
             score: final_score,

@@ -1429,3 +1429,198 @@ fn test_phase48_studio_v5_hippo_workbench_and_8arch_contracts() {
         "Phase 48 bpHippo* keys missing from DICT.th in web/i18n.js: {missing_th:#?}"
     );
 }
+
+#[test]
+fn ui_contract_v03_living_cortex_home_quickstart_and_paxa_skills() {
+    let dir = tempdir().expect("create isolated tempdir");
+    let paths = StorePaths::from_root(dir.path().to_path_buf());
+    paths.ensure_dirs().expect("ensure store directories");
+
+    let live_html = render_live_app(&paths);
+    let static_path = write_static_dashboard(&paths).expect("write static dashboard");
+    let static_html = fs::read_to_string(&static_path).expect("read static dashboard HTML");
+
+    for (mode, html) in [("live", &live_html), ("static", &static_html)] {
+        let lower_html = html.to_ascii_lowercase();
+        assert_eq!(
+            lower_html.matches("</script").count(),
+            2,
+            "{mode}: rendered HTML must have exact </script count == 2"
+        );
+        assert_eq!(
+            lower_html.matches("</style").count(),
+            1,
+            "{mode}: rendered HTML must have exact </style count == 1"
+        );
+
+        for element_id in [
+            "qs-video-skill-card",
+            "qs-video-route-badge",
+            "qs-video-url",
+            "qs-video-title",
+            "qs-video-provenance",
+            "qs-video-file",
+            "qs-video-transcript",
+            "qs-video-allow-network",
+            "qs-video-submit-btn",
+            "qs-video-draft-result",
+            "brain-skills-panel",
+            "brain-skill-route-badge",
+            "brain-skill-url",
+            "brain-skill-title",
+            "brain-skill-provenance",
+            "brain-skill-scope",
+            "brain-skill-file",
+            "brain-skill-transcript",
+            "brain-skill-allow-network",
+            "btn-brain-skill-ingest",
+            "btn-brain-skill-drafts-refresh",
+            "btn-brain-skills-refresh",
+            "brain-skill-drafts-list",
+            "brain-skills-list",
+        ] {
+            let id_attr = format!("id=\"{element_id}\"");
+            assert!(
+                html.contains(&id_attr),
+                "{mode}: missing v0.3 Living Cortex / Video-to-Skill element {id_attr}"
+            );
+        }
+    }
+
+    let web_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("web");
+
+    // 1. web/factory3d.js hooks pf:skill-approved & /api/brain/skills within the 80-node cap,
+    //    with 0 new shaders (VERT, DOT, LINE only) and zero fake XP/streak gamification.
+    let factory3d_js = fs::read_to_string(web_dir.join("factory3d.js"))
+        .expect("read web/factory3d.js");
+    for needle in [
+        "pf:skill-approved",
+        "/api/brain/skills",
+        "/api/graph/snapshot?max_nodes=60",
+        "slice(0, 60)",
+        "slice(0, 20)",
+        "slice(0, 80)",
+        "const VERT =",
+        "const DOT =",
+        "const LINE =",
+    ] {
+        assert!(
+            factory3d_js.contains(needle),
+            "web/factory3d.js missing v0.3 Living Cortex contract: {needle}"
+        );
+    }
+    assert_eq!(
+        factory3d_js.matches("makeProg(").count(),
+        2,
+        "web/factory3d.js must keep strictly 2 shader programs (DOT and LINE)"
+    );
+    assert_eq!(
+        factory3d_js.matches("gl.createShader(").count(),
+        1,
+        "web/factory3d.js must not add extra gl.createShader call sites"
+    );
+    let factory3d_lower = factory3d_js.to_ascii_lowercase();
+    for forbidden in ["xp_bar", "xpbar", "daily_streak", "daily streak", "level-up", "levelup"] {
+        assert!(
+            !factory3d_lower.contains(forbidden),
+            "web/factory3d.js must not contain fake gamification term '{forbidden}'"
+        );
+    }
+
+    // 2. web/studio_brain.js references Paxa defaults without Whisper/Qwen-VL and enforces
+    //    http(s)-only proof links with zero raw </script or </style tags.
+    let studio_brain_js = fs::read_to_string(web_dir.join("studio_brain.js"))
+        .expect("read web/studio_brain.js");
+    for needle in [
+        "paxalabs/paxa-poopeyasr-50m",
+        "wayu-ai/wayu-paxa-ocr-zero",
+        "pf:skill-approved",
+        "isSafeHttpUrl",
+        "/api/brain/skills",
+        "/api/brain/skills/video",
+        "/api/brain/skills/drafts/",
+        "/export-md",
+    ] {
+        assert!(
+            studio_brain_js.contains(needle),
+            "web/studio_brain.js missing v0.3 Video-to-Skill contract: {needle}"
+        );
+    }
+    let studio_brain_lower = studio_brain_js.to_ascii_lowercase();
+    for forbidden in [
+        "whisper",
+        "qwen",
+        "xp_bar",
+        "xpbar",
+        "daily_streak",
+        "daily streak",
+        "level-up",
+        "levelup",
+        "</script",
+        "</style",
+    ] {
+        assert!(
+            !studio_brain_lower.contains(forbidden),
+            "web/studio_brain.js must not contain '{forbidden}'"
+        );
+    }
+
+    // 3. Verify all data-i18n-placeholder keys and v0.3 skill.* / qs.video_* / brain.skills_*
+    //    keys exist in BOTH DICT.en and DICT.th in web/i18n.js.
+    let index_html = fs::read_to_string(web_dir.join("index.html"))
+        .expect("read web/index.html");
+    let i18n_js = fs::read_to_string(web_dir.join("i18n.js"))
+        .expect("read web/i18n.js");
+    let en_keys = parse_dict_keys(extract_dict_section(&i18n_js, "en"));
+    let th_keys = parse_dict_keys(extract_dict_section(&i18n_js, "th"));
+
+    let ph_re = Regex::new(r#"data-i18n-placeholder="([^"]+)""#).expect("compile placeholder regex");
+    let mut required_keys: BTreeSet<String> = ph_re
+        .captures_iter(&index_html)
+        .map(|cap| cap[1].to_string())
+        .collect();
+    for key in [
+        "qs.video_title",
+        "qs.video_desc",
+        "skill.route_default",
+        "skill.url_lbl",
+        "skill.url_ph",
+        "skill.title_lbl",
+        "skill.title_ph",
+        "skill.provenance_lbl",
+        "skill.prov_external",
+        "skill.prov_sop",
+        "skill.file_lbl",
+        "skill.transcript_lbl",
+        "skill.transcript_ph",
+        "skill.allow_network_lbl",
+        "skill.extract_btn",
+        "brain.skills_title",
+        "brain.skills_subtitle",
+        "brain.skills_refresh_drafts",
+        "brain.skills_refresh_active",
+        "brain.skills_drafts_head",
+        "brain.skills_active_head",
+    ] {
+        required_keys.insert(key.to_string());
+    }
+
+    let missing_en: Vec<&str> = required_keys
+        .iter()
+        .filter(|k| !en_keys.contains(*k))
+        .map(String::as_str)
+        .collect();
+    let missing_th: Vec<&str> = required_keys
+        .iter()
+        .filter(|k| !th_keys.contains(*k))
+        .map(String::as_str)
+        .collect();
+    assert!(
+        missing_en.is_empty(),
+        "v0.3 / placeholder i18n keys missing from DICT.en: {missing_en:#?}"
+    );
+    assert!(
+        missing_th.is_empty(),
+        "v0.3 / placeholder i18n keys missing from DICT.th: {missing_th:#?}"
+    );
+}
