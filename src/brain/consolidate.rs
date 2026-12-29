@@ -8,7 +8,7 @@
 use crate::brain::ingest::{remove_skill_from_corpus, sync_memory_to_corpus, sync_skill_to_corpus};
 use crate::brain::memory::{list_active_memories, list_active_memories_scoped, remember};
 use crate::brain::tokens::narrow_scopes;
-use crate::brain::types::{MemoryItem, MemoryKind, RememberRequest};
+use crate::brain::types::{IdeaStatus, MemoryItem, MemoryKind, RememberRequest};
 use crate::collect::{read_bounded_line, BoundedLineRead, MAX_JSONL_LINE_BYTES};
 use crate::config::{atomic_write, truncate_chars, StorePaths};
 use crate::rag::tokenizer::{is_stopword, tokenize};
@@ -490,7 +490,23 @@ pub fn compute_memory_retention(
                 } else {
                     DEFAULT_IMPORTANCE
                 };
-                let stability = (14.0 + (imp * 45.0) + (item.access_count as f64 * 12.0))
+                let surprise_bonus_days = item
+                    .metadata
+                    .get("surprise_score")
+                    .and_then(|v| v.trim().parse::<f64>().ok())
+                    .filter(|v| v.is_finite() && *v >= 0.70)
+                    .map_or(0.0, |v| (v.clamp(0.0, 1.0)) * 30.0);
+                let lifecycle_bonus_days = match item.idea_status {
+                    Some(IdeaStatus::Falsified) => 60.0,
+                    Some(IdeaStatus::Proven | IdeaStatus::Evolved) => 45.0,
+                    Some(IdeaStatus::Benchmarked) => 25.0,
+                    _ => 0.0,
+                };
+                let stability = (14.0
+                    + (imp * 45.0)
+                    + (item.access_count as f64 * 12.0)
+                    + surprise_bonus_days
+                    + lifecycle_bonus_days)
                     .clamp(MIN_STABILITY_DAYS, MAX_STABILITY_DAYS);
                 let ret = (-age_days.max(0.0) / stability).exp().clamp(0.0, 1.0);
                 let stale = ret < threshold && age_days >= MIN_STALE_AGE_DAYS;
@@ -572,6 +588,16 @@ pub fn consolidate_memories_sleep(
     let mut by_namespace: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (idx, item) in active.iter().enumerate() {
         if is_already_consolidated(item) {
+            continue;
+        }
+        // Never collapse Falsified ideas into generic consolidated cards so their
+        // exact `falsified_reason` remains crisp for the Dead-End Prevention Guard.
+        if item.idea_status == Some(IdeaStatus::Falsified)
+            || item
+                .falsified_reason
+                .as_deref()
+                .is_some_and(|r| !r.trim().is_empty())
+        {
             continue;
         }
         let ns_key = normalize_namespace(&item.namespace).to_lowercase();
@@ -659,6 +685,13 @@ pub fn consolidate_memories_sleep(
                     None
                 };
 
+                let has_concept_members = members.iter().any(|m| m.idea_status.is_some());
+                let (idea_status, derived_from) = if has_concept_members {
+                    (Some(IdeaStatus::Evolved), card.source_memory_ids.clone())
+                } else {
+                    (None, Vec::new())
+                };
+
                 let req = RememberRequest {
                     content: card.content.clone(),
                     title: Some(card.title.clone()),
@@ -672,6 +705,9 @@ pub fn consolidate_memories_sleep(
                     ttl_days: None,
                     supersedes,
                     metadata,
+                    idea_status,
+                    derived_from,
+                    ..Default::default()
                 };
 
                 let saved = remember(paths, req)?;
@@ -2475,6 +2511,7 @@ mod tests {
             supersedes: None,
             content_hash: String::new(),
             metadata: BTreeMap::new(),
+            ..Default::default()
         }
     }
 

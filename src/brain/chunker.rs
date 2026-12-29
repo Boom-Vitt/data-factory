@@ -3684,6 +3684,7 @@ Assistant: Combine BM25 with cosine similarity using Reciprocal Rank Fusion for 
             supersedes: None,
             content_hash: String::new(),
             metadata: BTreeMap::new(),
+            ..Default::default()
         };
 
         let chunk = chunk_memory(&item);

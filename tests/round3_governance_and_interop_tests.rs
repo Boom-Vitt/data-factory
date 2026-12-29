@@ -351,6 +351,7 @@ fn e2e_learn_review_start_and_quote_drift_lifecycle() {
             ttl_days: None,
             supersedes: None,
             metadata: drifted_meta,
+            ..Default::default()
         },
     )
     .expect("persist drifted quote memory");
@@ -454,6 +455,7 @@ protecting restricted credentials with [[SecretBetaCipher]].
             ttl_days: None,
             supersedes: None,
             metadata: BTreeMap::new(),
+            ..Default::default()
         },
     )
     .expect("seed client_alpha memory");
@@ -474,6 +476,7 @@ protecting restricted credentials with [[SecretBetaCipher]].
             ttl_days: None,
             supersedes: None,
             metadata: BTreeMap::new(),
+            ..Default::default()
         },
     )
     .expect("seed client_beta memory");
@@ -1353,6 +1356,7 @@ ObsidianVault forwards SecretBetaSentinel alerts across VortexBridge for tenant_
             ttl_days: None,
             supersedes: None,
             metadata: BTreeMap::new(),
+            ..Default::default()
         },
     )
     .expect("remember tenant_alpha standing rule");
@@ -1373,6 +1377,7 @@ ObsidianVault forwards SecretBetaSentinel alerts across VortexBridge for tenant_
             ttl_days: None,
             supersedes: None,
             metadata: BTreeMap::new(),
+            ..Default::default()
         },
     )
     .expect("remember tenant_beta standing rule");

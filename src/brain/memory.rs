@@ -5,8 +5,8 @@
 //! supersede metadata, and UTF-8-safe Thai + English recall ranking.
 
 use super::types::{
-    BrainDocKind, BrainDocument, MemoryItem, MemoryKind, MemoryRecallHit, RecallQuery,
-    RememberRequest,
+    BrainDocKind, BrainDocument, ConceptEdge, IdeaStatus, MemoryItem, MemoryKind, MemoryRecallHit,
+    RecallQuery, RememberRequest,
 };
 use crate::collect::{
     read_bounded_line, read_jsonl_records, BoundedLineRead, MAX_JSONL_LINE_BYTES,
@@ -59,6 +59,95 @@ pub struct UpdateMemoryRequest {
     pub tags: Option<Vec<String>>,
     pub importance: Option<f32>,
     pub pinned: Option<bool>,
+    #[serde(default)]
+    pub idea_status: Option<IdeaStatus>,
+    #[serde(default)]
+    pub derived_from: Option<Vec<String>>,
+    #[serde(default)]
+    pub falsified_reason: Option<String>,
+    #[serde(default)]
+    pub benchmark_delta: Option<String>,
+    #[serde(default)]
+    pub concept_edges: Option<Vec<ConceptEdge>>,
+}
+
+/// Outcome of Surprise-Gated & Information-Gain memory admission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SurpriseWriteAction {
+    CreatedNew,
+    CreatedHighSurprise,
+    ReinforcedExisting,
+    ExactHashMerged,
+}
+
+impl SurpriseWriteAction {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::CreatedNew => "created_new",
+            Self::CreatedHighSurprise => "created_high_surprise",
+            Self::ReinforcedExisting => "reinforced_existing",
+            Self::ExactHashMerged => "exact_hash_merged",
+        }
+    }
+}
+
+/// Configuration for deterministic Pure-Rust Surprise-Gated memory writes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SurpriseGateConfig {
+    /// Whether low-surprise near-duplicates reinforce existing memories instead of writing duplicates.
+    pub enabled: bool,
+    /// Below this novelty score (`0.0..=1.0`), non-contradictory near-duplicates reinforce existing salience.
+    pub low_surprise_threshold: f64,
+    /// At or above this novelty score (`0.0..=1.0`), new memories receive elevated initial salience.
+    pub high_surprise_threshold: f64,
+    /// Importance increment applied when reinforcing an existing memory.
+    pub reinforce_importance_step: f32,
+    /// Salience boost applied to high-surprise breakthroughs / postmortems / new algorithms.
+    pub high_surprise_salience_boost: f32,
+}
+
+impl Default for SurpriseGateConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            low_surprise_threshold: 0.26,
+            high_surprise_threshold: 0.70,
+            reinforce_importance_step: 0.04,
+            high_surprise_salience_boost: 0.15,
+        }
+    }
+}
+
+/// Deterministic novelty / information-gain assessment of a candidate memory
+/// against its same-namespace active neighborhood.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SurpriseAssessment {
+    /// Final bounded novelty / surprise score in `[0.0, 1.0]`.
+    pub surprise_score: f64,
+    /// Highest combined lexical + semantic overlap against the scoped neighborhood.
+    pub max_similarity: f64,
+    /// ID of the closest existing memory in the same namespace (if any).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closest_memory_id: Option<String>,
+    /// True when the candidate flips polarity against a closely related memory.
+    pub is_contradiction: bool,
+    /// True when the candidate carries falsification, benchmark delta, postmortem, or breakthrough signals.
+    pub is_breakthrough_or_falsification: bool,
+    /// Novel entities/concepts introduced by the candidate that were absent in the neighborhood.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub novel_entities: Vec<String>,
+    /// Fraction of candidate entities that are novel (`0.0..=1.0`).
+    pub novel_entity_ratio: f64,
+}
+
+/// Full result returned by [`remember_with_surprise_gate`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SurpriseWriteResult {
+    pub memory: MemoryItem,
+    pub action: SurpriseWriteAction,
+    pub assessment: SurpriseAssessment,
+    pub salience_boost_applied: f32,
 }
 
 /// Result of verifying a quoted claim against ingested Second Brain documents
@@ -206,15 +295,334 @@ pub fn load_all_memories(paths: &StorePaths) -> Result<Vec<MemoryItem>> {
     Ok(items)
 }
 
+const EN_BREAKTHROUGH_CUES: &[&str] = &[
+    "falsified",
+    "disproven",
+    "refuted",
+    "postmortem",
+    "breakthrough",
+    "outperforms",
+    "benchmark",
+    "regression",
+    "dead-end",
+    "dead end",
+    "novel algorithm",
+    "new algorithm",
+];
+
+const TH_BREAKTHROUGH_CUES: &[&str] = &[
+    "พิสูจน์แล้วว่าผิด",
+    "ล้มเหลว",
+    "ทางตัน",
+    "ผลทดสอบ",
+    "แนวคิดใหม่",
+    "อัลกอริทึมใหม่",
+    "ถดถอย",
+    "เหนือกว่า",
+];
+
+fn sanitize_derived_from(raw: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for id in raw {
+        let cleaned = crate::redact::redact(id.trim());
+        let trimmed = cleaned.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+fn sanitize_concept_edges(raw: &[ConceptEdge]) -> Vec<ConceptEdge> {
+    let mut out: Vec<ConceptEdge> = Vec::new();
+    for edge in raw {
+        let target = crate::redact::redact(edge.target_id.trim());
+        let trimmed_target = target.trim();
+        if trimmed_target.is_empty() {
+            continue;
+        }
+        let note = edge
+            .note
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(crate::redact::redact);
+        if !out
+            .iter()
+            .any(|e| e.target_id == trimmed_target && e.kind == edge.kind)
+        {
+            out.push(ConceptEdge {
+                target_id: trimmed_target.to_string(),
+                kind: edge.kind,
+                note,
+            });
+        }
+    }
+    out
+}
+
+fn merge_string_vec_unique(target: &mut Vec<String>, incoming: &[String]) {
+    for val in incoming {
+        if !val.is_empty() && !target.iter().any(|e| e == val) {
+            target.push(val.clone());
+        }
+    }
+}
+
+fn merge_concept_edges(target: &mut Vec<ConceptEdge>, incoming: &[ConceptEdge]) {
+    for edge in incoming {
+        if let Some(existing) = target
+            .iter_mut()
+            .find(|e| e.target_id == edge.target_id && e.kind == edge.kind)
+        {
+            if existing.note.is_none() && edge.note.is_some() {
+                existing.note = edge.note.clone();
+            }
+        } else {
+            target.push(edge.clone());
+        }
+    }
+}
+
+fn overlap_coefficient(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
+    let min_len = a.len().min(b.len());
+    if min_len == 0 {
+        return 0.0;
+    }
+    let (small, large) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    let intersection = small.iter().filter(|tok| large.contains(*tok)).count();
+    intersection as f64 / min_len as f64
+}
+
+fn cosine_similarity_f32(a: &[f32], b: &[f32]) -> f64 {
+    if a.len() != b.len() || a.is_empty() {
+        return 0.0;
+    }
+    let mut dot = 0.0_f64;
+    let mut norm_a = 0.0_f64;
+    let mut norm_b = 0.0_f64;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        let xf = f64::from(x);
+        let yf = f64::from(y);
+        dot += xf * yf;
+        norm_a += xf * xf;
+        norm_b += yf * yf;
+    }
+    let denom = norm_a.sqrt() * norm_b.sqrt();
+    if denom <= f64::EPSILON || !denom.is_finite() {
+        0.0
+    } else {
+        (dot / denom).clamp(-1.0, 1.0)
+    }
+}
+
+fn extract_salient_entities(raw_text: &str) -> BTreeSet<String> {
+    let mut entities = BTreeSet::new();
+    for raw_tok in raw_text.split(|c: char| {
+        c.is_whitespace() || matches!(c, ',' | ';' | ':' | '(' | ')' | '[' | ']' | '{' | '}' | '"' | '\'')
+    }) {
+        let tok = raw_tok.trim_matches(|c: char| matches!(c, '`' | '.' | '!' | '?' | '*' | '#'));
+        if tok.len() < 2 {
+            continue;
+        }
+        let has_upper = tok.chars().any(|c| c.is_ascii_uppercase());
+        let has_lower = tok.chars().any(|c| c.is_ascii_lowercase());
+        let is_camel_or_pascal = has_upper && has_lower && tok.chars().skip(1).any(|c| c.is_ascii_uppercase());
+        let is_acronym = tok.len() >= 2 && tok.len() <= 10 && tok.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+        let is_snake_or_kebab = (tok.contains('_') || tok.contains('-'))
+            && tok.chars().any(|c| c.is_ascii_alphabetic())
+            && tok.len() >= 4;
+        let is_backticked = raw_tok.starts_with('`') && raw_tok.ends_with('`');
+        let is_thai_term = tok.chars().any(|c| ('\u{0E00}'..='\u{0E7F}').contains(&c)) && tok.chars().count() >= 4;
+        if is_camel_or_pascal || is_acronym || is_snake_or_kebab || is_backticked || is_thai_term {
+            entities.insert(tok.to_lowercase());
+        }
+    }
+    entities
+}
+
+fn has_breakthrough_or_falsification_cue(norm: &str) -> bool {
+    EN_BREAKTHROUGH_CUES.iter().any(|cue| norm.contains(cue))
+        || TH_BREAKTHROUGH_CUES.iter().any(|cue| norm.contains(cue))
+}
+
+fn round4_surprise(v: f64) -> f64 {
+    if !v.is_finite() {
+        return 0.0;
+    }
+    (v.clamp(0.0, 1.0) * 10_000.0).round() / 10_000.0
+}
+
+/// Computes a deterministic Pure-Rust Novelty / Surprise Score (`0.0..=1.0`) for
+/// a candidate [`RememberRequest`] against the active memories strictly inside
+/// the candidate's normalized namespace.
+///
+/// Combines `1 - max(lexical + semantic overlap)` with boosts for polarity
+/// contradictions, falsifications/postmortems/benchmark breakthroughs, and
+/// newly introduced entities/concepts.
+pub fn assess_memory_surprise(
+    req: &RememberRequest,
+    existing_items: &[MemoryItem],
+    now: DateTime<Utc>,
+) -> SurpriseAssessment {
+    let namespace = normalize_namespace(req.namespace.as_deref());
+    let superseded_ids = collect_superseded_ids(existing_items);
+
+    let title_part = req.title.as_deref().map(str::trim).unwrap_or("");
+    let combined_raw = if title_part.is_empty() {
+        req.content.trim().to_string()
+    } else {
+        format!("{title_part} {}", req.content.trim())
+    };
+    let cand_norm = normalize_for_match(&combined_raw);
+    let cand_tokens = similarity_token_set(&cand_norm);
+    let cand_vec = crate::rag::vector::embed_local_hash(&combined_raw, 256);
+    let cand_entities = extract_salient_entities(&combined_raw);
+    let cand_negated = has_negation_cue(&cand_norm);
+
+    let is_breakthrough_or_falsification = req.idea_status == Some(IdeaStatus::Falsified)
+        || req
+            .falsified_reason
+            .as_deref()
+            .is_some_and(|r| !r.trim().is_empty())
+        || req
+            .benchmark_delta
+            .as_deref()
+            .is_some_and(|b| !b.trim().is_empty())
+        || matches!(req.kind, Some(MemoryKind::BugFix))
+        || has_breakthrough_or_falsification_cue(&cand_norm);
+
+    let mut neighborhood_entities: BTreeSet<String> = BTreeSet::new();
+    let mut max_sim = 0.0_f64;
+    let mut closest_id: Option<String> = None;
+    let mut closest_negated = false;
+    let mut has_neighbors = false;
+
+    for item in existing_items {
+        if !item.namespace.eq_ignore_ascii_case(&namespace) {
+            continue;
+        }
+        if is_expired(item, now) || superseded_ids.contains(item.id.as_str()) {
+            continue;
+        }
+        has_neighbors = true;
+        let item_combined = if item.title.trim().is_empty() {
+            item.content.clone()
+        } else {
+            format!("{} {}", item.title, item.content)
+        };
+        let item_norm = normalize_for_match(&item_combined);
+        let item_tokens = similarity_token_set(&item_norm);
+        let item_vec = crate::rag::vector::embed_local_hash(&item_combined, 256);
+        let item_negated = has_negation_cue(&item_norm);
+
+        neighborhood_entities.extend(extract_salient_entities(&item_combined));
+
+        let jaccard = jaccard_similarity(&cand_tokens, &item_tokens);
+        let overlap = overlap_coefficient(&cand_tokens, &item_tokens);
+        let lexical = (0.60 * jaccard + 0.40 * overlap).clamp(0.0, 1.0);
+        let semantic = cosine_similarity_f32(&cand_vec, &item_vec).clamp(0.0, 1.0);
+        let combined_sim = (0.65 * lexical + 0.35 * semantic).clamp(0.0, 1.0);
+
+        let is_better = combined_sim > max_sim + 1e-9
+            || ((combined_sim - max_sim).abs() <= 1e-9
+                && closest_id
+                    .as_deref()
+                    .is_none_or(|prev| item.id.as_str() < prev));
+        if is_better {
+            max_sim = combined_sim;
+            closest_id = Some(item.id.clone());
+            closest_negated = item_negated;
+        }
+    }
+
+    let novel_entities: Vec<String> = cand_entities
+        .difference(&neighborhood_entities)
+        .take(12)
+        .cloned()
+        .collect();
+    let novel_entity_ratio = if cand_entities.is_empty() {
+        0.0
+    } else {
+        novel_entities.len() as f64 / cand_entities.len() as f64
+    };
+
+    if !has_neighbors {
+        return SurpriseAssessment {
+            surprise_score: 1.0,
+            max_similarity: 0.0,
+            closest_memory_id: None,
+            is_contradiction: false,
+            is_breakthrough_or_falsification,
+            novel_entities,
+            novel_entity_ratio: round4_surprise(novel_entity_ratio),
+        };
+    }
+
+    let base_novelty = (1.0 - max_sim).clamp(0.0, 1.0);
+    let is_contradiction = max_sim >= 0.30 && (cand_negated != closest_negated);
+    let contradiction_boost = if is_contradiction { 0.28 } else { 0.0 };
+    let breakthrough_boost = if is_breakthrough_or_falsification {
+        0.22
+    } else {
+        0.0
+    };
+    let entity_boost = 0.16 * novel_entity_ratio;
+
+    let surprise_score =
+        round4_surprise(base_novelty + contradiction_boost + breakthrough_boost + entity_boost);
+
+    SurpriseAssessment {
+        surprise_score,
+        max_similarity: round4_surprise(max_sim),
+        closest_memory_id: closest_id,
+        is_contradiction,
+        is_breakthrough_or_falsification,
+        novel_entities,
+        novel_entity_ratio: round4_surprise(novel_entity_ratio),
+    }
+}
+
 /// Persist an explicit memory into the vault with secret redaction, SHA-256
 /// deduplication within the same namespace, optional TTL expiry, and atomic write.
+/// When `req.surprise_gate` is `true`, delegates to Surprise-Gated admission.
 pub fn remember(paths: &StorePaths, req: RememberRequest) -> Result<MemoryItem> {
+    if req.surprise_gate {
+        return remember_with_surprise_gate(paths, req, &SurpriseGateConfig::default())
+            .map(|res| res.memory);
+    }
     validate_remember_request(&req)?;
 
     let mut items = load_all_memories(paths)?;
-    let idx = apply_remember_request(&mut items, req, Utc::now())?;
+    let (idx, _, _, _) = apply_remember_request_inner(&mut items, req, Utc::now(), None)?;
     save_all_memories(paths, &items)?;
     Ok(items[idx].clone())
+}
+
+/// Persist an explicit memory through the deterministic Pure-Rust Surprise-Gated
+/// & Information-Gain memory controller:
+/// - Low-surprise near-duplicates in the same namespace reinforce the closest
+///   existing memory's salience and retention (`access_count += 1`, gentle
+///   importance bump, tag/metadata merge) instead of bloating context.
+/// - High-surprise breakthroughs, contradictions, failure postmortems, and new
+///   algorithms receive elevated initial salience.
+pub fn remember_with_surprise_gate(
+    paths: &StorePaths,
+    req: RememberRequest,
+    cfg: &SurpriseGateConfig,
+) -> Result<SurpriseWriteResult> {
+    validate_remember_request(&req)?;
+
+    let mut items = load_all_memories(paths)?;
+    let (idx, action, assessment, salience_boost_applied) =
+        apply_remember_request_inner(&mut items, req, Utc::now(), Some(cfg))?;
+    save_all_memories(paths, &items)?;
+    Ok(SurpriseWriteResult {
+        memory: items[idx].clone(),
+        action,
+        assessment,
+        salience_boost_applied,
+    })
 }
 
 /// Atomically ingest a batch of explicit memories in a single disk write.
@@ -239,10 +647,12 @@ pub fn remember_many(paths: &StorePaths, reqs: Vec<RememberRequest>) -> Result<V
 
     let mut items = load_all_memories(paths)?;
     let now = Utc::now();
+    let default_gate = SurpriseGateConfig::default();
     let mut result_indices = Vec::with_capacity(reqs.len());
 
     for req in reqs {
-        let idx = apply_remember_request(&mut items, req, now)?;
+        let gate_cfg = req.surprise_gate.then_some(&default_gate);
+        let (idx, _, _, _) = apply_remember_request_inner(&mut items, req, now, gate_cfg)?;
         result_indices.push(idx);
     }
 
@@ -265,13 +675,19 @@ fn validate_remember_request(req: &RememberRequest) -> Result<()> {
     Ok(())
 }
 
-fn apply_remember_request(
+fn apply_remember_request_inner(
     items: &mut Vec<MemoryItem>,
     req: RememberRequest,
     now: DateTime<Utc>,
-) -> Result<usize> {
-    let raw_content = validate_content(&req.content)?;
+    surprise_cfg: Option<&SurpriseGateConfig>,
+) -> Result<(usize, SurpriseWriteAction, SurpriseAssessment, f32)> {
+    let assessment = if surprise_cfg.is_some() {
+        assess_memory_surprise(&req, items, now)
+    } else {
+        SurpriseAssessment::default()
+    };
 
+    let raw_content = validate_content(&req.content)?;
     let content = crate::redact::redact(raw_content);
     let explicit_title = req
         .title
@@ -300,11 +716,32 @@ fn apply_remember_request(
         .filter(|s| !s.is_empty())
         .map(crate::redact::redact);
     let importance_opt = req.importance.map(sanitize_importance);
-    let redacted_metadata: BTreeMap<String, String> = req
+    let mut redacted_metadata: BTreeMap<String, String> = req
         .metadata
         .into_iter()
         .map(|(k, v)| (crate::redact::redact(&k), crate::redact::redact(&v)))
         .collect();
+    let falsified_reason = req
+        .falsified_reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(crate::redact::redact);
+    let benchmark_delta = req
+        .benchmark_delta
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(crate::redact::redact);
+    let derived_from = sanitize_derived_from(&req.derived_from);
+    let concept_edges = sanitize_concept_edges(&req.concept_edges);
+    let idea_status = req.idea_status.or_else(|| {
+        if falsified_reason.is_some() {
+            Some(IdeaStatus::Falsified)
+        } else {
+            None
+        }
+    });
 
     let now_str = now.to_rfc3339();
     let expires_at = match req.ttl_days {
@@ -321,10 +758,11 @@ fn apply_remember_request(
     };
     let content_hash = sha256_hex(&content);
 
+    // 1. Exact SHA-256 content-hash deduplication within same namespace.
     if let Some((idx, existing)) = items.iter_mut().enumerate().find(|(_, item)| {
         item.namespace.eq_ignore_ascii_case(&namespace) && item.content_hash == content_hash
     }) {
-        existing.updated_at = now_str;
+        existing.updated_at = now_str.clone();
         if let Some(title) = explicit_title {
             existing.title = title;
         }
@@ -350,10 +788,124 @@ fn apply_remember_request(
         if let Some(sref) = source_ref {
             existing.source_ref = Some(sref);
         }
+        if let Some(status) = idea_status {
+            existing.idea_status = Some(status);
+        }
+        merge_string_vec_unique(&mut existing.derived_from, &derived_from);
+        if let Some(reason) = falsified_reason {
+            existing.falsified_reason = Some(reason);
+        }
+        if let Some(delta) = benchmark_delta {
+            existing.benchmark_delta = Some(delta);
+        }
+        merge_concept_edges(&mut existing.concept_edges, &concept_edges);
         existing.metadata.extend(redacted_metadata);
+        if surprise_cfg.is_some() {
+            existing.access_count = existing.access_count.saturating_add(1);
+            existing.last_accessed_at = Some(now_str);
+        }
 
-        return Ok(idx);
+        return Ok((idx, SurpriseWriteAction::ExactHashMerged, assessment, 0.0));
     }
+
+    // 2. Surprise-Gated low-surprise near-duplicate reinforcement (never collapses contradictions,
+    //    falsifications, or explicit concept lifecycle updates).
+    if let Some(cfg) = surprise_cfg.filter(|c| c.enabled) {
+        let low_thresh = if cfg.low_surprise_threshold.is_finite() {
+            cfg.low_surprise_threshold.clamp(0.05, 0.60)
+        } else {
+            0.26
+        };
+        let has_explicit_lifecycle = idea_status.is_some()
+            || falsified_reason.is_some()
+            || benchmark_delta.is_some()
+            || !derived_from.is_empty()
+            || !concept_edges.is_empty()
+            || supersedes.is_some();
+
+        if !assessment.is_contradiction
+            && !assessment.is_breakthrough_or_falsification
+            && !has_explicit_lifecycle
+            && assessment.surprise_score < low_thresh
+        {
+            if let Some(closest_id) = assessment.closest_memory_id.as_deref() {
+                if let Some((idx, existing)) = items
+                    .iter_mut()
+                    .enumerate()
+                    .find(|(_, item)| item.id == closest_id)
+                {
+                    let step = if cfg.reinforce_importance_step.is_finite() {
+                        cfg.reinforce_importance_step.clamp(0.0, 0.25)
+                    } else {
+                        0.04
+                    };
+                    let before_imp = sanitize_importance(existing.importance);
+                    let after_imp = (before_imp + step).clamp(0.0, 1.0);
+                    existing.importance = after_imp;
+                    existing.access_count = existing.access_count.saturating_add(1);
+                    existing.last_accessed_at = Some(now_str.clone());
+                    existing.updated_at = now_str;
+                    merge_tags(&mut existing.tags, &tags);
+                    if req.pinned {
+                        existing.pinned = true;
+                    }
+                    let reinforcements = existing
+                        .metadata
+                        .get("surprise_reinforcements")
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .unwrap_or(0)
+                        .saturating_add(1);
+                    existing.metadata.insert(
+                        "surprise_reinforcements".to_string(),
+                        reinforcements.to_string(),
+                    );
+                    existing.metadata.insert(
+                        "last_surprise_score".to_string(),
+                        format!("{:.4}", assessment.surprise_score),
+                    );
+                    existing.metadata.extend(redacted_metadata);
+
+                    return Ok((
+                        idx,
+                        SurpriseWriteAction::ReinforcedExisting,
+                        assessment,
+                        (after_imp - before_imp).max(0.0),
+                    ));
+                }
+            }
+        }
+    }
+
+    // 3. New memory creation with high-surprise salience elevation.
+    let base_importance = importance_opt.unwrap_or(DEFAULT_IMPORTANCE);
+    let (final_importance, action, salience_boost_applied) = if let Some(cfg) = surprise_cfg {
+        let high_thresh = if cfg.high_surprise_threshold.is_finite() {
+            cfg.high_surprise_threshold.clamp(0.50, 0.95)
+        } else {
+            0.70
+        };
+        redacted_metadata.insert(
+            "surprise_score".to_string(),
+            format!("{:.4}", assessment.surprise_score),
+        );
+        if assessment.surprise_score >= high_thresh {
+            let boost = if cfg.high_surprise_salience_boost.is_finite() {
+                cfg.high_surprise_salience_boost.clamp(0.0, 0.30)
+            } else {
+                0.15
+            };
+            let elevated = (base_importance + boost).clamp(0.0, 0.98);
+            (
+                elevated,
+                SurpriseWriteAction::CreatedHighSurprise,
+                (elevated - base_importance).max(0.0),
+            )
+        } else {
+            (base_importance, SurpriseWriteAction::CreatedNew, 0.0)
+        }
+    } else {
+        (base_importance, SurpriseWriteAction::CreatedNew, 0.0)
+    };
 
     let short_uuid: String = Uuid::new_v4().simple().to_string().chars().take(12).collect();
     let title = explicit_title.unwrap_or_else(|| derive_title(&content));
@@ -366,7 +918,7 @@ fn apply_remember_request(
         tags,
         source_agent: explicit_source_agent.unwrap_or_else(|| DEFAULT_SOURCE_AGENT.to_string()),
         source_ref,
-        importance: importance_opt.unwrap_or(DEFAULT_IMPORTANCE),
+        importance: final_importance,
         pinned: req.pinned,
         created_at: now_str.clone(),
         updated_at: now_str,
@@ -376,10 +928,15 @@ fn apply_remember_request(
         supersedes,
         content_hash,
         metadata: redacted_metadata,
+        idea_status,
+        derived_from,
+        falsified_reason,
+        benchmark_delta,
+        concept_edges,
     };
 
     items.push(item);
-    Ok(items.len() - 1)
+    Ok((items.len() - 1, action, assessment, salience_boost_applied))
 }
 
 /// Recall memories matching `query` with metadata filters, Thai+English lexical
@@ -652,6 +1209,34 @@ pub fn update_memory(
     }
     if let Some(pinned) = patch.pinned {
         item.pinned = pinned;
+    }
+    if let Some(status) = patch.idea_status {
+        item.idea_status = Some(status);
+    }
+    if let Some(derived) = patch.derived_from {
+        item.derived_from = sanitize_derived_from(&derived);
+    }
+    if let Some(raw_reason) = patch.falsified_reason {
+        let trimmed = raw_reason.trim();
+        item.falsified_reason = if trimmed.is_empty() {
+            None
+        } else {
+            if item.idea_status.is_none() {
+                item.idea_status = Some(IdeaStatus::Falsified);
+            }
+            Some(crate::redact::redact(trimmed))
+        };
+    }
+    if let Some(raw_delta) = patch.benchmark_delta {
+        let trimmed = raw_delta.trim();
+        item.benchmark_delta = if trimmed.is_empty() {
+            None
+        } else {
+            Some(crate::redact::redact(trimmed))
+        };
+    }
+    if let Some(edges) = patch.concept_edges {
+        item.concept_edges = sanitize_concept_edges(&edges);
     }
 
     item.updated_at = Utc::now().to_rfc3339();
@@ -2910,6 +3495,7 @@ mod tests {
             supersedes: None,
             content_hash: sha256_hex(&format!("hash-{id}")),
             metadata: BTreeMap::new(),
+            ..Default::default()
         };
 
         let items = vec![
@@ -3264,6 +3850,7 @@ mod tests {
             supersedes: sup.map(str::to_string),
             content_hash: sha256_hex(id),
             metadata: BTreeMap::new(),
+            ..Default::default()
         };
         save_all_memories(
             &paths,
@@ -4535,6 +5122,7 @@ mod tests {
             supersedes: None,
             content_hash: sha256_hex("crafted"),
             metadata: BTreeMap::new(),
+            ..Default::default()
         };
         save_all_memories(&paths, &[crafted]).unwrap();
 

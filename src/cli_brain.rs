@@ -1674,6 +1674,7 @@ pub fn run_brain_command(paths: &StorePaths, cmd: BrainCommand) -> Result<()> {
                 tags,
                 importance,
                 pinned: pin,
+                ..Default::default()
             };
             let updated = brain::memory::update_memory(paths, &id, patch)?;
             let synced_chunk = updated

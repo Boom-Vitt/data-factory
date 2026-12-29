@@ -4854,7 +4854,7 @@ async fn post_v1_chat_completions(
     State(BrainState(paths)): State<BrainState>,
     auth: Option<Extension<AuthContext>>,
     Json(mut req): Json<BrainProxyChatRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<(axum::http::HeaderMap, Json<Value>), ApiError> {
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
     ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
     if req
@@ -4876,7 +4876,18 @@ async fn post_v1_chat_completions(
     )
     .await
     .map_err(classify_proxy_error)?;
-    Ok(Json(payload))
+
+    let mut headers = axum::http::HeaderMap::new();
+    for (name, val) in crate::bridge::proxy::extract_kv_cache_response_headers(&payload) {
+        if let (Ok(hname), Ok(hval)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(&val),
+        ) {
+            headers.insert(hname, hval);
+        }
+    }
+
+    Ok((headers, Json(payload)))
 }
 
 async fn post_v1_embeddings(
@@ -6792,6 +6803,7 @@ mod tests {
             top_k: 6,
             max_context_tokens: 2048,
             dry_run: true,
+            ..Default::default()
         };
         assert_eq!(
             validate_proxy_chat_request(&proxy_req).unwrap_err().status,
@@ -8778,11 +8790,13 @@ mod tests {
                 top_k: 5,
                 max_context_tokens: 1024,
                 dry_run: true,
+                ..Default::default()
             }),
         )
         .await
         .unwrap();
-        assert!(proxy_ok.0.is_object());
+        assert!(proxy_ok.1 .0.is_object());
+        assert!(proxy_ok.0.contains_key("x-panyaforge-prefix-hash"));
 
         let proxy_forbidden = post_v1_chat_completions(
             State(state.clone()),
@@ -8801,6 +8815,7 @@ mod tests {
                 top_k: 5,
                 max_context_tokens: 1024,
                 dry_run: true,
+                ..Default::default()
             }),
         )
         .await
@@ -14628,6 +14643,7 @@ mod tests {
                 top_k: 5,
                 max_context_tokens: 1024,
                 dry_run: true,
+                ..Default::default()
             }),
         )
         .await
@@ -14651,6 +14667,7 @@ mod tests {
                 top_k: 5,
                 max_context_tokens: 1024,
                 dry_run: true,
+                ..Default::default()
             }),
         )
         .await
@@ -14674,11 +14691,13 @@ mod tests {
                 top_k: 5,
                 max_context_tokens: 1024,
                 dry_run: true,
+                ..Default::default()
             }),
         )
         .await
         .unwrap();
-        assert!(guest_ns_ok.0.is_object());
+        assert!(guest_ns_ok.1 .0.is_object());
+        assert!(guest_ns_ok.0.contains_key("x-panyaforge-prefix-hash"));
 
         // 3. classify_proxy_error aligns 403/400 and strips host paths on 500.
         assert_eq!(

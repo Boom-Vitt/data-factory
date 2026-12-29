@@ -44,11 +44,13 @@ pub use learn::{
     scan_corrections, DraftKind, LearnScanReport, LearningDraft,
 };
 pub use memory::{
-    export_memories_markdown, find_potential_conflicts, forget, list_active_memories,
-    list_active_memories_scoped, list_memories, list_namespaces, load_all_memories,
-    memory_history, memory_stats, recall, recall_scoped, remember, remember_many, set_pinned,
-    update_memory, verify_memory_quote, verify_quote_in_sources, MemoryConflict,
-    MemoryNamespaceStats, QuoteVerificationResult, UpdateMemoryRequest,
+    assess_memory_surprise, export_memories_markdown, find_potential_conflicts, forget,
+    list_active_memories, list_active_memories_scoped, list_memories, list_namespaces,
+    load_all_memories, memory_history, memory_stats, recall, recall_scoped, remember,
+    remember_many, remember_with_surprise_gate, set_pinned, update_memory, verify_memory_quote,
+    verify_quote_in_sources, MemoryConflict, MemoryNamespaceStats, QuoteVerificationResult,
+    SurpriseAssessment, SurpriseGateConfig, SurpriseWriteAction, SurpriseWriteResult,
+    UpdateMemoryRequest,
 };
 pub use start::{build_brain_start, BrainStartBriefing, BrainStartRequest, StandingRuleItem};
 pub use sync_bundle::{
@@ -563,6 +565,22 @@ fn redact_memory(mut mem: MemoryItem) -> MemoryItem {
         .into_iter()
         .map(|(k, v)| (crate::redact::redact(&k), crate::redact::redact(&v)))
         .collect();
+    mem.derived_from = mem
+        .derived_from
+        .into_iter()
+        .map(|id| crate::redact::redact(&id))
+        .collect();
+    mem.falsified_reason = mem.falsified_reason.as_deref().map(crate::redact::redact);
+    mem.benchmark_delta = mem.benchmark_delta.as_deref().map(crate::redact::redact);
+    mem.concept_edges = mem
+        .concept_edges
+        .into_iter()
+        .map(|mut edge| {
+            edge.target_id = crate::redact::redact(&edge.target_id);
+            edge.note = edge.note.as_deref().map(crate::redact::redact);
+            edge
+        })
+        .collect();
     if content_changed || mem.content_hash.trim().is_empty() {
         mem.content_hash = sha256_hex(&mem.content);
     }
@@ -627,6 +645,12 @@ fn memory_item_to_request(mem: MemoryItem, now: DateTime<Utc>) -> RememberReques
         ttl_days,
         supersedes: mem.supersedes.as_deref().and_then(non_empty_trimmed),
         metadata: mem.metadata,
+        idea_status: mem.idea_status,
+        derived_from: mem.derived_from,
+        falsified_reason: mem.falsified_reason.as_deref().and_then(non_empty_trimmed),
+        benchmark_delta: mem.benchmark_delta.as_deref().and_then(non_empty_trimmed),
+        concept_edges: mem.concept_edges,
+        surprise_gate: false,
     }
 }
 
@@ -1053,6 +1077,7 @@ mod tests {
             supersedes: None,
             content_hash: format!("hash-{id}"),
             metadata: BTreeMap::new(),
+            ..Default::default()
         }
     }
 

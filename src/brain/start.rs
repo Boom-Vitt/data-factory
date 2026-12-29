@@ -1592,6 +1592,7 @@ mod tests {
             supersedes: None,
             content_hash: format!("hash-{id}"),
             metadata: BTreeMap::new(),
+            ..Default::default()
         }
     }
 

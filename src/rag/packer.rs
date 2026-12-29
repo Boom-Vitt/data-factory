@@ -13,11 +13,15 @@
 //! Markdown passages with inline `[^n]` references and bottom footnote
 //! definitions.
 
-use crate::brain::types::{BrainChunk, PackedCitation, PackedContext, RagHit};
+use crate::brain::types::{BrainChunk, KvCacheTelemetry, PackedCitation, PackedContext, RagHit};
 use crate::preprocess::quality::estimate_tokens;
+use crate::redact::redact_secrets;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write as _;
+use unicode_normalization::UnicodeNormalization;
 
 const GRAPH_HEADER: &str = "### Knowledge Graph Context\n";
 const GRAPH_PREAMBLE_MAX_PERCENT: usize = 35;
@@ -1376,6 +1380,891 @@ fn is_deduplicable_line(trimmed: &str, normalized: &str) -> bool {
         || is_copyright_line(trimmed)
         || is_import_line(trimmed)
         || is_markdown_table_row(trimmed)
+}
+
+// ============================================================================
+// v0.4 Stratified KV-Cache-Stable Context Packer (Stratum 0 / 1 / 2)
+// ============================================================================
+
+/// Explicit delimiter separating the cacheable prefix (Stratum 0 + Stratum 1)
+/// from the uncached per-turn tail (Stratum 2).
+pub const KV_CACHE_BOUNDARY_MARKER: &str = "<!-- panyaforge:kv_cache_boundary -->";
+
+const STRATUM0_HEADING: &str = "## Stratum 0: Frozen System Prefix";
+const STRATUM1_HEADING: &str = "## Stratum 1: Warm Working Memory (Append-Only)";
+const STRATUM2_HEADING: &str = "## Stratum 2: Hot Turn Delta";
+const MIN_STRATUM2_FLOOR_TOKENS: usize = 48;
+
+/// Deterministic item belonging to Stratum 0 (Frozen System Prefix).
+/// Intentionally carries ZERO volatile per-turn fields (no timestamps,
+/// no fluctuating float scores, and no dynamic access counts).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stratum0Item {
+    /// Stable category/kind (e.g. `"standing_rule"`, `"pinned_memory"`, `"verified_skill"`).
+    pub kind: String,
+    /// Stable immutable identifier (e.g. `"mem-abc123"`, `"skill-xyz"`).
+    pub id: String,
+    pub title: String,
+    pub namespace: String,
+    pub body: String,
+}
+
+/// Append-only entry in Stratum 1 (Warm Working Memory).
+/// Once admitted into a session epoch, its rendered text is never mutated or reordered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkingMemoryEntry {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub namespace: String,
+    pub body: String,
+    /// Cached immutable rendered line guaranteeing byte-for-byte stability across turns.
+    #[serde(default)]
+    pub rendered_line: String,
+    #[serde(default)]
+    pub token_estimate: usize,
+}
+
+/// Per-turn volatile item placed strictly in Stratum 2 (Hot Turn Delta / Uncached Tail).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HotDeltaItem {
+    pub id: String,
+    /// Category label (e.g. `"dead_end_warning"`, `"evidence"`, `"prospective"`, `"code_impact"`).
+    pub category: String,
+    pub title: String,
+    pub source: String,
+    pub body: String,
+    #[serde(default)]
+    pub score: f64,
+}
+
+/// Stateful append-only Stratum 1 working memory tracker for multi-turn KV-cache stability.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkingMemorySession {
+    pub session_id: String,
+    pub scope_fingerprint: String,
+    pub epoch: u64,
+    pub turn_count: u64,
+    pub last_stratum0_hash: String,
+    pub last_cacheable_prefix: String,
+    pub last_cacheable_tokens: usize,
+    pub entries: Vec<WorkingMemoryEntry>,
+}
+
+impl WorkingMemorySession {
+    pub fn new(session_id: impl Into<String>, scope_fingerprint: impl Into<String>) -> Self {
+        Self {
+            session_id: session_id.into(),
+            scope_fingerprint: scope_fingerprint.into(),
+            epoch: 1,
+            turn_count: 0,
+            last_stratum0_hash: String::new(),
+            last_cacheable_prefix: String::new(),
+            last_cacheable_tokens: 0,
+            entries: Vec::new(),
+        }
+    }
+}
+
+/// Budget allocation configuration for the 3-stratum KV-cache-stable packer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StratifiedPackConfig {
+    /// Total token budget across all three strata.
+    pub total_budget_tokens: usize,
+    /// Maximum share of `total_budget_tokens` reserved for Stratum 0 (default `0.45`).
+    pub stratum0_ratio: f64,
+    /// Maximum share of `total_budget_tokens` reserved for Stratum 1 (default `0.40`).
+    pub stratum1_ratio: f64,
+    /// Target maximum share for Stratum 2 when cacheable strata are populated (default `0.15`),
+    /// preventing oversized hot deltas from collapsing the prefix cache hit ratio.
+    pub stratum2_max_ratio: f64,
+    /// Deterministic scope fingerprint folded into `prompt_cache_key`.
+    pub scope_fingerprint: String,
+}
+
+impl Default for StratifiedPackConfig {
+    fn default() -> Self {
+        Self {
+            total_budget_tokens: 8_192,
+            stratum0_ratio: 0.45,
+            stratum1_ratio: 0.40,
+            stratum2_max_ratio: 0.15,
+            scope_fingerprint: "all".to_string(),
+        }
+    }
+}
+
+/// Result of 3-stratum KV-cache-stable context packing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StratifiedPackedContext {
+    pub stratum0_text: String,
+    pub stratum1_text: String,
+    pub cacheable_prefix_text: String,
+    pub stratum2_text: String,
+    pub full_text: String,
+    pub telemetry: KvCacheTelemetry,
+    pub citations: Vec<String>,
+}
+
+/// Computes lowercase SHA-256 hex digest of `input`.
+pub fn sha256_hex(input: &str) -> String {
+    hex::encode(Sha256::digest(input.as_bytes()))
+}
+
+/// Returns the longest UTF-8 char-boundary-aligned common byte prefix between `a` and `b`.
+pub fn common_prefix_bytes(a: &str, b: &str) -> usize {
+    let mut matched = 0usize;
+    for (ca, cb) in a.chars().zip(b.chars()) {
+        if ca != cb {
+            break;
+        }
+        matched += ca.len_utf8();
+    }
+    matched
+}
+
+fn canonicalize_inline_deterministic(raw: &str) -> String {
+    let nfc: String = raw.nfc().collect();
+    let (redacted, _) = redact_secrets(&nfc);
+    let cleaned = strip_dangerous_chars(&redacted);
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn stratum0_category_rank(kind: &str) -> u8 {
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "standing_rule" => 0,
+        "pinned_memory" => 1,
+        "verified_skill" => 2,
+        _ => 3,
+    }
+}
+
+fn format_stratum0_line(item: &Stratum0Item) -> Option<(String, String)> {
+    let id = canonicalize_inline_deterministic(&item.id);
+    let kind = canonicalize_inline_deterministic(&item.kind).to_ascii_lowercase();
+    let body = canonicalize_inline_deterministic(&item.body);
+    if id.is_empty() || body.is_empty() {
+        return None;
+    }
+    let title = {
+        let t = canonicalize_inline_deterministic(&item.title);
+        if t.is_empty() {
+            id.clone()
+        } else {
+            t
+        }
+    };
+    let ns = {
+        let n = canonicalize_inline_deterministic(&item.namespace);
+        if n.is_empty() {
+            "default".to_string()
+        } else {
+            n
+        }
+    };
+    let line = format!("- [S0:{id}] **{title}** ({ns}, {kind}): {body}");
+    let citation = format!("[S0:{id}] {title} ({ns}, {kind})");
+    Some((line, citation))
+}
+
+fn format_stratum1_line(entry: &WorkingMemoryEntry) -> Option<(String, String)> {
+    let id = canonicalize_inline_deterministic(&entry.id);
+    let kind = {
+        let k = canonicalize_inline_deterministic(&entry.kind).to_ascii_lowercase();
+        if k.is_empty() {
+            "working_memory".to_string()
+        } else {
+            k
+        }
+    };
+    let body = canonicalize_inline_deterministic(&entry.body);
+    if id.is_empty() || body.is_empty() {
+        return None;
+    }
+    let title = {
+        let t = canonicalize_inline_deterministic(&entry.title);
+        if t.is_empty() {
+            id.clone()
+        } else {
+            t
+        }
+    };
+    let ns = {
+        let n = canonicalize_inline_deterministic(&entry.namespace);
+        if n.is_empty() {
+            "default".to_string()
+        } else {
+            n
+        }
+    };
+    let line = format!("- [S1:{id}] **{title}** ({ns}, {kind}): {body}");
+    let citation = format!("[S1:{id}] {title} ({ns}, {kind})");
+    Some((line, citation))
+}
+
+fn render_working_entries(entries: &[WorkingMemoryEntry]) -> String {
+    if entries.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(STRATUM1_HEADING);
+    for entry in entries {
+        out.push('\n');
+        out.push_str(&entry.rendered_line);
+    }
+    out
+}
+
+fn build_raptor_checkpoint_entry(
+    old_entries: &[WorkingMemoryEntry],
+    epoch: u64,
+    max_tokens: usize,
+) -> Option<WorkingMemoryEntry> {
+    if old_entries.is_empty() || max_tokens == 0 {
+        return None;
+    }
+    let mut parts: Vec<String> = Vec::with_capacity(old_entries.len());
+    for entry in old_entries {
+        let title = canonicalize_inline_deterministic(&entry.title);
+        let snippet = truncate_graphemes(&canonicalize_inline_deterministic(&entry.body), 48);
+        if !title.is_empty() && !snippet.is_empty() {
+            parts.push(format!("{title}: {snippet}"));
+        } else if !snippet.is_empty() {
+            parts.push(snippet);
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let raw_summary = parts.join(" | ");
+    let prefix = format!(
+        "- [S1:checkpoint-e{epoch}] **Session Checkpoint (Epoch {epoch})** (session, raptor_checkpoint): "
+    );
+    let body = if estimate_bilingual_tokens(&format!("{prefix}{raw_summary}")) <= max_tokens {
+        raw_summary
+    } else {
+        fit_truncated_body_bilingual(&prefix, &raw_summary, max_tokens)?
+    };
+    let rendered_line = format!("{prefix}{body}");
+    let token_estimate = estimate_bilingual_tokens(&rendered_line);
+    Some(WorkingMemoryEntry {
+        id: format!("checkpoint-e{epoch}"),
+        kind: "raptor_checkpoint".to_string(),
+        title: format!("Session Checkpoint (Epoch {epoch})"),
+        namespace: "session".to_string(),
+        body,
+        rendered_line,
+        token_estimate,
+    })
+}
+
+fn fit_truncated_body_bilingual(prefix: &str, body: &str, max_tokens: usize) -> Option<String> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() || max_tokens == 0 {
+        return None;
+    }
+    let boundaries = grapheme_boundaries(trimmed);
+    if boundaries.is_empty() {
+        return None;
+    }
+
+    let mut scratch = String::with_capacity(prefix.len() + trimmed.len() + 4);
+    scratch.push_str(prefix);
+    let body_start = scratch.len();
+
+    let mut lo = 0usize;
+    let mut hi = boundaries.len();
+    let mut best: Option<usize> = None;
+
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let end = boundaries[mid];
+        let slice = trimmed[..end].trim_end();
+        scratch.truncate(body_start);
+        scratch.push_str(slice);
+        scratch.push('…');
+        if estimate_bilingual_tokens(&scratch) <= max_tokens {
+            if !slice.is_empty() {
+                best = Some(end);
+            }
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+
+    let raw_cut = best?;
+    let cut = snap_to_word_boundary(trimmed, raw_cut);
+    let final_slice = trimmed[..cut].trim_end();
+    if final_slice.is_empty() {
+        None
+    } else {
+        Some(format!("{final_slice}…"))
+    }
+}
+
+fn round4(value: f64) -> f64 {
+    if !value.is_finite() {
+        return 0.0;
+    }
+    (value * 10_000.0).round() / 10_000.0
+}
+
+/// Packs agent context into 3 deterministic KV-cache-aligned strata:
+/// - **Stratum 0 (Frozen System Prefix):** Deterministically sorted by `(category_rank, kind, id)`
+///   with ZERO volatile per-turn fields and a canonical SHA-256 `prefix_hash`.
+/// - **Stratum 1 (Warm Append-Only Working Memory):** Session-scoped facts/decisions appended in
+///   strict arrival order (never reordered or mutated mid-epoch; compacted cleanly into a new
+///   epoch only when exceeding Stratum 1 budget).
+/// - **Stratum 2 (Hot Turn Delta / Uncached Tail):** Per-turn query-specific hits, dead-end
+///   warnings, and prospective prefetch placed strictly after [`KV_CACHE_BOUNDARY_MARKER`].
+pub fn pack_stratified_context(
+    stratum0_items: &[Stratum0Item],
+    working_candidates: &[WorkingMemoryEntry],
+    hot_items: &[HotDeltaItem],
+    mut session: Option<&mut WorkingMemorySession>,
+    cfg: &StratifiedPackConfig,
+) -> StratifiedPackedContext {
+    let total_budget = cfg.total_budget_tokens;
+    if total_budget == 0 {
+        return StratifiedPackedContext {
+            stratum0_text: String::new(),
+            stratum1_text: String::new(),
+            cacheable_prefix_text: String::new(),
+            stratum2_text: String::new(),
+            full_text: String::new(),
+            telemetry: KvCacheTelemetry {
+                prefix_hash: sha256_hex(""),
+                cache_prefix_hash: sha256_hex(""),
+                session_id: session.as_ref().map(|s| s.session_id.clone()),
+                session_epoch: session.as_ref().map_or(1, |s| s.epoch),
+                prompt_cache_key: format!("pf-kv-{}", &sha256_hex(&cfg.scope_fingerprint)[..16]),
+                ..KvCacheTelemetry::default()
+            },
+            citations: Vec::new(),
+        };
+    }
+
+    let s0_ratio = if cfg.stratum0_ratio.is_finite() {
+        cfg.stratum0_ratio.clamp(0.10, 0.80)
+    } else {
+        0.45
+    };
+    let s1_ratio = if cfg.stratum1_ratio.is_finite() {
+        cfg.stratum1_ratio.clamp(0.05, 0.70)
+    } else {
+        0.40
+    };
+    let s2_ratio = if cfg.stratum2_max_ratio.is_finite() {
+        cfg.stratum2_max_ratio.clamp(0.05, 0.50)
+    } else {
+        0.15
+    };
+
+    let s0_budget = ((total_budget as f64) * s0_ratio).floor() as usize;
+    let s1_budget = ((total_budget as f64) * s1_ratio).floor() as usize;
+
+    // ------------------------------------------------------------------
+    // 1. Stratum 0 — Frozen System Prefix (deterministic (kind, id) sort)
+    // ------------------------------------------------------------------
+    let mut s0_sorted: Vec<&Stratum0Item> = stratum0_items.iter().collect();
+    s0_sorted.sort_by(|a, b| {
+        stratum0_category_rank(&a.kind)
+            .cmp(&stratum0_category_rank(&b.kind))
+            .then_with(|| a.kind.to_ascii_lowercase().cmp(&b.kind.to_ascii_lowercase()))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    let mut stratum0_text = String::new();
+    let mut seen_s0_keys: HashSet<(String, String)> = HashSet::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut seen_bodies: HashSet<String> = HashSet::new();
+    let mut citations: Vec<String> = Vec::new();
+
+    for item in s0_sorted {
+        let key = (item.kind.trim().to_ascii_lowercase(), item.id.trim().to_string());
+        if key.1.is_empty() || !seen_s0_keys.insert(key) {
+            continue;
+        }
+        let Some((line, citation)) = format_stratum0_line(item) else {
+            continue;
+        };
+        let prev_len = stratum0_text.len();
+        if stratum0_text.is_empty() {
+            stratum0_text.push_str(STRATUM0_HEADING);
+        }
+        stratum0_text.push('\n');
+        stratum0_text.push_str(&line);
+
+        if estimate_bilingual_tokens(&stratum0_text) <= s0_budget {
+            seen_ids.insert(canonicalize_inline_deterministic(&item.id));
+            seen_bodies.insert(canonicalize_inline_deterministic(&item.body));
+            citations.push(citation);
+        } else {
+            stratum0_text.truncate(prev_len);
+            if stratum0_text.is_empty() && s0_budget >= 32 {
+                let prefix = format!("{STRATUM0_HEADING}\n");
+                if let Some(truncated) = fit_truncated_body_bilingual(&prefix, &line, s0_budget) {
+                    stratum0_text.push_str(&prefix);
+                    stratum0_text.push_str(&truncated);
+                    seen_ids.insert(canonicalize_inline_deterministic(&item.id));
+                    citations.push(citation);
+                }
+            }
+            break;
+        }
+    }
+
+    let stratum0_tokens = estimate_bilingual_tokens(&stratum0_text);
+    let prefix_hash = sha256_hex(&stratum0_text);
+
+    // ------------------------------------------------------------------
+    // 2. Stratum 1 — Warm Append-Only Working Memory
+    // ------------------------------------------------------------------
+    let effective_s1_budget = s1_budget.min(total_budget.saturating_sub(stratum0_tokens));
+    let mut compacted_epoch = false;
+    let mut stratum1_entries_snapshot: Vec<WorkingMemoryEntry> = Vec::new();
+
+    if let Some(sess) = session.as_deref_mut() {
+        // Track already-admitted IDs and normalized bodies in the session.
+        let mut existing_ids: HashSet<String> = sess
+            .entries
+            .iter()
+            .map(|e| canonicalize_inline_deterministic(&e.id))
+            .collect();
+        let mut existing_bodies: HashSet<String> = sess
+            .entries
+            .iter()
+            .map(|e| canonicalize_inline_deterministic(&e.body))
+            .collect();
+
+        // Ensure existing entries have rendered lines populated (never mutate already-rendered lines).
+        for entry in &mut sess.entries {
+            if entry.rendered_line.is_empty() {
+                if let Some((line, _)) = format_stratum1_line(entry) {
+                    entry.token_estimate = estimate_bilingual_tokens(&line);
+                    entry.rendered_line = line;
+                }
+            }
+        }
+
+        // Gather newly eligible candidates in caller arrival order.
+        let mut new_entries: Vec<WorkingMemoryEntry> = Vec::new();
+        for cand in working_candidates {
+            let clean_id = canonicalize_inline_deterministic(&cand.id);
+            let clean_body = canonicalize_inline_deterministic(&cand.body);
+            if clean_id.is_empty()
+                || clean_body.is_empty()
+                || seen_ids.contains(&clean_id)
+                || seen_bodies.contains(&clean_body)
+                || existing_ids.contains(&clean_id)
+                || existing_bodies.contains(&clean_body)
+            {
+                continue;
+            }
+            let Some((rendered_line, _)) = format_stratum1_line(cand) else {
+                continue;
+            };
+            let token_estimate = estimate_bilingual_tokens(&rendered_line);
+            existing_ids.insert(clean_id.clone());
+            existing_bodies.insert(clean_body.clone());
+            new_entries.push(WorkingMemoryEntry {
+                id: clean_id,
+                kind: canonicalize_inline_deterministic(&cand.kind),
+                title: canonicalize_inline_deterministic(&cand.title),
+                namespace: canonicalize_inline_deterministic(&cand.namespace),
+                body: clean_body,
+                rendered_line,
+                token_estimate,
+            });
+        }
+
+        // Try strict append-only first (preserves 100% prefix match!).
+        let mut overflow_candidates: Vec<WorkingMemoryEntry> = Vec::new();
+        for entry in new_entries {
+            let mut trial = render_working_entries(&sess.entries);
+            if trial.is_empty() {
+                trial.push_str(STRATUM1_HEADING);
+            }
+            trial.push('\n');
+            trial.push_str(&entry.rendered_line);
+            if estimate_bilingual_tokens(&trial) <= effective_s1_budget {
+                sess.entries.push(entry);
+            } else {
+                overflow_candidates.push(entry);
+            }
+        }
+
+        // Only compact if new entries overflowed AND we have at least 2 existing entries to summarize.
+        if !overflow_candidates.is_empty()
+            && sess.entries.len() >= 2
+            && effective_s1_budget >= 48
+        {
+            sess.epoch = sess.epoch.saturating_add(1);
+            compacted_epoch = true;
+
+            let split_idx = (sess.entries.len() / 2).max(1);
+            let older = sess.entries[..split_idx].to_vec();
+            let newer = sess.entries[split_idx..].to_vec();
+
+            let checkpoint_budget = (effective_s1_budget / 3).max(24);
+            let mut next_entries: Vec<WorkingMemoryEntry> = Vec::new();
+            if let Some(cp) = build_raptor_checkpoint_entry(&older, sess.epoch, checkpoint_budget) {
+                next_entries.push(cp);
+            }
+            for entry in newer.into_iter().chain(overflow_candidates) {
+                let mut trial = render_working_entries(&next_entries);
+                if trial.is_empty() {
+                    trial.push_str(STRATUM1_HEADING);
+                }
+                trial.push('\n');
+                trial.push_str(&entry.rendered_line);
+                if estimate_bilingual_tokens(&trial) <= effective_s1_budget {
+                    next_entries.push(entry);
+                }
+            }
+            sess.entries = next_entries;
+        }
+
+        stratum1_entries_snapshot = sess.entries.clone();
+    } else {
+        // Stateless single-turn packing of working candidates in deterministic arrival order.
+        let mut local_ids: HashSet<String> = HashSet::new();
+        for cand in working_candidates {
+            let clean_id = canonicalize_inline_deterministic(&cand.id);
+            let clean_body = canonicalize_inline_deterministic(&cand.body);
+            if clean_id.is_empty()
+                || clean_body.is_empty()
+                || seen_ids.contains(&clean_id)
+                || seen_bodies.contains(&clean_body)
+                || !local_ids.insert(clean_id.clone())
+            {
+                continue;
+            }
+            let Some((rendered_line, _)) = format_stratum1_line(cand) else {
+                continue;
+            };
+            let entry = WorkingMemoryEntry {
+                id: clean_id,
+                kind: canonicalize_inline_deterministic(&cand.kind),
+                title: canonicalize_inline_deterministic(&cand.title),
+                namespace: canonicalize_inline_deterministic(&cand.namespace),
+                body: clean_body,
+                token_estimate: estimate_bilingual_tokens(&rendered_line),
+                rendered_line,
+            };
+            let mut trial = render_working_entries(&stratum1_entries_snapshot);
+            if trial.is_empty() {
+                trial.push_str(STRATUM1_HEADING);
+            }
+            trial.push('\n');
+            trial.push_str(&entry.rendered_line);
+            if estimate_bilingual_tokens(&trial) <= effective_s1_budget {
+                stratum1_entries_snapshot.push(entry);
+            } else {
+                break;
+            }
+        }
+    }
+
+    for entry in &stratum1_entries_snapshot {
+        seen_ids.insert(entry.id.clone());
+        seen_bodies.insert(entry.body.clone());
+        let title = if entry.title.is_empty() {
+            entry.id.as_str()
+        } else {
+            entry.title.as_str()
+        };
+        let ns = if entry.namespace.is_empty() {
+            "default"
+        } else {
+            entry.namespace.as_str()
+        };
+        let kind = if entry.kind.is_empty() {
+            "working_memory"
+        } else {
+            entry.kind.as_str()
+        };
+        citations.push(format!("[S1:{}] {title} ({ns}, {kind})", entry.id));
+    }
+
+    let stratum1_text = render_working_entries(&stratum1_entries_snapshot);
+    let stratum1_tokens = estimate_bilingual_tokens(&stratum1_text);
+
+    // Build combined cacheable prefix (`Stratum 0` + `\n\n` + `Stratum 1`).
+    let cacheable_prefix_text = match (stratum0_text.is_empty(), stratum1_text.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => stratum0_text.clone(),
+        (true, false) => stratum1_text.clone(),
+        (false, false) => format!("{stratum0_text}\n\n{stratum1_text}"),
+    };
+    let cache_prefix_tokens = estimate_bilingual_tokens(&cacheable_prefix_text);
+    let cache_prefix_hash = sha256_hex(&cacheable_prefix_text);
+
+    // ------------------------------------------------------------------
+    // 3. Stratum 2 — Hot Turn Delta (Uncached Tail after cache boundary)
+    // ------------------------------------------------------------------
+    let boundary_overhead = if cacheable_prefix_text.is_empty() {
+        0
+    } else {
+        estimate_bilingual_tokens(KV_CACHE_BOUNDARY_MARKER)
+    };
+    let remaining_total = total_budget
+        .saturating_sub(cache_prefix_tokens)
+        .saturating_sub(boundary_overhead);
+    let has_dead_end_warning = hot_items
+        .iter()
+        .any(|item| item.category.eq_ignore_ascii_case("dead_end_warning"));
+    let effective_floor = if has_dead_end_warning {
+        128usize
+    } else {
+        MIN_STRATUM2_FLOOR_TOKENS
+    };
+    let s2_budget = if cache_prefix_tokens == 0 {
+        remaining_total
+    } else {
+        let budget_cap = ((total_budget as f64) * s2_ratio).floor() as usize;
+        let proportional_cap = if s2_ratio < 0.99 {
+            (((cache_prefix_tokens as f64) * s2_ratio / (1.0 - s2_ratio)).floor() as usize)
+                .saturating_sub(boundary_overhead)
+        } else {
+            remaining_total
+        };
+        let cap = if has_dead_end_warning {
+            budget_cap.max(effective_floor)
+        } else {
+            budget_cap.min(proportional_cap.max(effective_floor))
+        };
+        remaining_total.min(cap.max(effective_floor.min(remaining_total)))
+    };
+
+    let mut stratum2_text = String::new();
+    let mut hot_idx = 0usize;
+    let mut seen_hot_ids: HashSet<String> = HashSet::new();
+
+    for item in hot_items {
+        let clean_id = canonicalize_inline_deterministic(&item.id);
+        let clean_body = canonicalize_inline_deterministic(&item.body);
+        if clean_body.is_empty()
+            || (!clean_id.is_empty() && (seen_ids.contains(&clean_id) || !seen_hot_ids.insert(clean_id.clone())))
+            || seen_bodies.contains(&clean_body)
+        {
+            continue;
+        }
+        let category = {
+            let c = canonicalize_inline_deterministic(&item.category);
+            if c.is_empty() {
+                "delta".to_string()
+            } else {
+                c
+            }
+        };
+        let title = {
+            let t = canonicalize_inline_deterministic(&item.title);
+            if t.is_empty() {
+                clean_id.clone()
+            } else {
+                t
+            }
+        };
+        let source = canonicalize_inline_deterministic(&item.source);
+        let citation_num = hot_idx + 1;
+        let meta = if source.is_empty() {
+            category.clone()
+        } else {
+            format!("{category} · {source}")
+        };
+        let line = format!("- [H{citation_num}] **{title}** ({meta}): {clean_body}");
+
+        let prev_len = stratum2_text.len();
+        if stratum2_text.is_empty() {
+            stratum2_text.push_str(STRATUM2_HEADING);
+        }
+        stratum2_text.push('\n');
+        stratum2_text.push_str(&line);
+
+        if estimate_bilingual_tokens(&stratum2_text) <= s2_budget {
+            hot_idx += 1;
+            seen_bodies.insert(clean_body);
+            citations.push(format!("[H{citation_num}] {title} ({meta})"));
+        } else {
+            stratum2_text.truncate(prev_len);
+            if hot_idx == 0 && s2_budget >= 32 {
+                let prefix = format!("{STRATUM2_HEADING}\n- [H{citation_num}] **{title}** ({meta}): ");
+                if let Some(truncated) = fit_truncated_body_bilingual(&prefix, &clean_body, s2_budget)
+                {
+                    stratum2_text.push_str(&prefix);
+                    stratum2_text.push_str(&truncated);
+                    citations.push(format!("[H{citation_num}] {title} ({meta})"));
+                }
+            }
+            break;
+        }
+    }
+
+    let stratum2_tokens = estimate_bilingual_tokens(&stratum2_text);
+
+    // Assemble full text with explicit cache boundary between cacheable prefix and Stratum 2.
+    let full_text = match (cacheable_prefix_text.is_empty(), stratum2_text.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => cacheable_prefix_text.clone(),
+        (true, false) => stratum2_text.clone(),
+        (false, false) => {
+            format!("{cacheable_prefix_text}\n\n{KV_CACHE_BOUNDARY_MARKER}\n\n{stratum2_text}")
+        }
+    };
+
+    let total_tokens = estimate_bilingual_tokens(&full_text);
+    let cacheable_prefix_ratio = if total_tokens == 0 {
+        0.0
+    } else {
+        round4((cache_prefix_tokens as f64 / total_tokens as f64).clamp(0.0, 1.0))
+    };
+
+    // ------------------------------------------------------------------
+    // 4. Exact Multi-Turn Prefix-Stability & KV-Cache Telemetry
+    // ------------------------------------------------------------------
+    let (session_id, session_epoch, shared_prefix_bytes, estimated_kv_cache_hit_ratio, cache_break_reason) =
+        if let Some(sess) = session {
+            sess.turn_count = sess.turn_count.saturating_add(1);
+            let (shared_bytes, hit_ratio, break_reason) = if sess.turn_count == 1
+                || sess.last_cacheable_prefix.is_empty()
+            {
+                (0usize, 0.0, Some("cold_start".to_string()))
+            } else if sess.last_stratum0_hash != prefix_hash {
+                let shared = common_prefix_bytes(&sess.last_cacheable_prefix, &full_text);
+                let matched_toks = estimate_bilingual_tokens(&full_text[..shared]);
+                let ratio = if total_tokens == 0 {
+                    0.0
+                } else {
+                    round4((matched_toks as f64 / total_tokens as f64).clamp(0.0, 1.0))
+                };
+                (shared, ratio, Some("stratum0_prefix_changed".to_string()))
+            } else if compacted_epoch {
+                let shared = common_prefix_bytes(&sess.last_cacheable_prefix, &full_text);
+                let matched_toks = estimate_bilingual_tokens(&full_text[..shared]);
+                let ratio = if total_tokens == 0 {
+                    0.0
+                } else {
+                    round4((matched_toks as f64 / total_tokens as f64).clamp(0.0, 1.0))
+                };
+                (
+                    shared,
+                    ratio,
+                    Some("stratum1_compaction_epoch_bump".to_string()),
+                )
+            } else if full_text.starts_with(&sess.last_cacheable_prefix) {
+                let shared = sess.last_cacheable_prefix.len();
+                let matched_toks = sess.last_cacheable_tokens.min(total_tokens);
+                let ratio = if total_tokens == 0 {
+                    0.0
+                } else {
+                    round4((matched_toks as f64 / total_tokens as f64).clamp(0.0, 1.0))
+                };
+                (shared, ratio, None)
+            } else {
+                let shared = common_prefix_bytes(&sess.last_cacheable_prefix, &full_text);
+                let matched_toks = estimate_bilingual_tokens(&full_text[..shared]);
+                let ratio = if total_tokens == 0 {
+                    0.0
+                } else {
+                    round4((matched_toks as f64 / total_tokens as f64).clamp(0.0, 1.0))
+                };
+                (shared, ratio, Some("prefix_diverged".to_string()))
+            };
+
+            sess.last_stratum0_hash = prefix_hash.clone();
+            sess.last_cacheable_prefix = cacheable_prefix_text.clone();
+            sess.last_cacheable_tokens = cache_prefix_tokens;
+
+            (
+                Some(sess.session_id.clone()),
+                sess.epoch,
+                shared_bytes,
+                hit_ratio,
+                break_reason,
+            )
+        } else {
+            (
+                None,
+                1,
+                cacheable_prefix_text.len(),
+                cacheable_prefix_ratio,
+                None,
+            )
+        };
+
+    let cache_key_seed = format!(
+        "{}|{}|e{}|{}",
+        cfg.scope_fingerprint,
+        session_id.as_deref().unwrap_or("stateless"),
+        session_epoch,
+        &prefix_hash[..16]
+    );
+    let prompt_cache_key = format!("pf-kv-{}", &sha256_hex(&cache_key_seed)[..16]);
+
+    let telemetry = KvCacheTelemetry {
+        prefix_hash,
+        cache_prefix_hash,
+        session_id,
+        session_epoch,
+        stratum0_tokens,
+        stratum1_tokens,
+        stratum2_tokens,
+        total_tokens,
+        shared_prefix_bytes,
+        cacheable_prefix_ratio,
+        estimated_kv_cache_hit_ratio,
+        cache_break_reason,
+        prompt_cache_key,
+    };
+
+    StratifiedPackedContext {
+        stratum0_text,
+        stratum1_text,
+        cacheable_prefix_text,
+        stratum2_text,
+        full_text,
+        telemetry,
+        citations,
+    }
+}
+
+/// Formats a [`StratifiedPackedContext`] into Anthropic-compatible structured system content
+/// blocks placing `cache_control: {"type": "ephemeral"}` strictly on the frozen/warm prefix
+/// (Stratum 0 + Stratum 1) while leaving Stratum 2 (Hot Turn Delta) uncached.
+pub fn format_anthropic_cached_system_blocks(
+    packed: &StratifiedPackedContext,
+    base_system_prompt: Option<&str>,
+) -> Vec<serde_json::Value> {
+    let mut blocks = Vec::new();
+    let base = base_system_prompt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| strip_dangerous_chars(s).into_owned());
+
+    let cached_text = match (base, packed.cacheable_prefix_text.trim().is_empty()) {
+        (Some(b), true) => b,
+        (Some(b), false) => format!("{b}\n\n{}", packed.cacheable_prefix_text.trim()),
+        (None, false) => packed.cacheable_prefix_text.trim().to_string(),
+        (None, true) => String::new(),
+    };
+
+    if !cached_text.is_empty() {
+        blocks.push(serde_json::json!({
+            "type": "text",
+            "text": cached_text,
+            "cache_control": { "type": "ephemeral" },
+        }));
+    }
+
+    if !packed.stratum2_text.trim().is_empty() {
+        blocks.push(serde_json::json!({
+            "type": "text",
+            "text": packed.stratum2_text.trim(),
+        }));
+    }
+
+    blocks
 }
 
 #[cfg(test)]

@@ -166,6 +166,7 @@ fn e2e_panyaforge_to_noseknows_md_and_back_preserves_scopes_quotes_and_redacts_s
             ttl_days: None,
             supersedes: None,
             metadata: shared_meta,
+            ..Default::default()
         },
     )
     .expect("seed shared pinned standing rule");
@@ -186,6 +187,7 @@ fn e2e_panyaforge_to_noseknows_md_and_back_preserves_scopes_quotes_and_redacts_s
             ttl_days: None,
             supersedes: None,
             metadata: BTreeMap::new(),
+            ..Default::default()
         },
     )
     .expect("seed project_x BugFix lesson");
@@ -206,6 +208,7 @@ fn e2e_panyaforge_to_noseknows_md_and_back_preserves_scopes_quotes_and_redacts_s
             ttl_days: None,
             supersedes: None,
             metadata: BTreeMap::new(),
+            ..Default::default()
         },
     )
     .expect("seed project_x Decision rule");
@@ -617,6 +620,7 @@ fn e2e_noseknows_python_brain_indexes_panyaforge_exported_notes() {
             ttl_days: None,
             supersedes: None,
             metadata: shared_meta,
+            ..Default::default()
         },
     )
     .expect("seed shared Thai+English memory for Python interop");
@@ -638,6 +642,7 @@ fn e2e_noseknows_python_brain_indexes_panyaforge_exported_notes() {
             ttl_days: None,
             supersedes: None,
             metadata: BTreeMap::new(),
+            ..Default::default()
         },
     )
     .expect("seed scoped project_x memory for Python interop");

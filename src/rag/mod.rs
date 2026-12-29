@@ -22,8 +22,15 @@ pub mod verifier;
 pub mod wave2_ppr;
 
 pub use budget::{
-    pack_adaptive_budget_scoped, recommended_strata_weights, BudgetPackRequest,
-    BudgetPackedResult, StratumAllocation,
+    clear_stratified_session_cache, collect_stratum0_items, pack_adaptive_budget_scoped,
+    pack_stratified_budget_scoped, pack_stratified_budget_with_session_scoped,
+    recommended_strata_weights, BudgetPackRequest, BudgetPackedResult, StratifiedBudgetRequest,
+    StratifiedBudgetResult, StratumAllocation,
+};
+pub use packer::{
+    common_prefix_bytes, format_anthropic_cached_system_blocks, pack_stratified_context,
+    HotDeltaItem, StratifiedPackConfig, StratifiedPackedContext, Stratum0Item, WorkingMemoryEntry,
+    WorkingMemorySession, KV_CACHE_BOUNDARY_MARKER,
 };
 pub use planner::{
     decompose_query, extract_prf_bridge_terms, retrieve_agentic_multihop, AgenticRagRequest,

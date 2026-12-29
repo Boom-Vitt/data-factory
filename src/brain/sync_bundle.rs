@@ -1481,6 +1481,7 @@ mod tests {
             supersedes: Some("mem-ancestor00".to_string()),
             content_hash: sha256_hex("Original body"),
             metadata: BTreeMap::new(),
+            ..Default::default()
         };
         save_memories_jsonl(&dst, std::slice::from_ref(&existing)).expect("seed dst");
 
@@ -1730,6 +1731,7 @@ mod tests {
             supersedes: None,
             content_hash: sha256_hex("Old item"),
             metadata: BTreeMap::new(),
+            ..Default::default()
         };
         let new_mem = MemoryItem {
             id: "mem-new".to_string(),
@@ -1750,6 +1752,7 @@ mod tests {
             supersedes: None,
             content_hash: sha256_hex("Fresh item"),
             metadata: BTreeMap::new(),
+            ..Default::default()
         };
         save_memories_jsonl(&src, &[old_mem, new_mem]).expect("save memories");
 
@@ -1801,6 +1804,7 @@ mod tests {
                 supersedes: None,
                 content_hash: String::new(),
                 metadata: BTreeMap::new(),
+                ..Default::default()
             }],
             blackboard: vec![
                 BlackboardEntry {
@@ -1951,6 +1955,7 @@ mod tests {
                 expires_at: None,
                 supersedes: (i > 0 && i % 30 == 0).then(|| format!("mem-scale-{:04}", i - 1)),
                 metadata,
+                ..Default::default()
             });
         }
         save_memories_jsonl(&src, &memories).expect("seed 300 memories");
@@ -2182,6 +2187,7 @@ mod tests {
             supersedes: None,
             content_hash: sha256_hex("Bounded memory"),
             metadata: BTreeMap::new(),
+            ..Default::default()
         };
         let oversize_mems = PortableSyncBundle {
             format_version: 1,
@@ -2277,6 +2283,7 @@ mod tests {
             supersedes: None,
             content_hash: sha256_hex("Benign memory body without secrets"),
             metadata: raw_meta,
+            ..Default::default()
         };
         let raw_skill = SkillPlaybook {
             id: "skill-redact-steps".to_string(),
@@ -2379,6 +2386,7 @@ mod tests {
             supersedes: None,
             content_hash: sha256_hex("Original beta secret"),
             metadata: BTreeMap::new(),
+            ..Default::default()
         };
         save_memories_jsonl(&hijack_dst, std::slice::from_ref(&existing_beta))
             .expect("seed beta memory");
@@ -2434,6 +2442,7 @@ mod tests {
             supersedes: None,
             content_hash: sha256_hex("Newer body"),
             metadata: BTreeMap::new(),
+            ..Default::default()
         };
         let mem_older_pinned = MemoryItem {
             id: "mem-comm-1".to_string(),
@@ -2454,6 +2463,7 @@ mod tests {
             supersedes: Some("mem-ancestor-40".to_string()),
             content_hash: sha256_hex("Older body"),
             metadata: BTreeMap::new(),
+            ..Default::default()
         };
 
         // Order AB: store has newer (unpinned, no supersedes), imports older (pinned + supersedes).
