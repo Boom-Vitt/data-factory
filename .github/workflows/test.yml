@@ -15,14 +15,13 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'Execution target (github-linux, github-all-os, or self-hosted macstudio — manual trigger only for public-repo safety)'
+        description: 'Execution scope on free ephemeral GitHub-hosted VMs (github-linux or github-all-os)'
         required: false
         default: 'github-linux'
         type: choice
         options:
           - github-linux
           - github-all-os
-          - macstudio
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -34,7 +33,6 @@ permissions:
 jobs:
   python-linux:
     name: python (ubuntu-24.04)
-    if: github.event_name != 'workflow_dispatch' || inputs.runner != 'macstudio'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -51,7 +49,6 @@ jobs:
 
   rust-linux:
     name: rust (ubuntu-24.04)
-    if: github.event_name != 'workflow_dispatch' || inputs.runner != 'macstudio'
     runs-on: ubuntu-24.04
     env:
       CARGO_TERM_COLOR: always
@@ -129,34 +126,3 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --all-targets -- --test-threads=4
       - run: python3 tests/test_panyaforge_compat.py
-
-  # Safe self-hosted Mac Studio job: ONLY runnable via manual workflow_dispatch
-  # (never triggered by untrusted fork pull_requests on a public repository).
-  macstudio-ci:
-    name: macstudio (self-hosted ARM64)
-    if: github.event_name == 'workflow_dispatch' && inputs.runner == 'macstudio'
-    runs-on: [self-hosted, macOS, ARM64, macstudio]
-    env:
-      CARGO_TERM_COLOR: always
-      RUST_BACKTRACE: "1"
-    steps:
-      - uses: actions/checkout@v7
-      - name: Check web JS syntax
-        shell: bash
-        run: |
-          set -euo pipefail
-          for f in web/*.js; do node --check "$f"; done
-      - name: Python test suites
-        run: |
-          python3 test_factory.py
-          python3 test_brain.py
-          python3 test_web.py
-          python3 test_corpus_factory.py
-          python3 test_mega_factory.py
-          python3 eval_brain.py
-      - name: Rust clippy, tests & compat
-        run: |
-          cargo clippy --all-targets -- -D warnings
-          cargo test --all-targets -- --test-threads=4
-          cargo build
-          python3 tests/test_panyaforge_compat.py
