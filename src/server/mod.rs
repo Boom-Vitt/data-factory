@@ -104,6 +104,73 @@ impl IntoResponse for ApiError {
     }
 }
 
+/// Strictly validates that an HTTP `Host` header (or `:authority`) targets loopback
+/// (`127.0.0.1`, `localhost`, or `[::1]`) with an optional valid `:port` and no userinfo/path.
+pub fn is_allowed_localhost_host(host: &str) -> bool {
+    let trimmed = host.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    for prefix in ["127.0.0.1", "localhost", "[::1]"] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            if rest.is_empty() {
+                return true;
+            }
+            if let Some(port_str) = rest.strip_prefix(':') {
+                return !port_str.is_empty()
+                    && port_str.bytes().all(|b| b.is_ascii_digit())
+                    && matches!(port_str.parse::<u16>(), Ok(p) if p > 0);
+            }
+            return false;
+        }
+    }
+    false
+}
+
+/// DNS rebinding & Host header smuggling guard.
+///
+/// Always rejects duplicate `Host` headers. Unless both `PANYAFORGE_ALLOW_REMOTE_BIND=1`
+/// and a master bearer token are configured, rejects any non-loopback `Host` header or
+/// HTTP/2 `:authority` across all HTTP methods (including `GET` and `/mcp`).
+pub async fn localhost_host_guard(req: Request, next: Next) -> Response {
+    let mut hosts = req.headers().get_all(header::HOST).iter();
+    let first_host = hosts.next();
+    if hosts.next().is_some() {
+        return ApiError::forbidden("Forbidden request: duplicate Host headers").into_response();
+    }
+
+    let allow_remote_host = is_remote_bind_allowed_env()
+        && crate::brain::tokens::master_token_from_env().is_some();
+    if !allow_remote_host {
+        if let Some(host_val) = first_host {
+            let allowed = host_val
+                .to_str()
+                .map(is_allowed_localhost_host)
+                .unwrap_or(false);
+            if !allowed {
+                return ApiError::forbidden(
+                    "Forbidden Host header; only localhost hosts are permitted",
+                )
+                .into_response();
+            }
+        }
+        if let Some(authority) = req.uri().authority() {
+            if !is_allowed_localhost_host(authority.as_str()) {
+                return ApiError::forbidden(
+                    "Forbidden request authority; only localhost hosts are permitted",
+                )
+                .into_response();
+            }
+        }
+    }
+    next.run(req).await
+}
+
 /// Strictly validates that an HTTP `Origin` header targets loopback (`127.0.0.1`,
 /// `localhost`, or `[::1]`) with a clean host boundary (`:` + valid port or end of string).
 pub fn is_allowed_localhost_origin(origin: &str) -> bool {
@@ -230,6 +297,14 @@ const GUEST_ADMIN_PATH_PREFIXES: &[&str] = &[
     "/api/bridge/compare",
     "/api/bridge/compare-modes",
     "/api/bridge/flywheel/run",
+    "/api/collect",
+    "/api/import",
+    "/api/ocr",
+    "/api/asr",
+    "/api/preprocess",
+    "/api/postprocess",
+    "/api/mcp/clients",
+    "/api/mcp/install",
 ];
 
 fn normalize_route_path(path: &str) -> String {
@@ -454,13 +529,17 @@ pub async fn security_headers_middleware(req: Request, next: Next) -> Response {
 }
 
 async fn health_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
-    Json(json!({
+    let mut payload = json!({
         "ok": true,
         "app": brand::APP_NAME,
         "app_th": brand::APP_NAME_TH,
         "version": brand::VERSION,
-        "store": state.paths.root.display().to_string(),
-    }))
+    });
+    // Omit local filesystem path when master-token auth is enabled (remote/protected mode).
+    if crate::brain::tokens::master_token_from_env().is_none() {
+        payload["store"] = json!(state.paths.root.display().to_string());
+    }
+    Json(payload)
 }
 
 /// Reports live server capabilities, dynamically reflecting the registered MCP catalog
@@ -578,6 +657,7 @@ pub fn build_router(state: Arc<AppState>, html_renderer: HtmlRenderer) -> Router
         ))
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
         .layer(middleware::from_fn(localhost_origin_guard))
+        .layer(middleware::from_fn(localhost_host_guard))
         .layer(middleware::from_fn(security_headers_middleware))
 }
 
@@ -816,6 +896,80 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+        server.abort();
+    }
+
+    #[test]
+    fn test_is_allowed_localhost_host() {
+        for valid in [
+            "127.0.0.1",
+            "127.0.0.1:7860",
+            "localhost",
+            "LOCALHOST:80",
+            "[::1]",
+            "[::1]:7860",
+        ] {
+            assert!(
+                is_allowed_localhost_host(valid),
+                "expected loopback host {valid:?} to be allowed"
+            );
+        }
+        for invalid in [
+            "",
+            "evil.com",
+            "evil.com:7860",
+            "localhost.evil.com",
+            "127.0.0.1.evil.com:7860",
+            "127.0.0.1:0",
+            "127.0.0.1:70000",
+            "127.0.0.1/path",
+            "user@localhost:7860",
+            "[::1]evil",
+        ] {
+            assert!(
+                !is_allowed_localhost_host(invalid),
+                "expected non-loopback/malformed host {invalid:?} to be rejected"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_localhost_host_guard_blocks_dns_rebinding_and_duplicate_host() {
+        let app = Router::new()
+            .route("/read", get(|| async { Json(json!({ "ok": true })) }))
+            .layer(axum::middleware::from_fn(localhost_host_guard));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // Valid loopback Host header passes
+        let resp = client.get(format!("{base}/read")).send().await.unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+        // DNS rebinding Host header on GET is blocked with 403 Forbidden
+        let resp = client
+            .get(format!("{base}/read"))
+            .header("Host", "rebind.evil.com:7860")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // Subdomain-spoofed localhost Host is blocked with 403 Forbidden
+        let resp = client
+            .get(format!("{base}/read"))
+            .header("Host", "localhost.evil.com:7860")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
 
         server.abort();
     }
@@ -1268,9 +1422,15 @@ mod tests {
             );
         }
 
-        // Both ReadOnly and ReadWrite guests are blocked on admin token/exclude/drafts/watch/graph-patch/consolidate/raptor-build/code-impact-build/flywheel-run endpoints
+        // Both ReadOnly and ReadWrite guests are blocked on admin token/exclude/drafts/watch/graph-patch/consolidate/raptor-build/code-impact-build/flywheel-run/data/mcp endpoints
         for auth in [ro_auth.as_str(), rw_auth.as_str()] {
-            for admin_get_path in ["/api/brain/tokens", "/api/brain/watch"] {
+            for admin_get_path in [
+                "/api/brain/tokens",
+                "/api/brain/watch",
+                "/api/mcp/clients",
+                "/api/preprocess/report",
+                "/api/postprocess/report",
+            ] {
                 let resp = client
                     .get(format!("{base}{admin_get_path}"))
                     .header("Authorization", auth)
@@ -1298,6 +1458,16 @@ mod tests {
                 "/api/code/impact/build",
                 "/api/bridge/flywheel/run",
                 "/api/bridge/benchmark",
+                "/api/collect",
+                "/api/import",
+                "/api/ocr",
+                "/api/asr",
+                "/api/preprocess",
+                "/api/postprocess",
+                "/api/postprocess/eval",
+                "/api/postprocess/model-card",
+                "/api/postprocess/inspect-checkpoint",
+                "/api/mcp/install",
             ] {
                 let resp = client
                     .post(format!("{base}{admin_path}"))

@@ -25,11 +25,27 @@ import mimetypes
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 DEFAULT_ASR_MODEL = "paxalabs/paxa-poopeyasr-50m"
 DEFAULT_OCR_MODEL = "wayu-ai/wayu-paxa-ocr-zero"
+TRUSTED_REMOTE_CODE_MODELS = {DEFAULT_ASR_MODEL}
+
+
+def _validate_http_endpoint(raw_url: str, label: str) -> str:
+    cleaned = raw_url.strip()
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned):
+        raise ValueError(f"{label} must not contain whitespace or control characters")
+    parsed = urllib.parse.urlparse(cleaned)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"{label} must use an http:// or https:// URL with a valid host")
+    return cleaned
+
+
+def _sanitize_header_filename(name: str) -> str:
+    return name.replace("\r", "").replace("\n", "").replace('"', "_").replace("\\", "_")
 
 
 def _has_pkg(name: str) -> bool:
@@ -47,6 +63,8 @@ def _fmt_ts(sec: float | None) -> str:
 def _cmd_check() -> int:
     asr_url = os.environ.get("PANYAFORGE_PAXA_ASR_URL", "").strip()
     ocr_url = os.environ.get("PANYAFORGE_PAXA_OCR_URL", "").strip()
+    if ocr_url:
+        ocr_url = _validate_http_endpoint(ocr_url, "PANYAFORGE_PAXA_OCR_URL")
     has_tf = _has_pkg("transformers")
     has_torch = _has_pkg("torch")
     has_paddle = _has_pkg("paddleocr")
@@ -69,15 +87,17 @@ def _cmd_check() -> int:
 
 
 def _asr_via_openai_compat(wav_path: Path, endpoint: str, model: str) -> str:
+    endpoint = _validate_http_endpoint(endpoint, "PANYAFORGE_PAXA_ASR_URL")
     boundary = "----PanyaForgePaxaBoundary7e2c1a"
     audio_bytes = wav_path.read_bytes()
+    safe_name = _sanitize_header_filename(wav_path.name)
     parts = [
         f"--{boundary}\r\n"
         f'Content-Disposition: form-data; name="model"\r\n\r\n{model}\r\n'.encode("utf-8"),
         f"--{boundary}\r\n"
         f'Content-Disposition: form-data; name="response_format"\r\n\r\nverbose_json\r\n'.encode("utf-8"),
         f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="file"; filename="{wav_path.name}"\r\n'
+        f'Content-Disposition: form-data; name="file"; filename="{safe_name}"\r\n'
         f"Content-Type: audio/wav\r\n\r\n".encode("utf-8")
         + audio_bytes
         + b"\r\n",
@@ -110,7 +130,12 @@ def _asr_via_openai_compat(wav_path: Path, endpoint: str, model: str) -> str:
     return str(data.get("text", "")).strip()
 
 
-def _cmd_asr(wav_path: Path, model: str) -> int:
+def _cmd_asr(
+    wav_path: Path,
+    model: str,
+    revision: str | None = None,
+    trust_remote_code: bool = False,
+) -> int:
     if not wav_path.is_file():
         print(f"error: audio file not found: {wav_path}", file=sys.stderr)
         return 2
@@ -128,16 +153,25 @@ def _cmd_asr(wav_path: Path, model: str) -> int:
         )
         return 1
 
+    allow_remote_code = (
+        trust_remote_code
+        or os.environ.get("PANYAFORGE_PAXA_TRUST_REMOTE_CODE", "").strip() == "1"
+        or model in TRUSTED_REMOTE_CODE_MODELS
+    )
+    pinned_rev = (revision or os.environ.get("PANYAFORGE_PAXA_ASR_REVISION", "")).strip() or None
+
     try:
         from transformers import pipeline  # type: ignore
 
         token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN") or None
-        asr = pipeline(
-            "automatic-speech-recognition",
-            model=model,
-            token=token,
-            trust_remote_code=True,
-        )
+        pipe_kwargs = {
+            "model": model,
+            "token": token,
+            "trust_remote_code": allow_remote_code,
+        }
+        if pinned_rev:
+            pipe_kwargs["revision"] = pinned_rev
+        asr = pipeline("automatic-speech-recognition", **pipe_kwargs)
         out = asr(str(wav_path), return_timestamps=True)
         chunks = out.get("chunks") if isinstance(out, dict) else None
         if isinstance(chunks, list) and chunks:
@@ -168,6 +202,7 @@ def _cmd_asr(wav_path: Path, model: str) -> int:
 
 
 def _ocr_via_openai_compat(image_path: Path, endpoint: str, model: str) -> str:
+    endpoint = _validate_http_endpoint(endpoint, "PANYAFORGE_PAXA_OCR_URL")
     mime = mimetypes.guess_type(str(image_path))[0] or "image/png"
     b64 = base64.b64encode(image_path.read_bytes()).decode("ascii")
     url = endpoint.rstrip("/")
@@ -205,6 +240,8 @@ def _cmd_ocr(image_path: Path, model: str) -> int:
         return 2
 
     ocr_url = os.environ.get("PANYAFORGE_PAXA_OCR_URL", "").strip()
+    if ocr_url:
+        ocr_url = _validate_http_endpoint(ocr_url, "PANYAFORGE_PAXA_OCR_URL")
     # Official Wayu-Paxa-OCR-Zero path: PaddleOCRVL v1.6 (PP-DocLayoutV3 + 0.9B recognizer)
     if _has_pkg("paddleocr"):
         try:
@@ -249,6 +286,12 @@ def main() -> int:
     p_asr = sub.add_parser("asr", help="Transcribe WAV audio with Paxa PoopeyASR")
     p_asr.add_argument("audio", type=Path)
     p_asr.add_argument("--model", default=DEFAULT_ASR_MODEL)
+    p_asr.add_argument("--revision", default=None, help="Optional pinned Hugging Face commit revision")
+    p_asr.add_argument(
+        "--trust-remote-code",
+        action="store_true",
+        help="Explicitly allow custom model code for non-default Hugging Face models",
+    )
 
     p_ocr = sub.add_parser("ocr", help="Run Wayu-Paxa-OCR-Zero on a keyframe image")
     p_ocr.add_argument("image", type=Path)
@@ -258,7 +301,12 @@ def main() -> int:
     if args.cmd == "check":
         return _cmd_check()
     if args.cmd == "asr":
-        return _cmd_asr(args.audio, args.model)
+        return _cmd_asr(
+            args.audio,
+            args.model,
+            revision=args.revision,
+            trust_remote_code=args.trust_remote_code,
+        )
     if args.cmd == "ocr":
         return _cmd_ocr(args.image, args.model)
     return 2
