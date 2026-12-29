@@ -6240,5 +6240,233 @@ a.readiness-badge:focus-visible {
   }
 }
 
+/* --- Minimal Clutter-Free Mode & 1-Click Self-Updater -------------------- */
+
+.pf-version-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--dim);
+  background: rgba(127, 176, 255, 0.08);
+  border: 1px solid rgba(127, 176, 255, 0.2);
+  line-height: 1.4;
+}
+
+.pf-update-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 217, 169, 0.55);
+  background: rgba(56, 217, 169, 0.14);
+  color: var(--ok);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+}
+
+.pf-update-btn:hover:not(:disabled) {
+  background: rgba(56, 217, 169, 0.24);
+  border-color: var(--ok);
+}
+
+.pf-update-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.pf-update-status {
+  display: inline-flex;
+  align-items: center;
+  font-size: 12px;
+  color: var(--dim);
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-update-status.is-ok {
+  color: var(--ok);
+}
+
+.pf-update-status.is-err {
+  color: var(--bad);
+}
+
+.pf-update-banner {
+  max-width: 1360px;
+  margin: 10px auto 0;
+  padding: 10px 18px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(56, 217, 169, 0.45);
+  background: rgba(56, 217, 169, 0.12);
+  color: var(--ink);
+  font-size: 13.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pf-update-banner a {
+  font-weight: 600;
+}
+
+.tab-btn-quiet {
+  margin-left: auto;
+  opacity: 0.78;
+  font-size: 13px;
+  border-style: dashed;
+}
+
+.tab-btn-quiet:hover {
+  opacity: 1;
+}
+
+.pf-more-tools {
+  margin: 4px 0 24px;
+  padding: 12px 16px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: rgba(7, 18, 37, 0.45);
+  transition: border-color 0.16s ease;
+}
+
+.pf-more-tools[open] {
+  border-color: var(--line-strong);
+}
+
+.pf-more-tools summary {
+  cursor: pointer;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--dim);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.pf-more-tools summary::-webkit-details-marker {
+  display: none;
+}
+
+.pf-more-tools summary::after {
+  content: '▾';
+  font-size: 12px;
+  opacity: 0.7;
+  transition: transform 0.16s ease;
+}
+
+.pf-more-tools[open] summary::after {
+  transform: rotate(180deg);
+}
+
+.pf-more-tools summary:hover {
+  color: var(--ink);
+}
+
+.pf-more-tools-body {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pf-more-tools-body .note {
+  margin: 0;
+}
+
+/* Calm, spacious Simple mode landing layout */
+:root[data-ux-mode="easy"] .topbar-inner {
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+:root[data-ux-mode="easy"] .tabs {
+  gap: 6px;
+}
+
+:root[data-ux-mode="easy"] .hero-head {
+  margin-bottom: 14px;
+}
+
+:root[data-ux-mode="easy"] .hero-head .sub {
+  font-size: 15px;
+  color: var(--dim);
+}
+
+:root[data-ux-mode="easy"] #home-quickstart.qs-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 18px;
+  margin-bottom: 18px;
+}
+
+:root[data-ux-mode="easy"] .qs-core-card {
+  padding: 20px;
+  gap: 12px;
+  border-color: var(--line);
+}
+
+:root[data-ux-mode="easy"] .qs-core-card:hover {
+  border-color: var(--line-strong);
+}
+
+:root[data-ux-mode="easy"] .hero-say {
+  opacity: 0.72;
+}
+
+:root[data-theme="light"] .pf-version-badge,
+[data-theme="light"] .pf-version-badge {
+  background: rgba(36, 99, 200, 0.07);
+  border-color: rgba(36, 99, 200, 0.2);
+}
+
+:root[data-theme="light"] .pf-update-btn,
+[data-theme="light"] .pf-update-btn {
+  background: rgba(15, 138, 108, 0.1);
+  border-color: rgba(15, 138, 108, 0.45);
+  color: #0a6b54;
+}
+
+:root[data-theme="light"] .pf-update-btn:hover:not(:disabled),
+[data-theme="light"] .pf-update-btn:hover:not(:disabled) {
+  background: rgba(15, 138, 108, 0.18);
+}
+
+:root[data-theme="light"] .pf-update-banner,
+[data-theme="light"] .pf-update-banner {
+  background: rgba(15, 138, 108, 0.08);
+  border-color: rgba(15, 138, 108, 0.35);
+}
+
+:root[data-theme="light"] .pf-more-tools,
+[data-theme="light"] .pf-more-tools {
+  background: rgba(255, 255, 255, 0.72);
+  border-color: var(--line);
+}
+
+@media (max-width: 960px) {
+  :root[data-ux-mode="easy"] #home-quickstart.qs-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 
 

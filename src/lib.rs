@@ -28,3 +28,4 @@ pub mod server;
 pub mod trainer;
 pub mod types;
 pub mod ui;
+pub mod updater;

@@ -35,6 +35,7 @@ use panyaforge::types::{
     PostprocessConfig, PreprocessConfig, ProfileStats,
 };
 use panyaforge::ui;
+use panyaforge::updater::UpdateManager;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -443,6 +444,16 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+
+    /// Check for or install the latest PanyaForge GitHub Release (SHA-256 verified)
+    Update {
+        /// Only check if a newer release is available without replacing the binary
+        #[arg(long)]
+        check: bool,
+        /// Emit version check or update result as JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -801,6 +812,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Commands::Doctor { json } => cmd_doctor(&paths, json),
+        Commands::Update { check, json } => cmd_update(check, json).await,
     }
 }
 
@@ -2373,6 +2385,64 @@ fn display_path(path: impl AsRef<Path>) -> String {
     path.as_ref().display().to_string()
 }
 
+async fn cmd_update(check_only: bool, as_json: bool) -> Result<()> {
+    let manager = UpdateManager::new();
+    if check_only {
+        let info = manager.check_version(true).await;
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&info)?);
+            return Ok(());
+        }
+        if info.offline {
+            println!(
+                "PanyaForge v{} — offline or unable to reach GitHub Releases ({}).",
+                info.current_version, info.release_url
+            );
+            return Ok(());
+        }
+        let latest = info.latest_version.as_deref().unwrap_or(&info.current_version);
+        if info.update_available {
+            println!(
+                "Update available / มีเวอร์ชันใหม่: v{} -> v{}",
+                info.current_version, latest
+            );
+            println!("  Release: {}", info.release_url);
+            if let Some(asset) = &info.asset_name {
+                println!("  Asset:   {asset}");
+            }
+            println!("  Run `panyaforge update` to install (SHA-256 verified).");
+        } else {
+            println!(
+                "PanyaForge v{} is up to date / เป็นเวอร์ชันล่าสุดแล้ว (latest: v{}).",
+                info.current_version, latest
+            );
+        }
+        return Ok(());
+    }
+
+    let result = manager.perform_self_update().await?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&result)?);
+        return Ok(());
+    }
+    if result.already_up_to_date {
+        println!(
+            "PanyaForge v{} is already up to date / เป็นเวอร์ชันล่าสุดแล้ว.",
+            result.from_version
+        );
+    } else {
+        println!(
+            "Updated PanyaForge / อัปเดตสำเร็จ: v{} -> v{}",
+            result.from_version, result.to_version
+        );
+        println!("  Release: {}", result.release_url);
+        if result.restart_required {
+            println!("  Restart PanyaForge to run the new version / รีสตาร์ต PanyaForge เพื่อเริ่มใช้เวอร์ชันใหม่");
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2382,6 +2452,29 @@ mod tests {
         let cli = Cli::try_parse_from(["panyaforge"])
             .expect("bare `panyaforge` without subcommand should parse");
         assert!(cli.command.is_none(), "bare invocation should resolve to Serve default");
+    }
+
+    #[test]
+    fn cli_parses_update_subcommand() {
+        let cli = Cli::try_parse_from(["panyaforge", "update"])
+            .expect("`panyaforge update` should parse");
+        match cli.command.expect("subcommand") {
+            Commands::Update { check, json } => {
+                assert!(!check);
+                assert!(!json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let cli_check = Cli::try_parse_from(["panyaforge", "update", "--check", "--json"])
+            .expect("`panyaforge update --check --json` should parse");
+        match cli_check.command.expect("subcommand") {
+            Commands::Update { check, json } => {
+                assert!(check);
+                assert!(json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 
     #[test]

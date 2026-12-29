@@ -39,7 +39,8 @@
         <div class="brand-copy">
           <div class="brand-title-row">
             <h1 class="brand-name">PanyaForge</h1>
-            <span class="brand-badge" data-i18n="hero.badge_sub">ปัญญาฟอร์จ · สมอง AI</span>
+            <span id="pf-version-badge" class="pf-version-badge" title="PanyaForge version">v__APP_VERSION__</span>
+            <span class="brand-badge" data-ux-min="pro" data-i18n="hero.badge_sub">ปัญญาฟอร์จ · สมอง AI</span>
             <span id="conn-badge" class="conn-badge" role="status" aria-live="polite" data-i18n="header.mode_static">Static Snapshot</span>
           </div>
           <p class="brand-tagline" data-i18n="header.tagline">Shared Local AI Second Brain, Neuro-Hippocampal RAG &amp; Model Foundry</p>
@@ -47,17 +48,22 @@
       </div>
 
       <div class="topbar-actions">
+        <button type="button" id="btn-system-update" class="btn btn-sm pf-update-btn" hidden data-i18n="update.btn_default">Update</button>
+        <span id="pf-update-status" class="pf-update-status" role="status" aria-live="polite" hidden></span>
         <div id="ux-mode-switcher" class="ux-mode-switcher" role="group" aria-label="Experience mode">
-          <button type="button" class="ux-mode-btn active" data-ux-mode="easy" aria-pressed="true" data-i18n="ux.easy">Easy</button>
-          <button type="button" class="ux-mode-btn" data-ux-mode="guided" aria-pressed="false" data-i18n="ux.guided">Guided</button>
+          <button type="button" class="ux-mode-btn active" data-ux-mode="easy" aria-pressed="true" data-i18n="ux.easy">Simple</button>
           <button type="button" class="ux-mode-btn" data-ux-mode="pro" aria-pressed="false" data-i18n="ux.pro">Pro</button>
         </div>
-        <button type="button" id="btn-collect-now" class="btn btn-primary" data-live-only data-i18n="header.collect_now">Collect Now</button>
-        <button type="button" id="btn-lang-toggle" class="btn btn-ghost" aria-label="Switch language" data-i18n="header.lang_toggle">TH / EN</button>
-        <button type="button" id="btn-theme-toggle" class="btn btn-ghost" aria-label="Toggle color theme" data-i18n="header.theme_toggle">Theme</button>
+        <button type="button" id="btn-collect-now" class="btn btn-primary btn-sm" data-live-only data-ux-min="pro" data-i18n="header.collect_now">Collect Now</button>
+        <button type="button" id="btn-lang-toggle" class="btn btn-ghost btn-sm" aria-label="Switch language" data-i18n="header.lang_toggle">TH / EN</button>
+        <button type="button" id="btn-theme-toggle" class="btn btn-ghost btn-sm" aria-label="Toggle color theme" data-i18n="header.theme_toggle">Theme</button>
       </div>
     </div>
   </header>
+
+  <div id="pf-update-banner" class="pf-update-banner" role="status" aria-live="polite" hidden>
+    <span id="pf-update-banner-text" data-i18n="update.restart_banner">Update installed — restart PanyaForge to use the new version.</span>
+  </div>
 
   <div id="static-banner" class="static-banner" role="status">
     <span class="static-banner-dot" aria-hidden="true"></span>
@@ -68,12 +74,13 @@
   <nav class="tabs" role="tablist" aria-label="PanyaForge Studio Sections">
     <button type="button" class="tab-btn active" role="tab" id="tab-btn-factory" data-tab="tab-factory" aria-controls="tab-factory" aria-selected="true" data-i18n="tabs.factory">Factory Floor</button>
     <button type="button" class="tab-btn" role="tab" id="tab-btn-brain" data-tab="tab-brain" aria-controls="tab-brain" aria-selected="false"><span data-i18n="tabs.brain">Second Brain &amp; GraphRAG</span><span class="tab-badge hidden" id="badge-brain-nodes">0</span></button>
-    <button type="button" class="tab-btn" role="tab" id="tab-btn-hf" data-tab="tab-hf" aria-controls="tab-hf" aria-selected="false"><span data-i18n="tabs.hf">HuggingFace Hub</span><span class="tab-badge hidden" id="badge-hf-active">0</span></button>
+    <button type="button" class="tab-btn" role="tab" id="tab-btn-hf" data-tab="tab-hf" aria-controls="tab-hf" aria-selected="false" data-ux-min="guided"><span data-i18n="tabs.hf">HuggingFace Hub</span><span class="tab-badge hidden" id="badge-hf-active">0</span></button>
     <button type="button" class="tab-btn" role="tab" id="tab-btn-preprocess" data-tab="tab-preprocess" aria-controls="tab-preprocess" aria-selected="false" data-ux-min="guided" data-i18n="tabs.preprocess">Pre-Processing</button>
-    <button type="button" class="tab-btn" role="tab" id="tab-btn-finetune" data-tab="tab-finetune" aria-controls="tab-finetune" aria-selected="false"><span data-i18n="tabs.finetune">Fine-Tuning</span><span class="tab-badge hidden" id="badge-ft-jobs">0</span></button>
+    <button type="button" class="tab-btn" role="tab" id="tab-btn-finetune" data-tab="tab-finetune" aria-controls="tab-finetune" aria-selected="false" data-ux-min="guided"><span data-i18n="tabs.finetune">Fine-Tuning</span><span class="tab-badge hidden" id="badge-ft-jobs">0</span></button>
     <button type="button" class="tab-btn" role="tab" id="tab-btn-postprocess" data-tab="tab-postprocess" aria-controls="tab-postprocess" aria-selected="false" data-ux-min="pro" data-i18n="tabs.postprocess">Post-Process &amp; Eval</button>
     <button type="button" class="tab-btn" role="tab" id="tab-btn-deploy" data-tab="tab-deploy" aria-controls="tab-deploy" aria-selected="false" data-ux-min="guided"><span data-i18n="tabs.deploy">Deploy &amp; Serve</span><span class="tab-badge hidden" id="badge-deploy-serves">0</span></button>
     <button type="button" class="tab-btn" role="tab" id="tab-btn-explore" data-tab="tab-explore" aria-controls="tab-explore" aria-selected="false" data-ux-min="guided" data-i18n="tabs.explore">Explorer</button>
+    <button type="button" id="btn-nav-pro-tools" class="tab-btn tab-btn-quiet" data-ux-only="easy" data-switch-ux-mode="pro" data-i18n="ux.pro_tools_btn">Pro Tools</button>
   </nav>
 
   <main class="shell">
@@ -93,7 +100,7 @@
             <strong>__PAIRS__</strong> <span data-i18n="factory.kpi_pairs">question-and-answer pairs for training.</span>__OCRLINE__
             <span id="hero-brain-count" class="hero-brain-count"></span>
           </p>
-          <p class="note">
+          <p class="note" data-ux-min="guided">
             <span data-i18n="factory.updated">Updated</span> __NOW__.
             <span data-i18n="factory.local_only">Everything on this page stays on your computer.</span>
           </p>
@@ -108,7 +115,7 @@
                 <div class="world"><div class="ground"></div>__SCENE__</div>
               </div>
             </div>
-            <div class="ctl hero-bar">
+            <div class="ctl hero-bar" data-ux-min="guided">
               <a href="#factory-details" class="hero-link" data-i18n="hero.details_link">Factory details</a>
               <span class="sr-only" data-i18n="factory.stage_hint">Each machine is one AI agent: taller means more messages, a faster belt means a busier agent. Drag the floor to look around.</span>
               <div class="ctl-buttons">
@@ -131,7 +138,7 @@
                 <ul id="hero-brain-card-links" class="hero-card-links"></ul>
               </div>
             </div>
-            <div class="hero-bar hero-brain-bar">
+            <div class="hero-bar hero-brain-bar" data-ux-min="guided">
               <button type="button" id="hero-open-brain-btn" class="hero-link hero-link-btn" data-i18n="hero.open_brain">Open full brain</button>
               <select id="hero-brain-select" aria-label="Select brain node">
                 <option value="" data-i18n="hero.pick_note">Pick a node</option>
@@ -153,18 +160,8 @@
       </div>
 
       <section class="qs-grid" id="home-quickstart" aria-label="Quick start actions">
-        <article class="card qs-card">
-          <h3 data-i18n="qs.connect_title">1. Connect All Your AI (1 Click)</h3>
-          <p class="lead" data-i18n="qs.connect_desc">Link Claude, Codex, Gemini CLI, or Cursor so every AI shares one memory.</p>
-          <div class="btn-row">
-            <button type="button" id="qs-auto-install-mcp-btn" class="btn btn-primary btn-sm" data-live-only data-i18n="qs.auto_connect_btn">Auto-Connect AI (1 Click)</button>
-            <button type="button" id="qs-connect-ai-btn" class="btn btn-secondary btn-sm" data-i18n="qs.setup_mcp_api_btn">MCP &amp; API Settings</button>
-          </div>
-          <div id="qs-connect-status" class="qs-result" role="status" aria-live="polite"></div>
-        </article>
-
-        <article class="card qs-card">
-          <h3 data-i18n="qs.ask_title">💬 Ask Your AI Brain</h3>
+        <article class="card qs-card qs-core-card">
+          <h3 data-i18n="qs.ask_title">Ask Your Brain</h3>
           <p class="lead" data-i18n="qs.ask_desc">Search every chat, note, and project decision you saved locally.</p>
           <form id="qs-ask-form" class="qs-inline-form">
             <input type="search" id="qs-ask-input" aria-label="Ask your AI brain" data-i18n-placeholder="qs.ask_ph" placeholder="Ask anything you told any AI..." autocomplete="off">
@@ -173,17 +170,27 @@
           <div id="qs-ask-answer" class="qs-result" role="status" aria-live="polite"></div>
         </article>
 
-        <article class="card qs-card">
-          <h3 data-i18n="qs.remember_title">🧠 Teach AI a Permanent Rule</h3>
+        <article class="card qs-card qs-core-card">
+          <h3 data-i18n="qs.remember_title">Remember a Rule</h3>
           <p class="lead" data-i18n="qs.remember_desc">Save a preference once so every connected AI remembers it automatically.</p>
           <form id="qs-remember-form" class="qs-inline-form">
             <input type="text" id="qs-remember-input" aria-label="Permanent rule to remember" data-i18n-placeholder="qs.remember_ph" placeholder="e.g. Always reply in Thai and use pnpm..." autocomplete="off">
-            <button type="submit" id="qs-remember-btn" class="btn btn-primary btn-sm" data-i18n="qs.remember_btn">Save Rule</button>
+            <button type="submit" id="qs-remember-btn" class="btn btn-primary btn-sm" data-i18n="qs.remember_btn">Save</button>
           </form>
           <div id="qs-remember-status" class="qs-result" role="status" aria-live="polite"></div>
         </article>
 
-        <article class="card qs-card">
+        <article class="card qs-card qs-core-card">
+          <h3 data-i18n="qs.connect_title">Connect AI (MCP)</h3>
+          <p class="lead" data-i18n="qs.connect_desc">Link Claude, Codex, Gemini CLI, or Cursor so every AI shares one memory.</p>
+          <div class="btn-row">
+            <button type="button" id="qs-auto-install-mcp-btn" class="btn btn-primary btn-sm" data-live-only data-i18n="qs.auto_connect_btn">Connect AI (1 Click)</button>
+            <button type="button" id="qs-connect-ai-btn" class="btn btn-secondary btn-sm" data-ux-min="guided" data-i18n="qs.setup_mcp_api_btn">MCP &amp; API Settings</button>
+          </div>
+          <div id="qs-connect-status" class="qs-result" role="status" aria-live="polite"></div>
+        </article>
+
+        <article class="card qs-card" data-ux-min="guided">
           <h3 data-i18n="qs.sync_title">📦 Collect Chats &amp; Browse Models</h3>
           <p class="lead" data-i18n="qs.sync_desc">Pull new conversations from your AI apps or pick a local AI model.</p>
           <div class="btn-row">
@@ -192,7 +199,7 @@
           </div>
         </article>
 
-        <article class="card qs-card qs-card-wide" id="qs-video-skill-card">
+        <article class="card qs-card qs-card-wide" id="qs-video-skill-card" data-ux-min="guided">
           <div class="pf-skill-card-head">
             <h3 data-i18n="qs.video_title">🎥 5. Video / Transcript → Evolving Skill</h3>
             <span id="qs-video-route-badge" class="pf-skill-route-badge" data-i18n="skill.route_default">AI Route: Connected MCP / Local AI · Paxa (paxalabs/paxa-poopeyasr-50m + wayu-ai/wayu-paxa-ocr-zero)</span>
@@ -223,7 +230,15 @@
         </article>
       </section>
 
-      <div id="factory-details" class="section-block">
+      <details class="pf-more-tools" id="home-more-tools" data-ux-only="easy">
+        <summary data-i18n="ux.more_tools_summary">More tools — Collect Chats, Video to Skill, Models, Fine-Tuning &amp; Deploy</summary>
+        <div class="pf-more-tools-body">
+          <p class="note" data-i18n="ux.more_tools_hint">Switch to Pro mode to access Data Factory, HuggingFace Hub, Fine-Tuning, Deploy, GraphRAG, and HippoRAG v5 benchmarks.</p>
+          <button type="button" class="btn btn-secondary btn-sm" data-switch-ux-mode="pro" data-i18n="ux.open_pro_btn">Switch to Pro Mode</button>
+        </div>
+      </details>
+
+      <div id="factory-details" class="section-block" data-ux-min="guided">
         <h3 data-i18n="factory.recs_title">What you can train with this data</h3>
         <p class="lead" data-i18n="factory.recs_lead">Counted from your own conversations. The bar shows how many examples you have against a sensible minimum. Fine-tuning needs a GPU or Apple Silicon; searching and testing run on CPU.</p>
         <ul class="recs" id="recs-list">__RECS__</ul>
@@ -306,10 +321,10 @@
         </div>
       </div>
 
-      <div id="brain-readiness-strip" class="brain-readiness-strip" role="status" aria-live="polite" aria-label="Second Brain readiness status"></div>
+      <div id="brain-readiness-strip" class="brain-readiness-strip" role="status" aria-live="polite" aria-label="Second Brain readiness status" data-ux-min="guided"></div>
 
       <!-- Promoted Card: Evolving Skills & Video-to-Skill Studio -->
-      <article id="brain-skills-panel" class="card pf-skills-panel">
+      <article id="brain-skills-panel" class="card pf-skills-panel" data-ux-min="guided">
         <div class="card-head pf-skill-card-head">
           <h3 data-i18n="brain.skills_title">Evolving Skills &amp; Video-to-Skill Studio</h3>
           <span id="brain-skill-route-badge" class="pf-skill-route-badge" data-i18n="skill.route_default">AI Route: Connected MCP / Local AI · Paxa (paxalabs/paxa-poopeyasr-50m + wayu-ai/wayu-paxa-ocr-zero)</span>
@@ -372,7 +387,7 @@
       </article>
 
       <!-- Card 1: Ingest & Sync Second Brain -->
-      <article class="card">
+      <article class="card" data-ux-min="guided">
         <div class="card-head">
           <h3 data-i18n="brain.ingest_title">Ingest &amp; Sync Second Brain</h3>
         </div>
@@ -491,7 +506,7 @@
             <label for="brain-rag-query" data-i18n="brain.rag_query_label">Query</label>
             <input type="text" id="brain-rag-query" placeholder="Ask across memories, docs, code, and graph communities…" autocomplete="off">
           </div>
-          <div class="field">
+          <div class="field" data-ux-min="guided">
             <label for="brain-rag-mode" data-i18n="brain.rag_mode_label">Retrieval Mode</label>
             <select id="brain-rag-mode">
               <option value="hybrid" selected>hybrid</option>
@@ -502,15 +517,15 @@
               <option value="graph_hybrid">graph_hybrid</option>
             </select>
           </div>
-          <div class="field">
+          <div class="field" data-ux-min="guided">
             <label for="brain-rag-namespace" data-i18n="brain.rag_namespace_label">Namespace</label>
             <input type="text" id="brain-rag-namespace" placeholder="default (blank = all)" autocomplete="off">
           </div>
-          <div class="field">
+          <div class="field" data-ux-min="guided">
             <label for="brain-rag-topk" data-i18n="brain.rag_topk_label">Top K</label>
             <input type="number" id="brain-rag-topk" value="6" min="1" max="50" step="1">
           </div>
-          <div class="field">
+          <div class="field" data-ux-min="guided">
             <label for="brain-rag-budget" data-i18n="brain.rag_budget_label">Token Budget</label>
             <input type="number" id="brain-rag-budget" value="2048" min="256" max="16000" step="128">
           </div>
@@ -518,12 +533,12 @@
         <div id="brain-rag-suggest-pills" class="rag-suggest-pills" role="group" aria-label="Suggested corpus terms"></div>
         <div class="btn-row">
           <button type="button" id="btn-brain-rag-run" class="btn btn-primary" data-live-only data-i18n="brain.btn_rag_run">Run Retrieval</button>
-          <button type="button" id="btn-brain-copy-context" class="btn btn-secondary" data-i18n="brain.btn_copy_context">Copy Packed Context</button>
+          <button type="button" id="btn-brain-copy-context" class="btn btn-secondary" data-ux-min="guided" data-i18n="brain.btn_copy_context">Copy Packed Context</button>
         </div>
         <div id="brain-rag-meta" class="rag-meta" role="status" aria-live="polite"></div>
         <div id="brain-rag-synthesis" class="report-panel"></div>
         <div id="brain-rag-results" class="search-results"></div>
-        <details class="packed-context-details">
+        <details class="packed-context-details" data-ux-min="guided">
           <summary data-i18n="brain.packed_context_label">Packed Cited Context (Ready for Any AI)</summary>
           <pre id="brain-rag-packed" class="code-box"></pre>
         </details>
@@ -543,7 +558,7 @@
             <label for="brain-mem-content" data-i18n="brain.mem_content_label">Memory Content</label>
             <textarea id="brain-mem-content" rows="3" placeholder="Detailed knowledge to share across Claude, Codex, Cursor, Windsurf, and local models…"></textarea>
           </div>
-          <div class="field">
+          <div class="field" data-ux-min="guided">
             <label for="brain-mem-kind" data-i18n="brain.mem_kind_label">Memory Kind</label>
             <select id="brain-mem-kind">
               <option value="semantic">semantic</option>
@@ -556,15 +571,15 @@
               <option value="bookmark">bookmark</option>
             </select>
           </div>
-          <div class="field">
+          <div class="field" data-ux-min="guided">
             <label for="brain-mem-namespace" data-i18n="brain.mem_namespace_label">Namespace</label>
             <input type="text" id="brain-mem-namespace" value="default" placeholder="default" autocomplete="off">
           </div>
-          <div class="field">
+          <div class="field" data-ux-min="guided">
             <label for="brain-mem-tags" data-i18n="brain.mem_tags_label">Tags (comma-separated)</label>
             <input type="text" id="brain-mem-tags" placeholder="rust, architecture, thai" autocomplete="off">
           </div>
-          <div class="field">
+          <div class="field" data-ux-min="guided">
             <label class="check-item" for="brain-mem-pinned">
               <input type="checkbox" id="brain-mem-pinned">
               <span data-i18n="brain.mem_pinned_label">Pin Memory</span>
@@ -579,8 +594,8 @@
           <label for="brain-mem-search" class="sr-only" data-i18n="brain.mem_search_label">Search memories</label>
           <input type="search" id="brain-mem-search" placeholder="Recall memories by keyword, tag, or topic…" autocomplete="off">
           <button type="button" id="btn-brain-mem-recall" class="btn btn-secondary" data-live-only data-i18n="brain.btn_recall">Recall</button>
-          <button type="button" id="btn-brain-conflicts" class="btn btn-sm btn-secondary" data-live-only data-i18n="brain.btn_conflicts">Check Conflicts</button>
-          <button type="button" id="btn-brain-export-md" class="btn btn-sm btn-secondary" data-live-only data-i18n="brain.btn_export_md">Export Markdown</button>
+          <button type="button" id="btn-brain-conflicts" class="btn btn-sm btn-secondary" data-live-only data-ux-min="guided" data-i18n="brain.btn_conflicts">Check Conflicts</button>
+          <button type="button" id="btn-brain-export-md" class="btn btn-sm btn-secondary" data-live-only data-ux-min="guided" data-i18n="brain.btn_export_md">Export Markdown</button>
         </div>
         <div id="brain-conflicts-panel" class="report-panel" role="status" aria-live="polite"></div>
 
@@ -662,7 +677,7 @@
       <article id="brain-mcp-card" class="card">
         <div class="card-head">
           <h3 data-i18n="brain.mcp_title">1-Click Universal MCP &amp; Local API Hub</h3>
-          <div class="mcp-endpoint-badges">
+          <div class="mcp-endpoint-badges" data-ux-min="guided">
             <span id="mcp-http-endpoint-badge" class="badge">http://127.0.0.1:7860/mcp</span>
             <span id="api-v1-endpoint-badge" class="badge">http://127.0.0.1:7860/v1</span>
           </div>
@@ -671,14 +686,14 @@
 
         <div class="btn-row mcp-primary-actions">
           <button type="button" id="btn-mcp-install-all" class="btn btn-primary" data-live-only data-i18n="brain.mcp_install_all">Auto-Connect All Detected AI (1 Click)</button>
-          <button type="button" id="btn-mcp-test-live" class="btn btn-secondary btn-sm" data-live-only data-i18n="brain.mcp_test_btn">Test MCP Live</button>
-          <button type="button" id="btn-api-test-live" class="btn btn-secondary btn-sm" data-live-only data-i18n="brain.api_test_btn">Test API /v1 Live</button>
-          <button type="button" id="btn-mcp-load-clients" class="btn btn-secondary btn-sm" data-live-only data-i18n="brain.btn_mcp_refresh">Refresh Detected AI Clients</button>
+          <button type="button" id="btn-mcp-test-live" class="btn btn-secondary btn-sm" data-live-only data-ux-min="guided" data-i18n="brain.mcp_test_btn">Test MCP Live</button>
+          <button type="button" id="btn-api-test-live" class="btn btn-secondary btn-sm" data-live-only data-ux-min="guided" data-i18n="brain.api_test_btn">Test API /v1 Live</button>
+          <button type="button" id="btn-mcp-load-clients" class="btn btn-secondary btn-sm" data-live-only data-ux-min="guided" data-i18n="brain.btn_mcp_refresh">Refresh Detected AI Clients</button>
         </div>
         <div id="mcp-live-status" class="mcp-status-box mt-sm" role="status" aria-live="polite" hidden></div>
 
         <!-- Ready-to-Use Local API & Upstream LLM Settings (Editable in UI) -->
-        <div id="api-settings-panel" class="api-settings-box mt-sm">
+        <div id="api-settings-panel" class="api-settings-box mt-sm" data-ux-min="guided">
           <div class="card-head">
             <h4 data-i18n="brain.api_settings_title">Local API &amp; Upstream LLM Settings</h4>
             <span id="api-key-saved-badge" class="badge" hidden>API Key Saved</span>

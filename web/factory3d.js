@@ -20,7 +20,14 @@
   const DEFAULT_FIT = 960;
   const THEMES = ['auto', 'dark', 'light'];
   const UX_MODES = ['easy', 'guided', 'pro'];
-  const EASY_HIDDEN_TABS = new Set(['tab-preprocess', 'tab-postprocess', 'tab-explore']);
+  const EASY_HIDDEN_TABS = new Set([
+    'tab-hf',
+    'tab-preprocess',
+    'tab-finetune',
+    'tab-postprocess',
+    'tab-deploy',
+    'tab-explore',
+  ]);
 
   const PAINTS = [
     '#2f7d6b',
@@ -55,8 +62,10 @@
   let activeTabId = 'tab-factory';
   let lastOverview = null;
   let lastCapabilities = null;
+  let lastVersionInfo = null;
   let initialized = false;
   let isCollecting = false;
+  let isUpdatingSystem = false;
   let beyondPaperTelemetry = null;
   let beyondPaperPulseTimer = null;
   let reconnectTimer = null;
@@ -716,8 +725,9 @@
   }
 
   function updateUxModeUI() {
+    const visualMode = currentUxMode === 'guided' ? 'pro' : currentUxMode;
     document.querySelectorAll('#ux-mode-switcher button[data-ux-mode]').forEach((btn) => {
-      const isActive = btn.dataset.uxMode === currentUxMode;
+      const isActive = btn.dataset.uxMode === visualMode;
       btn.classList.toggle('active', isActive);
       btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
     });
@@ -792,6 +802,18 @@
         if (nextMode) setUxMode(nextMode);
       });
     }
+    if (document.documentElement && !document.documentElement.dataset.pfSwitchUxBound) {
+      document.documentElement.dataset.pfSwitchUxBound = '1';
+      document.addEventListener('click', (e) => {
+        const trigger =
+          e.target && typeof e.target.closest === 'function'
+            ? e.target.closest('[data-switch-ux-mode]')
+            : null;
+        if (!trigger) return;
+        const nextMode = trigger.getAttribute('data-switch-ux-mode');
+        if (nextMode) setUxMode(nextMode);
+      });
+    }
     setUxMode(readSavedUxMode());
   }
 
@@ -815,6 +837,7 @@
     updateThemeButton();
     updateUxModeUI();
     updateConnBadge();
+    renderSystemVersionUI(lastVersionInfo);
     formatRelativeTimes(document);
     if (lastOverview) {
       renderOverview(lastOverview);
@@ -1171,6 +1194,9 @@
         });
         loadCapabilities().catch(() => {
           // Ignore optional capabilities fetch errors.
+        });
+        checkSystemVersion().catch(() => {
+          // Offline or version check failures must never disrupt page load.
         });
         if (wasOffline && opts && opts.manual) {
           const isTh = getLang() === 'th';
@@ -3389,6 +3415,218 @@
     }
   }
 
+  // --- 1-Click GitHub Release Self-Updater ---------------------------------
+
+  function isSafeGithubReleaseUrl(url) {
+    if (typeof url !== 'string') return false;
+    const trimmed = url.trim();
+    return /^https:\/\/github\.com\/Boom-Vitt\/panyaforge\/releases(?:\/[^\s<>"']*)?$/.test(trimmed);
+  }
+
+  function formatVersionLabel(raw) {
+    const clean = String(raw || '').trim().replace(/^v/i, '');
+    return clean ? `v${clean}` : '';
+  }
+
+  function renderSystemVersionUI(info) {
+    const badge = document.getElementById('pf-version-badge');
+    const btn = document.getElementById('btn-system-update');
+    const statusEl = document.getElementById('pf-update-status');
+
+    const fallbackVer = formatVersionLabel(
+      (info && info.current_version) || global.__PF_VERSION__ || ''
+    );
+    if (badge && fallbackVer) {
+      badge.textContent = fallbackVer;
+    }
+
+    if (!btn) return;
+    const isTh = getLang() === 'th';
+
+    if (
+      !info ||
+      info.update_available !== true ||
+      !info.latest_version ||
+      isUpdatingSystem
+    ) {
+      if (!isUpdatingSystem) {
+        btn.hidden = true;
+      }
+      return;
+    }
+
+    const latestLabel = formatVersionLabel(info.latest_version);
+    btn.hidden = false;
+    btn.disabled = false;
+    btn.textContent = isTh ? `อัปเดต ${latestLabel}` : `Update to ${latestLabel}`;
+
+    const notesPreview = String(info.release_notes || '')
+      .trim()
+      .replace(/\s+/g, ' ')
+      .slice(0, 180);
+    const tip = notesPreview
+      ? `${isTh ? 'เวอร์ชันใหม่' : 'New release'} ${latestLabel}: ${notesPreview}`
+      : isTh
+        ? `คลิกเพื่ออัปเดต PanyaForge เป็น ${latestLabel} (ตรวจสอบ SHA-256 อัตโนมัติ)`
+        : `Click to update PanyaForge to ${latestLabel} (SHA-256 verified)`;
+    btn.setAttribute('title', tip);
+    btn.setAttribute('aria-label', tip);
+
+    if (statusEl && !statusEl.dataset.pfStickyStatus) {
+      statusEl.hidden = true;
+    }
+  }
+
+  async function checkSystemVersion(opts) {
+    if (PF.liveMode !== true) {
+      renderSystemVersionUI(null);
+      return null;
+    }
+    const refresh = Boolean(opts && opts.refresh);
+    const url = refresh ? '/api/system/version?refresh=true' : '/api/system/version';
+    try {
+      const info = await requestJson(url, { method: 'GET' });
+      if (info && typeof info === 'object') {
+        lastVersionInfo = info;
+        PF.versionInfo = info;
+        renderSystemVersionUI(info);
+        return info;
+      }
+    } catch (_err) {
+      // Offline or version check error must never break page load.
+    }
+    return null;
+  }
+
+  async function triggerSystemUpdate() {
+    if (isUpdatingSystem) return null;
+    const btn = document.getElementById('btn-system-update');
+    const statusEl = document.getElementById('pf-update-status');
+    const banner = document.getElementById('pf-update-banner');
+    const bannerText = document.getElementById('pf-update-banner-text');
+    const isTh = getLang() === 'th';
+
+    if (PF.liveMode !== true) {
+      const msg = isTh
+        ? 'ต้องเปิดเซิร์ฟเวอร์ panyaforge ก่อนจึงจะอัปเดตได้'
+        : 'Start the local panyaforge server to self-update.';
+      notify(msg, 'warn');
+      return null;
+    }
+
+    if (lastVersionInfo && lastVersionInfo.can_self_update === false) {
+      const safeUrl = isSafeGithubReleaseUrl(lastVersionInfo.release_url)
+        ? lastVersionInfo.release_url
+        : 'https://github.com/Boom-Vitt/panyaforge/releases';
+      if (statusEl) {
+        statusEl.hidden = false;
+        statusEl.dataset.pfStickyStatus = '1';
+        statusEl.className = 'pf-update-status';
+        statusEl.innerHTML = isTh
+          ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">ดาวน์โหลดเวอร์ชันใหม่จาก GitHub</a>`
+          : `<a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">Download release on GitHub</a>`;
+      }
+      return null;
+    }
+
+    isUpdatingSystem = true;
+    const targetLabel =
+      lastVersionInfo && lastVersionInfo.latest_version
+        ? formatVersionLabel(lastVersionInfo.latest_version)
+        : '';
+
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = isTh ? 'กำลังอัปเดต…' : 'Updating…';
+    }
+    if (statusEl) {
+      statusEl.hidden = false;
+      statusEl.dataset.pfStickyStatus = '1';
+      statusEl.className = 'pf-update-status';
+      statusEl.textContent = isTh
+        ? `กำลังดาวน์โหลดและตรวจ SHA-256 ${targetLabel}…`
+        : `Downloading & verifying SHA-256 ${targetLabel}…`;
+    }
+
+    try {
+      const res = await requestJson('/api/system/update', {
+        method: 'POST',
+        body: {},
+      });
+      const fromVer = formatVersionLabel(
+        (res && res.from_version) || (lastVersionInfo && lastVersionInfo.current_version) || ''
+      );
+      const toVer = formatVersionLabel((res && res.to_version) || targetLabel || '');
+
+      if (res && res.already_up_to_date) {
+        if (btn) btn.hidden = true;
+        if (statusEl) {
+          statusEl.hidden = false;
+          statusEl.className = 'pf-update-status is-ok';
+          statusEl.textContent = isTh ? 'เป็นเวอร์ชันล่าสุดแล้ว' : 'Already up to date';
+        }
+        return res;
+      }
+
+      if (btn) {
+        btn.hidden = true;
+      }
+      if (statusEl) {
+        statusEl.hidden = false;
+        statusEl.className = 'pf-update-status is-ok';
+        statusEl.textContent = isTh
+          ? `อัปเดตเป็น ${toVer} แล้ว · รีสตาร์ตเพื่อใช้งาน`
+          : `Updated to ${toVer} · Restart required`;
+      }
+      if (banner && bannerText) {
+        banner.hidden = false;
+        const msgHtml = isTh
+          ? `อัปเดต PanyaForge จาก <strong>${esc(fromVer)}</strong> เป็น <strong>${esc(toVer)}</strong> สำเร็จแล้ว — รีสตาร์ต <code>panyaforge</code> (กด Ctrl-C แล้วรันใหม่) เพื่อเริ่มใช้เวอร์ชันใหม่`
+          : `Updated PanyaForge from <strong>${esc(fromVer)}</strong> to <strong>${esc(toVer)}</strong> — restart <code>panyaforge</code> (Ctrl-C then start again) to use the new version.`;
+        bannerText.innerHTML = msgHtml;
+      }
+      notify(
+        isTh
+          ? `อัปเดตเป็น ${toVer} สำเร็จ! รีสตาร์ต PanyaForge เพื่อเริ่มใช้งาน`
+          : `Updated to ${toVer}! Restart PanyaForge to start the new version.`,
+        'success'
+      );
+      if (lastVersionInfo) {
+        lastVersionInfo = Object.assign({}, lastVersionInfo, {
+          update_available: false,
+        });
+      }
+      return res;
+    } catch (err) {
+      const detail = err && err.message ? err.message : String(err);
+      const errMsg = isTh ? `อัปเดตไม่สำเร็จ: ${detail}` : `Update failed: ${detail}`;
+      if (statusEl) {
+        statusEl.hidden = false;
+        statusEl.dataset.pfStickyStatus = '1';
+        statusEl.className = 'pf-update-status is-err';
+        statusEl.textContent = errMsg;
+        statusEl.setAttribute('title', errMsg);
+      }
+      notify(errMsg, 'error');
+      return null;
+    } finally {
+      isUpdatingSystem = false;
+      if (lastVersionInfo && lastVersionInfo.update_available === true) {
+        renderSystemVersionUI(lastVersionInfo);
+      }
+    }
+  }
+
+  function initSystemUpdater() {
+    const btn = document.getElementById('btn-system-update');
+    if (btn && !btn.dataset.pfUpdateBound) {
+      btn.dataset.pfUpdateBound = '1';
+      btn.addEventListener('click', () => {
+        triggerSystemUpdate();
+      });
+    }
+  }
+
   // --- Bootstrap -----------------------------------------------------------
 
   function init() {
@@ -3399,6 +3637,7 @@
     initLangToggle();
     initTabs();
     initUxModeSwitcher();
+    initSystemUpdater();
     initFactory3D();
     initHeroBrain();
     formatRelativeTimes(document);
@@ -3447,6 +3686,8 @@
   PF.getUxMode = () => currentUxMode;
   PF.setUxMode = setUxMode;
   PF.detectLiveServer = detectLiveServer;
+  PF.checkSystemVersion = checkSystemVersion;
+  PF.triggerSystemUpdate = triggerSystemUpdate;
   PF.isNetworkFetchError = isNetworkFetchError;
   PF.handleServerDisconnected = handleServerDisconnected;
 

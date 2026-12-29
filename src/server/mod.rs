@@ -6,12 +6,13 @@ pub mod routes_hf;
 pub mod routes_train;
 
 use anyhow::{bail, Context, Result};
-use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::extract::{DefaultBodyLimit, Extension, Query, Request, State};
 use axum::http::{header, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
+use serde::Deserialize;
 use serde_json::json;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use crate::config::StorePaths;
 use crate::deploy::runner::ServeManager;
 use crate::hf::download::DownloadManager;
 use crate::trainer::JobManager;
+use crate::updater::UpdateManager;
 
 pub type HtmlRenderer = Arc<dyn Fn(&StorePaths) -> String + Send + Sync>;
 
@@ -32,6 +34,7 @@ pub struct AppState {
     pub hf: Arc<DownloadManager>,
     pub jobs: Arc<JobManager>,
     pub serves: Arc<ServeManager>,
+    pub updater: Arc<UpdateManager>,
 }
 
 impl AppState {
@@ -45,6 +48,18 @@ impl AppState {
             hf: Arc::new(hf),
             jobs: Arc::new(JobManager::new()),
             serves: Arc::new(ServeManager::new()),
+            updater: Arc::new(UpdateManager::new()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_updater(paths: StorePaths, updater: UpdateManager) -> Self {
+        Self {
+            paths,
+            hf: Arc::new(DownloadManager::new()),
+            jobs: Arc::new(JobManager::new()),
+            serves: Arc::new(ServeManager::new()),
+            updater: Arc::new(updater),
         }
     }
 }
@@ -230,6 +245,7 @@ const GUEST_ADMIN_PATH_PREFIXES: &[&str] = &[
     "/api/bridge/compare",
     "/api/bridge/compare-modes",
     "/api/bridge/flywheel/run",
+    "/api/system/update",
 ];
 
 fn normalize_route_path(path: &str) -> String {
@@ -542,6 +558,45 @@ async fn capabilities_handler() -> Json<serde_json::Value> {
     }))
 }
 
+#[derive(Debug, Deserialize, Default)]
+struct VersionQuery {
+    #[serde(default)]
+    refresh: Option<bool>,
+}
+
+fn require_admin_auth(auth: Option<&Extension<AuthContext>>) -> std::result::Result<(), ApiError> {
+    match auth {
+        None | Some(Extension(AuthContext::LocalOpen | AuthContext::Master)) => Ok(()),
+        Some(Extension(AuthContext::Guest { .. })) => Err(ApiError::forbidden(
+            "Forbidden: this endpoint requires local or master admin authorization",
+        )),
+    }
+}
+
+async fn system_version_handler(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<VersionQuery>,
+) -> Json<crate::updater::VersionInfo> {
+    let info = state
+        .updater
+        .check_version(query.refresh.unwrap_or(false))
+        .await;
+    Json(info)
+}
+
+async fn system_update_handler(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
+) -> std::result::Result<Json<crate::updater::UpdateResult>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let res = state
+        .updater
+        .perform_self_update()
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(res))
+}
+
 pub fn build_router(state: Arc<AppState>, html_renderer: HtmlRenderer) -> Router {
     let index_renderer = Arc::clone(&html_renderer);
     let mcp_state = crate::mcp_http::McpHttpState::new(state.paths.clone());
@@ -564,6 +619,8 @@ pub fn build_router(state: Arc<AppState>, html_renderer: HtmlRenderer) -> Router
         )
         .route("/api/health", get(health_handler))
         .route("/api/capabilities", get(capabilities_handler))
+        .route("/api/system/version", get(system_version_handler))
+        .route("/api/system/update", post(system_update_handler))
         .merge(routes_data::router())
         .merge(routes_train::router())
         .merge(routes_hf::router())
@@ -697,8 +754,6 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::extract::Extension;
-    use axum::routing::post;
 
     #[test]
     fn test_is_allowed_localhost_origin_accepts_valid_loopback() {
@@ -2398,6 +2453,7 @@ mod tests {
             (Method::POST, "/api/bridge/compare"),
             (Method::POST, "/api/bridge/compare-modes"),
             (Method::POST, "/api/bridge/flywheel/run"),
+            (Method::POST, "/api/system/update"),
         ] {
             for ctx in [&ro_ctx, &rw_ctx] {
                 assert_eq!(
@@ -2421,6 +2477,7 @@ mod tests {
             (Method::GET, "/api/graph/hippo/stats"),
             (Method::GET, "/api/graph/hippo/supernodes"),
             (Method::GET, "/api/graph/hippo/plasticity"),
+            (Method::GET, "/api/system/version"),
             (Method::POST, "/api/rag/prospective"),
             (Method::POST, "/api/graph/hippo/query"),
             (Method::POST, "/api/graph/hippo/conductance"),
@@ -2439,5 +2496,123 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn test_system_version_endpoint_offline_graceful_fallback() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = StorePaths::from_root(tmp.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        // Bind and immediately drop a loopback port to simulate offline GitHub API.
+        let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed_listener.local_addr().unwrap();
+        drop(closed_listener);
+
+        let updater = UpdateManager::for_test(
+            brand::VERSION,
+            format!("http://{closed_addr}/releases/latest"),
+            format!("http://{closed_addr}/download"),
+        );
+        let state = Arc::new(AppState::with_updater(paths, updater));
+        let renderer: HtmlRenderer = Arc::new(|_| String::new());
+        let app = build_router(state, renderer);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let resp = reqwest::Client::new()
+            .get(format!("http://{addr}/api/system/version"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            reqwest::StatusCode::OK,
+            "GET /api/system/version must never fail page load when offline"
+        );
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["current_version"], brand::VERSION);
+        assert_eq!(body["update_available"], false);
+        assert_eq!(body["offline"], true);
+        assert!(body["release_url"]
+            .as_str()
+            .is_some_and(|u| u.starts_with("https://github.com/Boom-Vitt/panyaforge/")));
+        assert!(body.get("release_notes").is_some());
+        assert!(body.get("asset_name").is_some());
+        assert!(body.get("can_self_update").is_some());
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_system_update_rejects_guest_tokens_with_403() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = StorePaths::from_root(tmp.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let ro_created = crate::brain::tokens::create_guest_token(
+            &paths,
+            "updater-guest-ro",
+            vec!["default".to_string()],
+            TokenPermission::ReadOnly,
+            Some(7),
+        )
+        .unwrap();
+        let rw_created = crate::brain::tokens::create_guest_token(
+            &paths,
+            "updater-guest-rw",
+            vec!["default".to_string()],
+            TokenPermission::ReadWrite,
+            Some(7),
+        )
+        .unwrap();
+
+        // Direct handler guard must also reject Guest tokens with 403 (defense in depth).
+        let state = Arc::new(AppState::new(paths.clone()));
+        for perm in [TokenPermission::ReadOnly, TokenPermission::ReadWrite] {
+            let guest_ext = Some(Extension(AuthContext::Guest {
+                token_id: "tok-direct".to_string(),
+                label: "direct".to_string(),
+                scopes: vec!["default".to_string()],
+                permission: perm,
+            }));
+            let res = system_update_handler(State(Arc::clone(&state)), guest_ext).await;
+            assert_eq!(
+                res.map(|_| ()).map_err(|e| e.status),
+                Err(StatusCode::FORBIDDEN),
+                "direct handler must reject Guest token ({perm:?}) with 403"
+            );
+        }
+
+        // Full HTTP middleware + route stack must reject both RO and RW guest tokens with 403.
+        let renderer: HtmlRenderer = Arc::new(|_| String::new());
+        let (addr, listener, app) = bind_server(paths, 0, renderer).await.unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        for (role, token) in [
+            ("ReadOnly guest", &ro_created.plaintext_token),
+            ("ReadWrite guest", &rw_created.plaintext_token),
+        ] {
+            let resp = client
+                .post(format!("http://{addr}/api/system/update"))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::FORBIDDEN,
+                "{role} must receive 403 on POST /api/system/update"
+            );
+        }
+
+        server.abort();
     }
 }
