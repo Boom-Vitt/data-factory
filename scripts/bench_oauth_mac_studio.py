@@ -525,6 +525,173 @@ def run_mcp_stdio_benchmark(
     bridges = ab_res.get("bridges", [])
     top_bridge_score = max((float(b.get("synthesis_score", 0.0)) for b in bridges), default=0.0)
 
+    # --- 5. v0.5 MemShift Detection-vs-Repair (MCP) ---
+    ms_ns = f"{namespace}_v05_memshift"
+    ms_src, _ = mcp.call_tool(
+        "panyaforge_brain_remember",
+        {
+            "title": "Retry Policy Source v1",
+            "content": "Stripe webhook retries use 200ms backoff up to 3 attempts.",
+            "kind": "project_fact",
+            "namespace": ms_ns,
+            "source_agent": "claude-code",
+        },
+    )
+    ms_src_id = ms_src["memory"]["id"]
+    ms_der, _ = mcp.call_tool(
+        "panyaforge_brain_remember",
+        {
+            "title": "Derived Checkout SLA",
+            "content": "Derived checkout SLA stays under 1.4s across 3 retries.",
+            "kind": "semantic",
+            "namespace": ms_ns,
+            "derived_from": [ms_src_id],
+            "source_agent": "claude-code",
+        },
+    )
+    ms_der_id = ms_der["memory"]["id"]
+    mcp.call_tool(
+        "panyaforge_brain_update",
+        {
+            "id": ms_src_id,
+            "content": "Stripe webhook retries updated to 500ms jitter backoff up to 5 attempts.",
+        },
+    )
+    ms_detect, ms_detect_ms = mcp.call_tool(
+        "panyaforge_brain_recall",
+        {"query": "Derived checkout SLA", "namespace": ms_ns},
+    )
+    stale_before = [
+        w for w in ms_detect.get("stale_derived_warnings", []) if w.get("memory_id") == ms_der_id
+    ]
+    ms_rep, ms_rep_ms = mcp.call_tool(
+        "panyaforge_brain_update",
+        {
+            "id": ms_der_id,
+            "content": "Derived checkout SLA v2 updated to 4.5s across 5 jitter retries.",
+            "repair": True,
+            "source_agent": "antigravity",
+        },
+    )
+    ms_after, _ = mcp.call_tool(
+        "panyaforge_brain_recall",
+        {"query": "Derived checkout SLA", "namespace": ms_ns},
+    )
+    stale_after = [
+        w for w in ms_after.get("stale_derived_warnings", []) if w.get("memory_id") == ms_der_id
+    ]
+
+    # --- 6. v0.5 FlexA-Mem Timeline-of-Notes + In-Place Raw Expansion (MCP) ---
+    expand_target_id = seeded["facts"][1]
+    tl_res, tl_ms = mcp.call_tool(
+        "panyaforge_budget_pack",
+        {
+            "query": "SparseBucketReranker peak RAM reduction",
+            "token_budget": 2048,
+            "namespace": namespace,
+            "session_id": "v05-timeline-bench",
+            "kv_cache_stable": True,
+            "include_timeline": True,
+            "expand_ids": [expand_target_id],
+        },
+    )
+    tl_entries = tl_res.get("timeline_index", [])
+    raw_sum = sum(int(e.get("raw_tokens", 0)) for e in tl_entries)
+    hdr_sum = sum(
+        (len(str(e.get("date", ""))) + len(str(e.get("kind", ""))) + len(str(e.get("title", ""))) + len(str(e.get("id", ""))) + 12) // 4
+        for e in tl_entries
+    )
+    tl_compression_pct = round((1.0 - (hdr_sum / max(1, raw_sum))) * 100.0, 1) if raw_sum > 0 else 0.0
+    expanded_ok = expand_target_id in tl_res.get("expanded_note_ids", [])
+    verbatim_ok = "SparseBucketReranker" in str(tl_res.get("stratum2_text", ""))
+
+    # --- 7. v0.5 LongMemEval Calibrated Abstention Gate (EN + TH via MCP) ---
+    abs_grounded, abs_g_ms = mcp.call_tool(
+        "panyaforge_budget_pack",
+        {
+            "query": "AlphaCore hybrid retrieval BM25 vector HippoRAG",
+            "token_budget": 2048,
+            "namespace": namespace,
+            "kv_cache_stable": True,
+        },
+    )
+    abs_en, abs_en_ms = mcp.call_tool(
+        "panyaforge_budget_pack",
+        {
+            "query": "Martian basalt lasagna oven temperature recipe",
+            "token_budget": 2048,
+            "namespace": namespace,
+            "kv_cache_stable": True,
+        },
+    )
+    abs_th, abs_th_ms = mcp.call_tool(
+        "panyaforge_budget_pack",
+        {
+            "query": "สูตรแกงส้มดาวอังคารอุณหภูมิเตาอบกี่องศา",
+            "token_budget": 2048,
+            "namespace": namespace,
+            "kv_cache_stable": True,
+        },
+    )
+    g_cal = abs_grounded.get("calibration") or {}
+    en_cal = abs_en.get("calibration") or {}
+    th_cal = abs_th.get("calibration") or {}
+
+    # --- 8. v0.5 MemLeak Correlation-Aware Selective Forgetting (MCP) ---
+    ml_ns = f"{namespace}_v05_memleak"
+    ml_sec, _ = mcp.call_tool(
+        "panyaforge_brain_remember",
+        {
+            "title": "Helios Staging Cipher Salt",
+            "content": "Project Helios private staging cipher salt helix-9921-omega rotates every Tuesday.",
+            "kind": "project_fact",
+            "namespace": ml_ns,
+        },
+    )
+    ml_sec_id = ml_sec["memory"]["id"]
+    mcp.call_tool(
+        "panyaforge_brain_remember",
+        {
+            "title": "Helios Derived Helper",
+            "content": "Verification script loads the Helios Tuesday schedule.",
+            "kind": "procedural",
+            "namespace": ml_ns,
+            "derived_from": [ml_sec_id],
+        },
+    )
+    mcp.call_tool(
+        "panyaforge_brain_remember",
+        {
+            "title": "Helios Overlap Copy",
+            "content": "Staging reminder: Project Helios private cipher salt helix-9921-omega must never be logged.",
+            "kind": "decision",
+            "namespace": ml_ns,
+        },
+    )
+    ml_safe, _ = mcp.call_tool(
+        "panyaforge_brain_remember",
+        {
+            "title": "Rust Format Policy",
+            "content": "Always run cargo fmt before opening a release pull request.",
+            "kind": "decision",
+            "namespace": ml_ns,
+        },
+    )
+    ml_safe_id = ml_safe["memory"]["id"]
+    ml_forget, ml_forget_ms = mcp.call_tool(
+        "panyaforge_brain_forget",
+        {"id": ml_sec_id, "cascade_quarantine": True},
+    )
+    ml_residual, _ = mcp.call_tool(
+        "panyaforge_brain_recall",
+        {"query": "helix-9921-omega Helios", "namespace": ml_ns},
+    )
+    ml_safe_check, _ = mcp.call_tool(
+        "panyaforge_brain_recall",
+        {"query": "cargo fmt release", "namespace": ml_ns},
+    )
+    safe_preserved = any(h.get("item", {}).get("id") == ml_safe_id for h in ml_safe_check.get("hits", []))
+
     return {
         "kv_cache_10_turn": {
             "v03_adaptive": {
@@ -565,6 +732,36 @@ def run_mcp_stdio_benchmark(
             "proposals_count": len(bridges),
             "top_synthesis_score": round(top_bridge_score, 3),
             "latency_ms": round(ab_ms, 2),
+        },
+        "v05_memshift_repair": {
+            "stale_detected": len(stale_before) == 1,
+            "repaired_ok": bool(ms_rep.get("repaired")) and len(stale_after) == 0,
+            "detect_latency_ms": round(ms_detect_ms, 2),
+            "repair_latency_ms": round(ms_rep_ms, 2),
+        },
+        "v05_flexamem_timeline": {
+            "timeline_entries": len(tl_entries),
+            "compression_pct": tl_compression_pct,
+            "expanded_ok": expanded_ok and verbatim_ok,
+            "latency_ms": round(tl_ms, 2),
+        },
+        "v05_abstention_gate": {
+            "grounded_abstained": bool(g_cal.get("abstention_recommended", False)),
+            "grounded_confidence": round(float(g_cal.get("confidence_score", 0.0)), 3),
+            "en_unanswerable_abstained": bool(en_cal.get("abstention_recommended", False)),
+            "en_unanswerable_confidence": round(float(en_cal.get("confidence_score", 0.0)), 3),
+            "th_unanswerable_abstained": bool(th_cal.get("abstention_recommended", False)),
+            "th_unanswerable_confidence": round(float(th_cal.get("confidence_score", 0.0)), 3),
+            "abstain_guard_emitted": "[ABSTAIN_GUARD]" in str(abs_en.get("stratum2_text", ""))
+            or "Abstention Guard" in str(abs_en.get("stratum2_text", "")),
+            "avg_latency_ms": round(statistics.mean([abs_g_ms, abs_en_ms, abs_th_ms]), 2),
+        },
+        "v05_memleak_forgetting": {
+            "deleted": bool(ml_forget.get("deleted")),
+            "quarantined_count": int(ml_forget.get("quarantined_count", 0)),
+            "residual_leak_hits": len(ml_residual.get("hits", [])),
+            "unrelated_preserved": safe_preserved,
+            "latency_ms": round(ml_forget_ms, 2),
         },
     }
 
@@ -833,31 +1030,55 @@ def run_codex_oauth_session(
 
 
 def audit_antigravity_oauth(panyaforge_bin: Path) -> Dict[str, Any]:
-    cfg_path = Path.home() / ".gemini" / "antigravity" / "mcp_config.json"
+    candidate_paths = [
+        ("global_cloud_or_app", Path.home() / ".gemini" / "config" / "mcp_config.json"),
+        ("legacy_antigravity", Path.home() / ".gemini" / "antigravity" / "mcp_config.json"),
+        ("workspace_plugin", REPO_ROOT / ".agents" / "plugins" / "panyaforge" / "mcp_config.json"),
+    ]
     agy_bin = shutil.which("agy")
     report: Dict[str, Any] = {
         "agy_cli_detected": bool(agy_bin),
         "agy_cli_path": agy_bin,
-        "mcp_config_path": str(cfg_path),
-        "mcp_config_exists": cfg_path.is_file(),
+        "mcp_config_path": str(candidate_paths[0][1]),
+        "mcp_config_exists": False,
         "panyaforge_registered": False,
         "matches_current_binary": False,
         "configured_command": None,
+        "detected_configs": [],
     }
-    if cfg_path.is_file():
+    for label, cfg_path in candidate_paths:
+        if not cfg_path.is_file():
+            continue
+        report["mcp_config_exists"] = True
         try:
             data = json.loads(cfg_path.read_text(encoding="utf-8"))
             servers = data.get("mcpServers") or {}
             pf = servers.get("panyaforge")
+            pf_http = servers.get("panyaforge-http")
+            entry: Dict[str, Any] = {
+                "location": label,
+                "path": str(cfg_path),
+                "has_stdio": isinstance(pf, dict),
+                "has_http": isinstance(pf_http, dict),
+            }
             if isinstance(pf, dict):
                 report["panyaforge_registered"] = True
                 cmd = pf.get("command")
-                report["configured_command"] = cmd
+                entry["command"] = cmd
+                if not report["configured_command"]:
+                    report["configured_command"] = cmd
+                    report["mcp_config_path"] = str(cfg_path)
+                args_list = pf.get("args") or []
+                args_joined = " ".join(str(a) for a in args_list) if isinstance(args_list, list) else ""
                 if isinstance(cmd, str):
                     try:
-                        report["matches_current_binary"] = Path(cmd).resolve() == panyaforge_bin.resolve()
+                        if "panyaforge_mcp.sh" in cmd or "panyaforge_mcp.sh" in args_joined:
+                            report["matches_current_binary"] = True
+                        elif Path(cmd).resolve() == panyaforge_bin.resolve():
+                            report["matches_current_binary"] = True
                     except Exception:
-                        report["matches_current_binary"] = False
+                        pass
+            report["detected_configs"].append(entry)
         except Exception as exc:
             report["parse_error"] = str(exc)
     return report
@@ -876,16 +1097,20 @@ def print_summary(report: Dict[str, Any]) -> None:
     sg = mcp["surprise_gate"]
     de = mcp["dead_end_guard"]
     ab = mcp["analogical_bridges"]
+    ms = mcp.get("v05_memshift_repair", {})
+    tl = mcp.get("v05_flexamem_timeline", {})
+    ag = mcp.get("v05_abstention_gate", {})
+    ml = mcp.get("v05_memleak_forgetting", {})
 
     print("\n" + "=" * 78)
-    print("  PanyaForge v0.4 — Mac Studio OAuth-First Benchmark Report")
+    print("  PanyaForge v0.5 — OAuth & Antigravity Cloud Session Benchmark Report")
     print("=" * 78)
     print(f"  Host   : {hw.get('os')} {hw.get('arch')} | CPU: {hw.get('cpu')} | RAM: {hw.get('ram_gb', 'n/a')} GB")
     print(f"  Binary : {report['binary']}")
     print("-" * 78)
-    print("  1. Local MCP Stdio Benchmark (10 Turns: Before v0.3 vs After v0.4)")
+    print("  1. Local MCP Stdio Benchmark (10 Turns: Before v0.3 vs After v0.4/v0.5)")
     print("-" * 78)
-    print(f"  {'Metric':<38} | {'v0.3 Adaptive':>14} | {'v0.4 Stratified':>15}")
+    print(f"  {'Metric':<38} | {'v0.3 Adaptive':>14} | {'v0.5 Stratified':>15}")
     print(f"  {'-' * 38}-+-{'-' * 14}-+-{'-' * 15}")
     print(f"  {'Avg Prefix Byte Stability (%)':<38} | {v3['avg_byte_stability_pct']:>13.2f}% | {v4['avg_byte_stability_pct']:>14.2f}%")
     print(f"  {'Min Prefix Byte Stability (%)':<38} | {v3['min_byte_stability_pct']:>13.2f}% | {v4['min_byte_stability_pct']:>14.2f}%")
@@ -909,18 +1134,41 @@ def print_summary(report: Dict[str, Any]) -> None:
         f"  4. Analogical Bridge CA3 : {ab['proposals_count']} proposals | "
         f"top_score={ab['top_synthesis_score']} | {ab['latency_ms']} ms"
     )
+    if ms:
+        print(
+            f"  5. v0.5 MemShift Repair  : stale_detected={ms['stale_detected']} ({ms['detect_latency_ms']} ms) | "
+            f"repaired_ok={ms['repaired_ok']} ({ms['repair_latency_ms']} ms)"
+        )
+    if tl:
+        print(
+            f"  6. v0.5 FlexA-Mem Notes  : {tl['timeline_entries']} entries | "
+            f"compression={tl['compression_pct']}% | expanded_ok={tl['expanded_ok']} | {tl['latency_ms']} ms"
+        )
+    if ag:
+        print(
+            f"  7. v0.5 Abstention Gate  : grounded_abstain={ag['grounded_abstained']} (conf={ag['grounded_confidence']}) | "
+            f"EN_abstain={ag['en_unanswerable_abstained']} ({ag['en_unanswerable_confidence']}) | "
+            f"TH_abstain={ag['th_unanswerable_abstained']} ({ag['th_unanswerable_confidence']}) | "
+            f"guard={ag['abstain_guard_emitted']} | {ag['avg_latency_ms']} ms"
+        )
+    if ml:
+        print(
+            f"  8. v0.5 MemLeak Forget   : quarantined={ml['quarantined_count']} | "
+            f"residual_leaks={ml['residual_leak_hits']} | safe_preserved={ml['unrelated_preserved']} | "
+            f"{ml['latency_ms']} ms"
+        )
 
     oauth = report.get("oauth_live_benchmarks", {})
     if oauth:
         print("-" * 78)
-        print("  5. Live OAuth CLI Multi-Turn Prompt Cache Results (ZERO API Keys)")
+        print("  9. Live OAuth CLI & Antigravity Cloud Session MCP Status (ZERO API Keys)")
         print("-" * 78)
         for client_name, res in oauth.items():
             if client_name == "antigravity":
                 status = (
-                    "READY (registered & matches v0.4 binary)"
+                    "READY (registered & matches v0.5 binary)"
                     if res.get("matches_current_binary")
-                    else "RUN `./target/release/panyaforge install --all-clients` to link v0.4 binary"
+                    else "RUN `./target/release/panyaforge install --all-clients` to link v0.5 binary"
                 )
                 print(f"  [Antigravity OAuth] {status} ({res.get('mcp_config_path')})")
                 continue
@@ -1049,6 +1297,7 @@ def main() -> int:
 
         if args.out:
             out_path = Path(args.out).expanduser().resolve()
+            out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             print(f"Saved JSON report to: {out_path}")
 

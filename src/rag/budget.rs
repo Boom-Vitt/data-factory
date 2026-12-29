@@ -1033,17 +1033,21 @@ pub fn pack_stratified_budget_with_session_scoped(
         && dead_end_warnings.is_empty()
         && expanded_note_ids.is_empty()
     {
-        hot_items.push(HotDeltaItem {
-            id: format!("abstain:{}", &sha256_hex(clean_query)[..12]),
-            category: "abstention_guard".to_string(),
-            title: "Abstention Guard".to_string(),
-            source: "calibration".to_string(),
-            body: calibration.abstention_reason.clone().unwrap_or_else(|| {
-                "Insufficient grounded evidence in allowed scopes — do not guess unverified facts."
-                    .to_string()
-            }),
-            score: 0.0,
+        let reason = calibration.abstention_reason.clone().unwrap_or_else(|| {
+            "Insufficient grounded evidence in allowed scopes — do not guess unverified facts."
+                .to_string()
         });
+        hot_items.insert(
+            0,
+            HotDeltaItem {
+                id: format!("abstain:{}", &sha256_hex(clean_query)[..12]),
+                category: "abstention_guard".to_string(),
+                title: "Abstention Guard".to_string(),
+                source: "calibration".to_string(),
+                body: format!("[ABSTAIN_GUARD] {reason}"),
+                score: 1.0,
+            },
+        );
     }
 
     if req.include_prospective {

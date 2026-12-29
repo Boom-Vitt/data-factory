@@ -2017,9 +2017,12 @@ pub fn pack_stratified_context(
     let has_dead_end_warning = hot_items
         .iter()
         .any(|item| item.category.eq_ignore_ascii_case("dead_end_warning"));
+    let has_abstention_guard = hot_items
+        .iter()
+        .any(|item| item.category.eq_ignore_ascii_case("abstention_guard"));
     let effective_floor = if has_expanded_raw {
         256usize
-    } else if has_dead_end_warning {
+    } else if has_dead_end_warning || has_abstention_guard {
         128usize
     } else {
         MIN_STRATUM2_FLOOR_TOKENS
