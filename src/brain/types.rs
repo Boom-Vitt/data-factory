@@ -168,6 +168,34 @@ pub struct ConceptEdge {
     pub note: Option<String>,
 }
 
+/// MemShift-inspired freshness/invalidation state separating change detection from repair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RepairState {
+    #[default]
+    Fresh,
+    StaleUpstreamChanged,
+    StaleDefinitionChanged,
+    StaleUpstreamDeleted,
+    StaleWriterSwitch,
+}
+
+impl RepairState {
+    pub fn is_fresh(&self) -> bool {
+        matches!(self, Self::Fresh)
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Fresh => "fresh",
+            Self::StaleUpstreamChanged => "stale_upstream_changed",
+            Self::StaleDefinitionChanged => "stale_definition_changed",
+            Self::StaleUpstreamDeleted => "stale_upstream_deleted",
+            Self::StaleWriterSwitch => "stale_writer_switch",
+        }
+    }
+}
+
 /// An explicit memory written by a user or any connected AI agent via MCP/CLI/API.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryItem {
@@ -221,6 +249,15 @@ pub struct MemoryItem {
     /// Typed concept lineage edges (`Refines`, `Falsifies`, `AnalogousTo`, `BenchmarkedAgainst`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub concept_edges: Vec<ConceptEdge>,
+    /// v0.5 MemShift dependency digest over upstream sources, definitions, and writer agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependency_key: Option<String>,
+    /// v0.5 Detection-vs-Repair invalidation state (omitted when `Fresh` for backward compatibility).
+    #[serde(default, skip_serializing_if = "RepairState::is_fresh")]
+    pub repair_state: RepairState,
+    /// Deterministic invalidation reasons recorded when upstream inputs or definitions shift.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale_reasons: Vec<String>,
 }
 
 impl Default for MemoryItem {
@@ -249,6 +286,9 @@ impl Default for MemoryItem {
             falsified_reason: None,
             benchmark_delta: None,
             concept_edges: Vec::new(),
+            dependency_key: None,
+            repair_state: RepairState::Fresh,
+            stale_reasons: Vec::new(),
         }
     }
 }
@@ -684,6 +724,9 @@ pub struct RagQueryResponse {
     pub packed_context: PackedContext,
     pub total_candidates: usize,
     pub elapsed_ms: u64,
+    /// v0.5 Calibrated Abstention Gate telemetry (LongMemEval-grade evidence confidence).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calibration: Option<EvidenceCalibration>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1096,6 +1139,84 @@ pub struct FalsifiedIdeaWarning {
     pub matched_terms: Vec<String>,
     pub warning_en: String,
     pub warning_th: String,
+}
+
+/// Warning emitted by the MemShift Detection-vs-Repair engine when a derived
+/// memory's upstream source, standing-rule definition, or writer shifted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StaleDerivedWarning {
+    pub memory_id: String,
+    pub title: String,
+    pub namespace: String,
+    pub repair_state: RepairState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_dependency_key: Option<String>,
+    pub current_dependency_key: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale_reasons: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub affected_upstream_ids: Vec<String>,
+    pub warning_en: String,
+    pub warning_th: String,
+}
+
+/// Calibrated retrieval confidence and Abstention Gate decision (LongMemEval ICLR 2025).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct EvidenceCalibration {
+    /// Bounded calibrated confidence score in `[0.0, 1.0]`.
+    pub confidence_score: f64,
+    /// Discrete band: `"high"`, `"medium"`, `"low"`, or `"abstain"`.
+    pub confidence_band: String,
+    /// `true` when retrieved evidence falls below the calibrated noise floor and the agent
+    /// should abstain rather than guess unverified facts.
+    pub abstention_recommended: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abstention_reason: Option<String>,
+    pub top_score: f64,
+    pub score_margin: f64,
+    pub query_term_coverage: f64,
+}
+
+/// Indirectly correlated memory that may still imply or leak a deleted/excluded fact
+/// (MemLeak 2026 / FIDES correlation-aware selective forgetting).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CorrelatedLeakCandidate {
+    pub memory_id: String,
+    pub title: String,
+    pub namespace: String,
+    /// `"derived_lineage"`, `"consolidated_summary"`, or `"correlated_fact_overlap"`.
+    pub leak_channel: String,
+    pub overlap_score: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub matched_terms: Vec<String>,
+    pub quarantined: bool,
+}
+
+/// Audit report returned by correlation-aware selective forgetting (`forget_with_correlation_audit`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct CorrelationForgetReport {
+    pub target_id: String,
+    pub deleted: bool,
+    pub cascade_quarantine: bool,
+    pub quarantined_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub correlated_leak_candidates: Vec<CorrelatedLeakCandidate>,
+}
+
+/// Compact 1-line note header for FlexA-Mem-style Timeline-of-Notes + In-Place Raw Expansion.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimelineNoteEntry {
+    pub id: String,
+    /// ISO date prefix (`YYYY-MM-DD`) extracted from `created_at` / `updated_at`.
+    pub date: String,
+    pub kind: String,
+    pub title: String,
+    pub namespace: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    pub raw_tokens: usize,
+    #[serde(default)]
+    pub expanded: bool,
 }
 
 /// OpenAI-compatible RAG/GraphRAG Proxy Request (`/v1/chat/completions`).

@@ -52,7 +52,7 @@ pub use reranker::{
     maxsim_token_score, proximity_span_score, rerank_hits_maxsim, RerankConfig, RerankResult,
     RerankSignal,
 };
-pub use retriever::QueryIntent;
+pub use retriever::{calibrate_retrieval_evidence, QueryIntent};
 pub use sufficiency::{
     assess_evidence_sufficiency, extract_missing_bridge_terms, extract_query_facets,
 };
@@ -969,6 +969,7 @@ fn query_graph_as_rag_scoped(
         None => graph_resp.supporting_chunks,
     };
     let total_candidates = hits.len();
+    let calibration = Some(retriever::calibrate_retrieval_evidence(&req.query, &hits));
 
     Ok(RagQueryResponse {
         query: req.query.clone(),
@@ -977,6 +978,7 @@ fn query_graph_as_rag_scoped(
         packed_context: graph_resp.packed_context,
         total_candidates,
         elapsed_ms: graph_resp.elapsed_ms,
+        calibration,
     })
 }
 

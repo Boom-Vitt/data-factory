@@ -12,9 +12,12 @@
 
 use crate::brain::blackboard::list_blackboard_scoped;
 use crate::brain::consolidate::{load_mined_skills, SkillLevel, SkillStatus};
-use crate::brain::memory::list_active_memories_scoped;
+use crate::brain::memory::{detect_stale_derived_memories_scoped, list_active_memories_scoped};
 use crate::brain::tokens::narrow_scopes;
-use crate::brain::types::{FalsifiedIdeaWarning, KvCacheTelemetry, MemoryItem};
+use crate::brain::types::{
+    EvidenceCalibration, FalsifiedIdeaWarning, KvCacheTelemetry, MemoryItem, StaleDerivedWarning,
+    TimelineNoteEntry,
+};
 use crate::config::StorePaths;
 use crate::graphrag::code_impact::{
     compute_blast_radius, load_code_impact, recommend_tests_for_changed_files,
@@ -130,6 +133,12 @@ pub struct StratifiedBudgetRequest {
     /// Include prospective next-hop prefetch summary in Stratum 2 (default `true`).
     #[serde(default = "default_true")]
     pub include_prospective: bool,
+    /// Include FlexA-Mem-style compact 1-line Timeline-of-Notes index in Stratum 1 (default `false`).
+    #[serde(default)]
+    pub include_timeline: bool,
+    /// Specific memory IDs to expand in-place into verbatim raw content in Stratum 2 (fail-closed scoped).
+    #[serde(default)]
+    pub expand_ids: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -146,11 +155,14 @@ impl Default for StratifiedBudgetRequest {
             profile: None,
             session_id: None,
             include_prospective: true,
+            include_timeline: false,
+            expand_ids: Vec::new(),
         }
     }
 }
 
-/// Result of 3-stratum KV-cache-stable context packing with full telemetry and dead-end warnings.
+/// Result of 3-stratum KV-cache-stable context packing with full telemetry, timeline index,
+/// evidence calibration, stale derived warnings, and dead-end warnings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StratifiedBudgetResult {
     pub query: String,
@@ -159,6 +171,14 @@ pub struct StratifiedBudgetResult {
     pub packed: StratifiedPackedContext,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dead_end_warnings: Vec<FalsifiedIdeaWarning>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timeline_index: Vec<TimelineNoteEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expanded_note_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calibration: Option<EvidenceCalibration>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale_derived_warnings: Vec<StaleDerivedWarning>,
 }
 
 struct PackItem {
@@ -912,12 +932,29 @@ pub fn pack_stratified_budget_with_session_scoped(
     let scope_fp = build_scope_fingerprint(effective_scopes.as_deref());
 
     let stratum0_items = collect_stratum0_items(paths, effective_scopes.as_deref())?;
-    let working_candidates = collect_working_memory_candidates(
+    let mut working_candidates = collect_working_memory_candidates(
         paths,
         clean_query,
         req.namespace.as_deref(),
         allowed_scopes,
     )?;
+
+    // FlexA-Mem-style Two-Level Timeline-of-Notes + In-Place Raw Expansion (fail-closed scoped, 0 disk writes).
+    let (timeline_index, timeline_working_entries, expanded_hot_items, expanded_note_ids) =
+        if req.include_timeline || !req.expand_ids.is_empty() {
+            collect_timeline_and_expanded_notes_scoped(
+                paths,
+                effective_scopes.as_deref(),
+                &req.expand_ids,
+                req.include_timeline,
+                40,
+            )?
+        } else {
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new())
+        };
+    if req.include_timeline {
+        working_candidates.extend(timeline_working_entries);
+    }
 
     let dead_end_warnings = find_falsified_dead_ends_scoped(
         paths,
@@ -928,7 +965,14 @@ pub fn pack_stratified_budget_with_session_scoped(
     )
     .unwrap_or_default();
 
-    // Build Stratum 2 (Hot Turn Delta): Dead-End warnings -> query-specific RAG hits -> prospective -> code impact.
+    let stale_derived_warnings = detect_stale_derived_memories_scoped(
+        paths,
+        req.namespace.as_deref(),
+        allowed_scopes,
+    )
+    .unwrap_or_default();
+
+    // Build Stratum 2 (Hot Turn Delta): Dead-End warnings -> explicitly expanded raw notes -> query-specific RAG hits -> prospective -> code impact.
     let mut hot_items: Vec<HotDeltaItem> = Vec::new();
     for w in &dead_end_warnings {
         hot_items.push(HotDeltaItem {
@@ -940,32 +984,66 @@ pub fn pack_stratified_budget_with_session_scoped(
             score: w.relevance_score,
         });
     }
+    for w in stale_derived_warnings.iter().take(2) {
+        hot_items.push(HotDeltaItem {
+            id: format!("stale_derived:{}", w.memory_id),
+            category: "stale_derived_warning".to_string(),
+            title: w.title.clone(),
+            source: w.namespace.clone(),
+            body: w.warning_en.clone(),
+            score: 0.96,
+        });
+    }
+    hot_items.extend(expanded_hot_items);
 
     let stratum0_ids: HashSet<&str> = stratum0_items.iter().map(|i| i.id.as_str()).collect();
     let hot_evidence_budget = (token_budget / 3).max(256);
-    if let Ok(ev_items) = collect_evidence_chunks(
+    let (ev_items, calibration) = collect_evidence_chunks_with_calibration(
         paths,
         clean_query,
         req.namespace.as_deref(),
         allowed_scopes,
         hot_evidence_budget,
-    ) {
-        for ev in ev_items {
-            if stratum0_ids
-                .iter()
-                .any(|id| !id.is_empty() && ev.citation_key.contains(id))
-            {
-                continue;
-            }
-            hot_items.push(HotDeltaItem {
-                id: ev.citation_key,
-                category: "evidence".to_string(),
-                title: ev.citation_label,
-                source: req.namespace.clone().unwrap_or_else(|| "brain".to_string()),
-                body: ev.body,
-                score: 1.0,
-            });
+    )
+    .unwrap_or_else(|_| {
+        (
+            Vec::new(),
+            crate::rag::retriever::calibrate_retrieval_evidence(clean_query, &[]),
+        )
+    });
+
+    for ev in ev_items {
+        if stratum0_ids
+            .iter()
+            .any(|id| !id.is_empty() && ev.citation_key.contains(id))
+        {
+            continue;
         }
+        hot_items.push(HotDeltaItem {
+            id: ev.citation_key,
+            category: "evidence".to_string(),
+            title: ev.citation_label,
+            source: req.namespace.clone().unwrap_or_else(|| "brain".to_string()),
+            body: ev.body,
+            score: 1.0,
+        });
+    }
+
+    if calibration.abstention_recommended
+        && dead_end_warnings.is_empty()
+        && expanded_note_ids.is_empty()
+    {
+        hot_items.push(HotDeltaItem {
+            id: format!("abstain:{}", &sha256_hex(clean_query)[..12]),
+            category: "abstention_guard".to_string(),
+            title: "Abstention Guard".to_string(),
+            source: "calibration".to_string(),
+            body: calibration.abstention_reason.clone().unwrap_or_else(|| {
+                "Insufficient grounded evidence in allowed scopes — do not guess unverified facts."
+                    .to_string()
+            }),
+            score: 0.0,
+        });
     }
 
     if req.include_prospective {
@@ -1019,7 +1097,111 @@ pub fn pack_stratified_budget_with_session_scoped(
         token_budget,
         packed,
         dead_end_warnings,
+        timeline_index,
+        expanded_note_ids,
+        calibration: Some(calibration),
+        stale_derived_warnings,
     })
+}
+
+/// FlexA-Mem-style compact Timeline-of-Notes builder + fail-closed In-Place Raw Expansion.
+///
+/// Always strictly scoped to `effective_scopes`, secret-redacted, and performs ZERO disk writes.
+#[allow(clippy::type_complexity)]
+fn collect_timeline_and_expanded_notes_scoped(
+    paths: &StorePaths,
+    effective_scopes: Option<&[String]>,
+    expand_ids: &[String],
+    include_timeline: bool,
+    max_timeline_entries: usize,
+) -> Result<(
+    Vec<TimelineNoteEntry>,
+    Vec<WorkingMemoryEntry>,
+    Vec<HotDeltaItem>,
+    Vec<String>,
+)> {
+    let mut active = list_active_memories_scoped(paths, effective_scopes)?;
+    // Sort strictly chronologically oldest-first so timeline append order is KV-cache-stable.
+    active.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+
+    let expand_set: HashSet<String> = expand_ids
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut timeline_entries: Vec<TimelineNoteEntry> = Vec::new();
+    let mut working_entries: Vec<WorkingMemoryEntry> = Vec::new();
+    let mut expanded_hot: Vec<HotDeltaItem> = Vec::new();
+    let mut expanded_ids: Vec<String> = Vec::new();
+
+    for item in active {
+        let is_expanded = expand_set.contains(&item.id);
+        let safe_title = {
+            let clean = redact_secrets(&sanitize_inline(&item.title)).0;
+            if clean.is_empty() {
+                item.id.clone()
+            } else {
+                clean
+            }
+        };
+        let safe_content = redact_secrets(&sanitize_multiline(&item.content)).0;
+        let raw_tokens = estimate_bilingual_tokens(&safe_content);
+        let date = item
+            .created_at
+            .get(..10)
+            .filter(|d| d.len() == 10 && d.as_bytes()[4] == b'-')
+            .unwrap_or("unknown")
+            .to_string();
+
+        if include_timeline && timeline_entries.len() < max_timeline_entries {
+            let tag_str = if item.tags.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", item.tags.iter().take(3).cloned().collect::<Vec<_>>().join(","))
+            };
+            working_entries.push(WorkingMemoryEntry {
+                id: format!("timeline:{}", item.id),
+                kind: "timeline_note".to_string(),
+                title: format!("{} · {}", date, safe_title),
+                namespace: item.namespace.clone(),
+                body: format!(
+                    "id={} | kind={} | raw={}t{} (call expand_ids=[\"{}\"] for verbatim raw text)",
+                    item.id,
+                    item.kind.as_str(),
+                    raw_tokens,
+                    tag_str,
+                    item.id
+                ),
+                rendered_line: String::new(),
+                token_estimate: 0,
+            });
+            timeline_entries.push(TimelineNoteEntry {
+                id: item.id.clone(),
+                date,
+                kind: item.kind.as_str().to_string(),
+                title: safe_title.clone(),
+                namespace: item.namespace.clone(),
+                tags: item.tags.clone(),
+                raw_tokens,
+                expanded: is_expanded,
+            });
+        }
+
+        if is_expanded && !safe_content.is_empty() {
+            expanded_ids.push(item.id.clone());
+            expanded_hot.push(HotDeltaItem {
+                id: format!("expanded:{}", item.id),
+                category: "expanded_raw_note".to_string(),
+                title: format!("RAW NOTE: {} ({})", safe_title, item.id),
+                source: item.namespace.clone(),
+                body: safe_content,
+                score: 1.0,
+            });
+        }
+    }
+
+    Ok((timeline_entries, working_entries, expanded_hot, expanded_ids))
 }
 
 /// Packs Second Brain context into 3 deterministic KV-cache-aligned strata,
@@ -1402,8 +1584,28 @@ fn collect_evidence_chunks(
     allowed_scopes: Option<&[String]>,
     evidence_budget: usize,
 ) -> Result<Vec<PackItem>> {
+    Ok(collect_evidence_chunks_with_calibration(
+        paths,
+        query,
+        namespace,
+        allowed_scopes,
+        evidence_budget,
+    )?
+    .0)
+}
+
+fn collect_evidence_chunks_with_calibration(
+    paths: &StorePaths,
+    query: &str,
+    namespace: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+    evidence_budget: usize,
+) -> Result<(Vec<PackItem>, EvidenceCalibration)> {
     if evidence_budget == 0 {
-        return Ok(Vec::new());
+        return Ok((
+            Vec::new(),
+            crate::rag::retriever::calibrate_retrieval_evidence(query, &[]),
+        ));
     }
     let top_k = (evidence_budget / 100).clamp(10, 64);
     let agentic_req = AgenticRagRequest {
@@ -1417,6 +1619,7 @@ fn collect_evidence_chunks(
     };
 
     let response = retrieve_agentic_multihop(paths, &agentic_req, allowed_scopes)?;
+    let calibration = crate::rag::retriever::calibrate_retrieval_evidence(query, &response.hits);
     let mut seen_hashes: HashSet<String> = HashSet::new();
     let mut seen_texts: HashSet<String> = HashSet::new();
     let mut out = Vec::with_capacity(response.hits.len());
@@ -1463,7 +1666,7 @@ fn collect_evidence_chunks(
             body,
         });
     }
-    Ok(out)
+    Ok((out, calibration))
 }
 
 fn has_standing_rule_tag(tags: &[String]) -> bool {

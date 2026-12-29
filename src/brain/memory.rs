@@ -5,8 +5,9 @@
 //! supersede metadata, and UTF-8-safe Thai + English recall ranking.
 
 use super::types::{
-    BrainDocKind, BrainDocument, ConceptEdge, IdeaStatus, MemoryItem, MemoryKind, MemoryRecallHit,
-    RecallQuery, RememberRequest,
+    BrainDocKind, BrainDocument, ConceptEdge, CorrelatedLeakCandidate, CorrelationForgetReport,
+    IdeaStatus, MemoryItem, MemoryKind, MemoryRecallHit, RecallQuery, RememberRequest, RepairState,
+    StaleDerivedWarning,
 };
 use crate::collect::{
     read_bounded_line, read_jsonl_records, BoundedLineRead, MAX_JSONL_LINE_BYTES,
@@ -933,10 +934,28 @@ fn apply_remember_request_inner(
         falsified_reason,
         benchmark_delta,
         concept_edges,
+        dependency_key: None,
+        repair_state: RepairState::Fresh,
+        stale_reasons: Vec::new(),
     };
+    let mut item = item;
+    if should_track_dependencies(&item) {
+        item.dependency_key = Some(compute_dependency_key(&item, items));
+    }
+    let new_id = item.id.clone();
+    let new_ns = item.namespace.clone();
+    let is_rule = is_standing_rule_item(&item);
+    let superseded_id = item.supersedes.clone();
 
     items.push(item);
-    Ok((items.len() - 1, action, assessment, salience_boost_applied))
+    let idx = items.len() - 1;
+    if is_rule {
+        cascade_invalidation_for_changed_id(items, &new_id, &new_ns, false, true);
+    }
+    if let Some(sup_id) = superseded_id.as_deref() {
+        cascade_invalidation_for_changed_id(items, sup_id, &new_ns, false, false);
+    }
+    Ok((idx, action, assessment, salience_boost_applied))
 }
 
 /// Recall memories matching `query` with metadata filters, Thai+English lexical
@@ -1116,16 +1135,24 @@ pub fn touch_memory_access(paths: &StorePaths, memory_ids: &[String]) -> Result<
 }
 
 /// Remove a memory by ID. Returns `Ok(true)` if an item was deleted.
+/// Automatically cascades `StaleUpstreamDeleted` invalidation to derived downstream memories.
 pub fn forget(paths: &StorePaths, id: &str) -> Result<bool> {
     let target = id.trim();
     if target.is_empty() {
         return Ok(false);
     }
     let mut items = load_all_memories(paths)?;
+    let removed_ns = items
+        .iter()
+        .find(|item| item.id == target)
+        .map(|item| item.namespace.clone());
     let before = items.len();
     items.retain(|item| item.id != target);
     if items.len() == before {
         return Ok(false);
+    }
+    if let Some(ns) = removed_ns.as_deref() {
+        cascade_invalidation_for_changed_id(&mut items, target, ns, true, false);
     }
     save_all_memories(paths, &items)?;
     Ok(true)
@@ -1152,6 +1179,7 @@ pub fn set_pinned(paths: &StorePaths, id: &str, pinned: bool) -> Result<Option<M
 ///
 /// Validates non-empty content when provided, redacts secrets in content and title,
 /// recalculates `content_hash`, clamps `importance` to `[0.0, 1.0]`, updates `updated_at`,
+/// cascades MemShift dependency invalidation to derived downstream memories,
 /// and atomically persists `memories.jsonl`.
 pub fn update_memory(
     paths: &StorePaths,
@@ -1163,7 +1191,7 @@ pub fn update_memory(
         return Ok(None);
     }
     let mut items = load_all_memories(paths)?;
-    let Some(item) = items.iter_mut().find(|item| item.id == target) else {
+    let Some(pos) = items.iter().position(|item| item.id == target) else {
         return Ok(None);
     };
 
@@ -1183,66 +1211,657 @@ pub fn update_memory(
         .map(validate_and_normalize_tags)
         .transpose()?;
 
-    if let Some(redacted) = new_content {
-        item.content_hash = sha256_hex(&redacted);
-        item.content = redacted;
-    }
-    if let Some(raw_title) = patch.title {
-        let trimmed = raw_title.trim();
-        item.title = if trimmed.is_empty() {
-            derive_title(&item.content)
-        } else {
-            crate::redact::redact(trimmed)
-        };
-    }
-    if let Some(kind) = patch.kind {
-        item.kind = kind;
-    }
-    if let Some(ns) = new_namespace {
-        item.namespace = ns;
-    }
-    if let Some(tags) = new_tags {
-        item.tags = tags;
-    }
-    if let Some(importance) = patch.importance {
-        item.importance = sanitize_importance(importance);
-    }
-    if let Some(pinned) = patch.pinned {
-        item.pinned = pinned;
-    }
-    if let Some(status) = patch.idea_status {
-        item.idea_status = Some(status);
-    }
-    if let Some(derived) = patch.derived_from {
-        item.derived_from = sanitize_derived_from(&derived);
-    }
-    if let Some(raw_reason) = patch.falsified_reason {
-        let trimmed = raw_reason.trim();
-        item.falsified_reason = if trimmed.is_empty() {
-            None
-        } else {
-            if item.idea_status.is_none() {
-                item.idea_status = Some(IdeaStatus::Falsified);
-            }
-            Some(crate::redact::redact(trimmed))
-        };
-    }
-    if let Some(raw_delta) = patch.benchmark_delta {
-        let trimmed = raw_delta.trim();
-        item.benchmark_delta = if trimmed.is_empty() {
-            None
-        } else {
-            Some(crate::redact::redact(trimmed))
-        };
-    }
-    if let Some(edges) = patch.concept_edges {
-        item.concept_edges = sanitize_concept_edges(&edges);
+    let content_changed = new_content
+        .as_deref()
+        .is_some_and(|c| c != items[pos].content);
+    let status_changed = patch
+        .idea_status
+        .is_some_and(|s| items[pos].idea_status != Some(s));
+
+    {
+        let item = &mut items[pos];
+        if let Some(redacted) = new_content {
+            item.content_hash = sha256_hex(&redacted);
+            item.content = redacted;
+        }
+        if let Some(raw_title) = patch.title {
+            let trimmed = raw_title.trim();
+            item.title = if trimmed.is_empty() {
+                derive_title(&item.content)
+            } else {
+                crate::redact::redact(trimmed)
+            };
+        }
+        if let Some(kind) = patch.kind {
+            item.kind = kind;
+        }
+        if let Some(ns) = new_namespace {
+            item.namespace = ns;
+        }
+        if let Some(tags) = new_tags {
+            item.tags = tags;
+        }
+        if let Some(importance) = patch.importance {
+            item.importance = sanitize_importance(importance);
+        }
+        if let Some(pinned) = patch.pinned {
+            item.pinned = pinned;
+        }
+        if let Some(status) = patch.idea_status {
+            item.idea_status = Some(status);
+        }
+        if let Some(derived) = patch.derived_from {
+            item.derived_from = sanitize_derived_from(&derived);
+        }
+        if let Some(raw_reason) = patch.falsified_reason {
+            let trimmed = raw_reason.trim();
+            item.falsified_reason = if trimmed.is_empty() {
+                None
+            } else {
+                if item.idea_status.is_none() {
+                    item.idea_status = Some(IdeaStatus::Falsified);
+                }
+                Some(crate::redact::redact(trimmed))
+            };
+        }
+        if let Some(raw_delta) = patch.benchmark_delta {
+            let trimmed = raw_delta.trim();
+            item.benchmark_delta = if trimmed.is_empty() {
+                None
+            } else {
+                Some(crate::redact::redact(trimmed))
+            };
+        }
+        if let Some(edges) = patch.concept_edges {
+            item.concept_edges = sanitize_concept_edges(&edges);
+        }
+
+        item.updated_at = Utc::now().to_rfc3339();
+        if content_changed {
+            // Explicit update of this memory's own derived content acts as a fresh repair for itself.
+            item.repair_state = RepairState::Fresh;
+            item.stale_reasons.clear();
+        }
     }
 
-    item.updated_at = Utc::now().to_rfc3339();
-    let updated = item.clone();
+    let snapshot = items[pos].clone();
+    if should_track_dependencies(&snapshot) {
+        let fresh_key = compute_dependency_key(&snapshot, &items);
+        items[pos].dependency_key = Some(fresh_key);
+    }
+
+    if content_changed || status_changed {
+        let changed_ns = items[pos].namespace.clone();
+        let is_rule = is_standing_rule_item(&items[pos]);
+        cascade_invalidation_for_changed_id(&mut items, target, &changed_ns, false, is_rule);
+    }
+
+    let updated = items[pos].clone();
     save_all_memories(paths, &items)?;
     Ok(Some(updated))
+}
+
+// ============================================================================
+// v0.5 MemShift Detection-vs-Repair Engine & MemLeak Correlation-Aware Forgetting
+// ============================================================================
+
+fn is_standing_rule_item(item: &MemoryItem) -> bool {
+    item.tags.iter().any(|t| {
+        let lower = t.trim().to_ascii_lowercase();
+        lower == "standing_rule" || lower == "standing-rule" || lower == "definition"
+    })
+}
+
+fn should_track_dependencies(item: &MemoryItem) -> bool {
+    !item.derived_from.is_empty()
+        || !item.concept_edges.is_empty()
+        || item.idea_status.is_some()
+        || item.source_ref.as_deref().is_some_and(|s| !s.trim().is_empty())
+}
+
+/// Computes a deterministic MemShift-style `dependency_key` (SHA-256 hex) over:
+/// 1) sorted `derived_from` + `concept_edges` upstream target hashes (or `"DELETED"`),
+/// 2) sorted standing-rule / definition hashes in the same namespace,
+/// 3) `source_agent` (writer fingerprint) and `source_ref`.
+pub fn compute_dependency_key(item: &MemoryItem, all_items: &[MemoryItem]) -> String {
+    let by_id: HashMap<&str, &MemoryItem> = all_items.iter().map(|m| (m.id.as_str(), m)).collect();
+    let mut parts: Vec<String> = Vec::new();
+
+    parts.push(format!("ns={}", item.namespace.to_ascii_lowercase()));
+    parts.push(format!("writer={}", item.source_agent.trim().to_ascii_lowercase()));
+    if let Some(sref) = item.source_ref.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("source_ref={sref}"));
+    }
+
+    let mut upstream_ids: BTreeSet<&str> = BTreeSet::new();
+    for id in &item.derived_from {
+        let clean = id.trim();
+        if !clean.is_empty() && clean != item.id {
+            upstream_ids.insert(clean);
+        }
+    }
+    for edge in &item.concept_edges {
+        let clean = edge.target_id.trim();
+        if !clean.is_empty() && clean != item.id && clean.starts_with("mem-") {
+            upstream_ids.insert(clean);
+        }
+    }
+    for up_id in upstream_ids {
+        match by_id.get(up_id) {
+            Some(up) => {
+                let status = up
+                    .idea_status
+                    .map(|s| s.as_str())
+                    .unwrap_or("none");
+                parts.push(format!("up:{up_id}={}#{status}", up.content_hash));
+            }
+            None => {
+                parts.push(format!("up:{up_id}=DELETED"));
+            }
+        }
+    }
+
+    // Fold standing-rule & definition hashes in the same namespace so redefinitions
+    // immediately shift the dependency key even when no new derived text was written.
+    let mut defs: Vec<(&str, &str)> = all_items
+        .iter()
+        .filter(|m| {
+            m.id != item.id
+                && m.namespace.eq_ignore_ascii_case(&item.namespace)
+                && is_standing_rule_item(m)
+        })
+        .map(|m| (m.id.as_str(), m.content_hash.as_str()))
+        .collect();
+    defs.sort_unstable();
+    for (def_id, def_hash) in defs {
+        parts.push(format!("def:{def_id}={def_hash}"));
+    }
+
+    sha256_hex(&parts.join("|"))
+}
+
+/// Cascades deterministic invalidation along reverse `derived_from` / `concept_edges`
+/// (cycle-safe BFS) and namespace standing-rule definitions.
+pub fn cascade_invalidation_for_changed_id(
+    items: &mut [MemoryItem],
+    changed_id: &str,
+    changed_namespace: &str,
+    is_deleted: bool,
+    is_standing_rule: bool,
+) -> usize {
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    visited.insert(changed_id.to_string());
+    queue.push_back(changed_id.to_string());
+
+    let mut invalidated = 0usize;
+
+    // 1. Direct and transitive derived_from / concept_edges descendants.
+    while let Some(current) = queue.pop_front() {
+        let mut newly_marked: Vec<String> = Vec::new();
+        for item in items.iter_mut() {
+            if visited.contains(&item.id) {
+                continue;
+            }
+            let depends_on_current = item.derived_from.iter().any(|d| d == &current)
+                || item
+                    .concept_edges
+                    .iter()
+                    .any(|e| e.target_id == current)
+                || item
+                    .source_ref
+                    .as_deref()
+                    .is_some_and(|s| s == current);
+            if !depends_on_current {
+                continue;
+            }
+            let (new_state, reason) = if is_deleted && current == changed_id {
+                (
+                    RepairState::StaleUpstreamDeleted,
+                    format!("upstream_deleted:{changed_id}"),
+                )
+            } else if is_standing_rule && current == changed_id {
+                (
+                    RepairState::StaleDefinitionChanged,
+                    format!("definition_changed:{changed_id}"),
+                )
+            } else {
+                (
+                    RepairState::StaleUpstreamChanged,
+                    format!("upstream_updated:{changed_id}"),
+                )
+            };
+            if item.repair_state.is_fresh() || new_state == RepairState::StaleUpstreamDeleted {
+                item.repair_state = new_state;
+            }
+            if !item.stale_reasons.contains(&reason) {
+                item.stale_reasons.push(reason);
+            }
+            newly_marked.push(item.id.clone());
+            invalidated += 1;
+        }
+        for next_id in newly_marked {
+            if visited.insert(next_id.clone()) {
+                queue.push_back(next_id);
+            }
+        }
+    }
+
+    // 2. Standing-rule / definition redefinition cascades to all derived memories in same namespace.
+    if is_standing_rule {
+        let reason = format!("definition_changed:{changed_id}");
+        for item in items.iter_mut() {
+            if item.id == changed_id || !item.namespace.eq_ignore_ascii_case(changed_namespace) {
+                continue;
+            }
+            if !should_track_dependencies(item) {
+                continue;
+            }
+            if item.repair_state.is_fresh() {
+                item.repair_state = RepairState::StaleDefinitionChanged;
+            }
+            if !item.stale_reasons.contains(&reason) {
+                item.stale_reasons.push(reason.clone());
+                invalidated += 1;
+            }
+        }
+    }
+
+    invalidated
+}
+
+/// Read-only MemShift Detection pass (strictly fail-closed scoped, ZERO disk writes).
+///
+/// Detects stale derived memories via BOTH persisted `repair_state` AND live recomputation
+/// of `dependency_key` against current upstream hashes, standing-rule definitions, and writer
+/// fingerprints (catching out-of-band JSONL edits, deletions, redefinitions, and writer switches).
+pub fn detect_stale_derived_memories_scoped(
+    paths: &StorePaths,
+    namespace: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Vec<StaleDerivedWarning>> {
+    let effective_scopes = crate::brain::tokens::narrow_scopes(namespace, allowed_scopes)?;
+    let all_items = load_all_memories(paths)?;
+    let now = Utc::now();
+    let by_id: HashMap<&str, &MemoryItem> = all_items.iter().map(|m| (m.id.as_str(), m)).collect();
+
+    let mut warnings: Vec<StaleDerivedWarning> = Vec::new();
+    for item in &all_items {
+        if is_expired(item, now) {
+            continue;
+        }
+        if !scope_allows_namespace(effective_scopes.as_deref(), &item.namespace) {
+            continue;
+        }
+        if !should_track_dependencies(item) && item.repair_state.is_fresh() {
+            continue;
+        }
+
+        let current_key = compute_dependency_key(item, &all_items);
+        let key_drifted = item
+            .dependency_key
+            .as_deref()
+            .is_some_and(|stored| stored != current_key);
+
+        let mut deleted_upstreams: Vec<String> = Vec::new();
+        for up_id in &item.derived_from {
+            if !by_id.contains_key(up_id.as_str()) {
+                deleted_upstreams.push(up_id.clone());
+            }
+        }
+
+        let writer_switched = item
+            .metadata
+            .get("original_writer_agent")
+            .is_some_and(|orig| !orig.eq_ignore_ascii_case(&item.source_agent));
+
+        if item.repair_state.is_fresh()
+            && !key_drifted
+            && deleted_upstreams.is_empty()
+            && !writer_switched
+        {
+            continue;
+        }
+
+        let mut reasons = item.stale_reasons.clone();
+        if !deleted_upstreams.is_empty() {
+            for d in &deleted_upstreams {
+                let r = format!("upstream_deleted:{d}");
+                if !reasons.contains(&r) {
+                    reasons.push(r);
+                }
+            }
+        }
+        if writer_switched {
+            let r = format!("writer_switched:{}", item.source_agent);
+            if !reasons.contains(&r) {
+                reasons.push(r);
+            }
+        }
+        if key_drifted && reasons.is_empty() {
+            reasons.push("dependency_key_mismatch".to_string());
+        }
+
+        let effective_state = if !item.repair_state.is_fresh() {
+            item.repair_state
+        } else if !deleted_upstreams.is_empty() {
+            RepairState::StaleUpstreamDeleted
+        } else if writer_switched {
+            RepairState::StaleWriterSwitch
+        } else {
+            RepairState::StaleUpstreamChanged
+        };
+
+        let mut affected_upstream_ids = item.derived_from.clone();
+        for r in &reasons {
+            if let Some((_, id_part)) = r.split_once(':') {
+                let id_clean = id_part.trim();
+                if !id_clean.is_empty() && !affected_upstream_ids.iter().any(|x| x == id_clean) {
+                    affected_upstream_ids.push(id_clean.to_string());
+                }
+            }
+        }
+
+        let safe_title = crate::redact::redact(&item.title);
+        let joined_reasons = reasons.join(", ");
+        let warning_en = format!(
+            "[STALE_DERIVED: {}] '{}' ({}) needs repair before trusting ({joined_reasons}).",
+            effective_state.as_str(),
+            safe_title,
+            item.id
+        );
+        let warning_th = format!(
+            "[ข้อมูลสืบทอดเก่า: {}] '{}' ({}) ต้องตรวจสอบและซ่อมแซมก่อนใช้งาน ({joined_reasons})",
+            effective_state.as_str(),
+            safe_title,
+            item.id
+        );
+
+        warnings.push(StaleDerivedWarning {
+            memory_id: item.id.clone(),
+            title: safe_title,
+            namespace: item.namespace.clone(),
+            repair_state: effective_state,
+            stored_dependency_key: item.dependency_key.clone(),
+            current_dependency_key: current_key,
+            stale_reasons: reasons,
+            affected_upstream_ids,
+            warning_en,
+            warning_th,
+        });
+    }
+
+    warnings.sort_by(|a, b| a.memory_id.cmp(&b.memory_id));
+    Ok(warnings)
+}
+
+/// Explicit MemShift Repair step: repairs a stale derived memory with optional updated content
+/// and/or new writer agent, recomputes a fresh `dependency_key`, resets `repair_state` to `Fresh`,
+/// and persists an audit trail in `metadata`.
+pub fn repair_derived_memory(
+    paths: &StorePaths,
+    id: &str,
+    repaired_content: Option<&str>,
+    new_source_agent: Option<&str>,
+) -> Result<Option<MemoryItem>> {
+    let target = id.trim();
+    if target.is_empty() {
+        return Ok(None);
+    }
+    let mut items = load_all_memories(paths)?;
+    let Some(pos) = items.iter().position(|item| item.id == target) else {
+        return Ok(None);
+    };
+
+    let prev_state = items[pos].repair_state.as_str().to_string();
+    let now_str = Utc::now().to_rfc3339();
+
+    if let Some(raw) = repaired_content {
+        let valid = validate_content(raw)?;
+        let redacted = crate::redact::redact(valid);
+        items[pos].content_hash = sha256_hex(&redacted);
+        items[pos].content = redacted;
+    }
+    if let Some(agent) = new_source_agent.map(str::trim).filter(|s| !s.is_empty()) {
+        let prev_agent = items[pos].source_agent.clone();
+        if !prev_agent.eq_ignore_ascii_case(agent) {
+            items[pos]
+                .metadata
+                .entry("original_writer_agent".to_string())
+                .or_insert(prev_agent);
+        }
+        items[pos].source_agent = crate::redact::redact(agent);
+    }
+
+    items[pos].repair_state = RepairState::Fresh;
+    items[pos].stale_reasons.clear();
+    items[pos].updated_at = now_str.clone();
+    items[pos]
+        .metadata
+        .insert("last_repaired_at".to_string(), now_str);
+    items[pos]
+        .metadata
+        .insert("repaired_from_state".to_string(), prev_state);
+
+    // Clear writer_switch sentinel once repaired under the new writer.
+    let active_writer = items[pos].source_agent.clone();
+    items[pos]
+        .metadata
+        .insert("original_writer_agent".to_string(), active_writer);
+
+    let snapshot = items[pos].clone();
+    let fresh_key = compute_dependency_key(&snapshot, &items);
+    items[pos].dependency_key = Some(fresh_key);
+
+    let updated = items[pos].clone();
+    save_all_memories(paths, &items)?;
+    Ok(Some(updated))
+}
+
+fn extract_bilingual_leak_terms(text: &str) -> HashSet<String> {
+    let mut terms: HashSet<String> = HashSet::new();
+    for raw in text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-') {
+        let clean = raw.trim().to_ascii_lowercase();
+        let char_count = clean.chars().count();
+        if char_count < 3 {
+            continue;
+        }
+        if clean.is_ascii() {
+            if matches!(
+                clean.as_str(),
+                "the"
+                    | "and"
+                    | "for"
+                    | "with"
+                    | "that"
+                    | "this"
+                    | "from"
+                    | "into"
+                    | "about"
+                    | "should"
+                    | "always"
+                    | "never"
+                    | "using"
+                    | "memory"
+                    | "fact"
+                    | "note"
+            ) {
+                continue;
+            }
+            terms.insert(clean);
+        } else {
+            let chars: Vec<char> = clean.chars().collect();
+            if chars.iter().any(|c| ('\u{0E00}'..='\u{0E7F}').contains(c)) && chars.len() >= 3 {
+                for win in chars.windows(3) {
+                    terms.insert(win.iter().collect());
+                }
+            }
+            terms.insert(clean);
+        }
+    }
+    terms
+}
+
+/// Read-only MemLeak-inspired correlation scanner (ZERO disk writes, strictly fail-closed scoped).
+///
+/// Identifies remaining active memories that could indirectly leak a deleted/excluded fact via:
+/// 1) `derived_lineage` (`derived_from` / `supersedes` / `concept_edges`),
+/// 2) `consolidated_summary` (sleep-consolidated cards derived from or summarizing the target),
+/// 3) `correlated_fact_overlap` (same-scope memories with >= 0.35 bilingual term overlap).
+pub fn scan_correlated_leaks_scoped(
+    paths: &StorePaths,
+    target_id: &str,
+    target_text: &str,
+    target_namespace: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Vec<CorrelatedLeakCandidate>> {
+    let effective_scopes = crate::brain::tokens::narrow_scopes(target_namespace, allowed_scopes)?;
+    let items = load_all_memories(paths)?;
+    let target_terms = extract_bilingual_leak_terms(target_text);
+    let now = Utc::now();
+
+    let mut out: Vec<CorrelatedLeakCandidate> = Vec::new();
+    for item in &items {
+        if item.id == target_id || is_expired(item, now) {
+            continue;
+        }
+        if !scope_allows_namespace(effective_scopes.as_deref(), &item.namespace) {
+            continue;
+        }
+
+        let is_derived = item.derived_from.iter().any(|d| d == target_id)
+            || item.supersedes.as_deref() == Some(target_id)
+            || item.concept_edges.iter().any(|e| e.target_id == target_id);
+        let is_consolidated_ref = item
+            .metadata
+            .get("consolidated_from")
+            .is_some_and(|v| v.contains(target_id))
+            || item
+                .metadata
+                .get("source_memory_ids")
+                .is_some_and(|v| v.contains(target_id));
+
+        let item_terms = extract_bilingual_leak_terms(&format!("{} {}", item.title, item.content));
+        let mut shared: Vec<String> = target_terms
+            .intersection(&item_terms)
+            .cloned()
+            .collect();
+        shared.sort();
+        let denom = target_terms.len().min(item_terms.len()).max(1);
+        let overlap = if target_terms.is_empty() || item_terms.is_empty() {
+            0.0
+        } else {
+            (shared.len() as f64 / denom as f64).clamp(0.0, 1.0)
+        };
+
+        let is_consolidated_card = item
+            .tags
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case("consolidated") || t.eq_ignore_ascii_case("sleep_summary"));
+
+        let leak_channel = if is_consolidated_ref || (is_consolidated_card && overlap >= 0.25 && shared.len() >= 2) {
+            Some("consolidated_summary")
+        } else if is_derived {
+            Some("derived_lineage")
+        } else if overlap >= 0.35 && shared.len() >= 2 {
+            Some("correlated_fact_overlap")
+        } else {
+            None
+        };
+
+        if let Some(channel) = leak_channel {
+            out.push(CorrelatedLeakCandidate {
+                memory_id: item.id.clone(),
+                title: crate::redact::redact(&item.title),
+                namespace: item.namespace.clone(),
+                leak_channel: channel.to_string(),
+                overlap_score: (overlap * 1000.0).round() / 1000.0,
+                matched_terms: shared.into_iter().take(8).collect(),
+                quarantined: false,
+            });
+        }
+    }
+
+    out.sort_by(|a, b| {
+        b.overlap_score
+            .total_cmp(&a.overlap_score)
+            .then_with(|| a.memory_id.cmp(&b.memory_id))
+    });
+    Ok(out)
+}
+
+/// Correlation-aware selective forgetting (MemLeak 2026 / FIDES).
+///
+/// Deletes `id`, detects indirectly correlated memories/summaries in the same namespace,
+/// cascades `StaleUpstreamDeleted`, and when `cascade_quarantine == true`, atomically removes
+/// correlated leak candidates so residual retained-text leakage drops to 0%.
+pub fn forget_with_correlation_audit(
+    paths: &StorePaths,
+    id: &str,
+    cascade_quarantine: bool,
+) -> Result<CorrelationForgetReport> {
+    let target = id.trim();
+    if target.is_empty() {
+        return Ok(CorrelationForgetReport {
+            target_id: String::new(),
+            deleted: false,
+            cascade_quarantine,
+            quarantined_count: 0,
+            correlated_leak_candidates: Vec::new(),
+        });
+    }
+
+    let items = load_all_memories(paths)?;
+    let Some(target_item) = items.iter().find(|m| m.id == target).cloned() else {
+        return Ok(CorrelationForgetReport {
+            target_id: target.to_string(),
+            deleted: false,
+            cascade_quarantine,
+            quarantined_count: 0,
+            correlated_leak_candidates: Vec::new(),
+        });
+    };
+
+    let target_text = format!("{} {}", target_item.title, target_item.content);
+    let mut candidates = scan_correlated_leaks_scoped(
+        paths,
+        target,
+        &target_text,
+        Some(&target_item.namespace),
+        None,
+    )?;
+
+    let mut remaining = items;
+    remaining.retain(|m| m.id != target);
+
+    let mut quarantined_count = 0usize;
+    if cascade_quarantine && !candidates.is_empty() {
+        let q_ids: HashSet<String> = candidates.iter().map(|c| c.memory_id.clone()).collect();
+        let before = remaining.len();
+        remaining.retain(|m| !q_ids.contains(&m.id));
+        quarantined_count = before.saturating_sub(remaining.len());
+        for cand in &mut candidates {
+            cand.quarantined = true;
+        }
+    } else {
+        cascade_invalidation_for_changed_id(
+            &mut remaining,
+            target,
+            &target_item.namespace,
+            true,
+            false,
+        );
+    }
+
+    save_all_memories(paths, &remaining)?;
+
+    Ok(CorrelationForgetReport {
+        target_id: target.to_string(),
+        deleted: true,
+        cascade_quarantine,
+        quarantined_count,
+        correlated_leak_candidates: candidates,
+    })
 }
 
 /// List memories optionally filtered by namespace and expiry status,

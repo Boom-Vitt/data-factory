@@ -3051,6 +3051,8 @@ fn retrieve_packed_context(
                 profile: Some("balanced".to_string()),
                 session_id,
                 include_prospective: true,
+                include_timeline: false,
+                expand_ids: Vec::new(),
             };
             let resp = crate::rag::budget::pack_stratified_budget_scoped(
                 paths,

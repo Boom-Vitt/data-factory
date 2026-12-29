@@ -495,7 +495,7 @@ pub fn brain_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "panyaforge_brain_forget",
-            "description": "Delete an explicit memory from PanyaForge's Universal Second Brain by its ID.",
+            "description": "Delete an explicit memory from PanyaForge's Universal Second Brain by its ID, with MemLeak-style correlated leak auditing and optional cascade quarantine.",
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
@@ -503,13 +503,18 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                     "id": {
                         "type": "string",
                         "description": "Exact ID of the memory item to delete"
+                    },
+                    "cascade_quarantine": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, also remove correlated derived memories and sleep summaries in the same scope that indirectly leak the forgotten fact"
                     }
                 }
             }
         }),
         json!({
             "name": "panyaforge_brain_update",
-            "description": "Update an existing explicit memory in PanyaForge's Universal Second Brain by ID (partial patch of content, title, kind, namespace, tags, importance, or pinned state) with automatic secret redaction and real-time corpus/RAG synchronization.",
+            "description": "Update an existing explicit memory in PanyaForge's Universal Second Brain by ID (partial patch of content, title, kind, namespace, tags, importance, pinned state, or explicit MemShift derived-memory repair) with automatic secret redaction and real-time corpus/RAG synchronization.",
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
@@ -580,6 +585,15 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                                 "note": { "type": "string" }
                             }
                         }
+                    },
+                    "repair": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, perform an explicit MemShift repair pass: recompute dependency_key, reset repair_state to fresh, clear stale_reasons, and record repair audit metadata"
+                    },
+                    "source_agent": {
+                        "type": "string",
+                        "description": "Optional writer agent name when repairing or attributing ownership of a derived memory"
                     }
                 }
             }
@@ -2212,6 +2226,17 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                         "type": "boolean",
                         "default": false,
                         "description": "When true, pack using the 3-stratum KV-cache-stable layout with deterministic SHA-256 prefix_hash and KV-cache telemetry"
+                    },
+                    "include_timeline": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, include a FlexA-Mem two-level chronological 1-line Timeline-of-Notes index in Stratum 1 to prevent context rot"
+                    },
+                    "expand_ids": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "maxItems": 16,
+                        "description": "Optional memory IDs to expand verbatim in Stratum 2 (strictly fail-closed against allowed scopes)"
                     }
                 }
             }
@@ -3310,12 +3335,50 @@ fn handle_brain_recall(
     } else {
         Vec::new()
     };
+    let stale_derived_warnings = crate::brain::memory::detect_stale_derived_memories_scoped(
+        paths,
+        query.namespace.as_deref(),
+        auth.allowed_scopes(),
+    )
+    .unwrap_or_default();
+    let calibration = if !query.query.trim().is_empty() {
+        let projected: Vec<crate::brain::types::RagHit> = hits
+            .iter()
+            .enumerate()
+            .map(|(idx, hit)| {
+                let norm_score = hit.score.clamp(0.0, 1.0);
+                let bm25 = if hit.matched_terms.is_empty() {
+                    0.0
+                } else {
+                    norm_score
+                };
+                crate::brain::types::RagHit {
+                    rank: idx + 1,
+                    chunk: crate::brain::chunker::chunk_memory(&hit.item),
+                    score: norm_score,
+                    bm25_score: bm25,
+                    vector_score: 0.0,
+                    graph_score: 0.0,
+                    citation_id: format!("[{}]", idx + 1),
+                    matched_terms: hit.matched_terms.clone(),
+                }
+            })
+            .collect();
+        Some(crate::rag::calibrate_retrieval_evidence(
+            &query.query,
+            &projected,
+        ))
+    } else {
+        None
+    };
     tool_structured_result(json!({
         "query": query.query,
         "top_k": top_k,
         "total_hits": hits.len(),
         "hits": hits,
         "dead_end_warnings": dead_end_warnings,
+        "stale_derived_warnings": stale_derived_warnings,
+        "calibration": calibration,
     }))
 }
 
@@ -3325,6 +3388,7 @@ fn handle_brain_forget(
     auth: &AuthContext,
 ) -> Result<Value, String> {
     let id = require_non_empty_string(args, "id")?;
+    let cascade_quarantine = optional_bool(args, "cascade_quarantine", false)?;
     if matches!(auth, AuthContext::Guest { .. }) {
         let items = crate::brain::memory::load_all_memories(paths)
             .map_err(|e| format!("forget scope check failed: {e}"))?;
@@ -3339,10 +3403,11 @@ fn handle_brain_forget(
         }
     }
     let chunk_ids = collect_memory_chunk_ids(paths, id);
-    let deleted = crate::brain::forget(paths, id).map_err(|e| format!("forget failed: {e}"))?;
+    let report = crate::brain::forget_with_correlation_audit(paths, id, cascade_quarantine)
+        .map_err(|e| format!("forget failed: {e}"))?;
     let mut corpus_removed = false;
     let mut rag_removed = false;
-    if deleted {
+    if report.deleted {
         corpus_removed =
             crate::brain::ingest::remove_memory_from_corpus(paths, id).unwrap_or(false);
         for chunk_id in chunk_ids {
@@ -3350,12 +3415,33 @@ fn handle_brain_forget(
                 rag_removed = true;
             }
         }
+        if cascade_quarantine {
+            for cand in &report.correlated_leak_candidates {
+                if !cand.quarantined {
+                    continue;
+                }
+                let q_chunk_ids = collect_memory_chunk_ids(paths, &cand.memory_id);
+                if crate::brain::ingest::remove_memory_from_corpus(paths, &cand.memory_id)
+                    .unwrap_or(false)
+                {
+                    corpus_removed = true;
+                }
+                for chunk_id in q_chunk_ids {
+                    if crate::rag::remove_chunk_from_indexes(paths, &chunk_id).unwrap_or(false) {
+                        rag_removed = true;
+                    }
+                }
+            }
+        }
     }
     tool_structured_result(json!({
         "id": id,
-        "deleted": deleted,
+        "deleted": report.deleted,
         "corpus_removed": corpus_removed,
         "rag_removed": rag_removed,
+        "cascade_quarantine": report.cascade_quarantine,
+        "quarantined_count": report.quarantined_count,
+        "correlated_leak_candidates": report.correlated_leak_candidates,
     }))
 }
 
@@ -3423,6 +3509,8 @@ fn handle_brain_update(
     let falsified_reason = optional_string(args, "falsified_reason")?.map(str::to_string);
     let benchmark_delta = optional_string(args, "benchmark_delta")?.map(str::to_string);
     let concept_edges = parse_optional_concept_edges(args)?;
+    let repair = optional_bool(args, "repair", false)?;
+    let source_agent = optional_string(args, "source_agent")?.map(str::to_string);
 
     if matches!(auth, AuthContext::Guest { .. }) {
         if let Some(ref target_ns) = namespace {
@@ -3443,28 +3531,56 @@ fn handle_brain_update(
 
     let old_chunk_ids = collect_memory_chunk_ids(paths, id);
 
-    let patch = crate::brain::memory::UpdateMemoryRequest {
-        content,
-        title,
-        kind,
-        namespace,
-        tags,
-        importance,
-        pinned,
-        idea_status,
-        derived_from,
-        falsified_reason,
-        benchmark_delta,
-        concept_edges,
-    };
+    let has_non_repair_patch = title.is_some()
+        || kind.is_some()
+        || namespace.is_some()
+        || tags.is_some()
+        || importance.is_some()
+        || pinned.is_some()
+        || idea_status.is_some()
+        || derived_from.is_some()
+        || falsified_reason.is_some()
+        || benchmark_delta.is_some()
+        || concept_edges.is_some();
 
-    let updated = crate::brain::memory::update_memory(paths, id, patch)
-        .map_err(|e| format!("update memory failed: {e}"))?;
+    let updated = if repair && !has_non_repair_patch {
+        crate::brain::memory::repair_derived_memory(
+            paths,
+            id,
+            content.as_deref(),
+            source_agent.as_deref(),
+        )
+        .map_err(|e| format!("repair memory failed: {e}"))?
+    } else {
+        let patch = crate::brain::memory::UpdateMemoryRequest {
+            content,
+            title,
+            kind,
+            namespace,
+            tags,
+            importance,
+            pinned,
+            idea_status,
+            derived_from,
+            falsified_reason,
+            benchmark_delta,
+            concept_edges,
+        };
+        let patched = crate::brain::memory::update_memory(paths, id, patch)
+            .map_err(|e| format!("update memory failed: {e}"))?;
+        if repair && patched.is_some() {
+            crate::brain::memory::repair_derived_memory(paths, id, None, source_agent.as_deref())
+                .map_err(|e| format!("repair memory failed: {e}"))?
+        } else {
+            patched
+        }
+    };
 
     let Some(item) = updated else {
         return tool_structured_result(json!({
             "id": id,
             "updated": false,
+            "repaired": false,
             "corpus_synced": false,
             "rag_upserted": false,
             "memory": Value::Null,
@@ -3488,6 +3604,7 @@ fn handle_brain_update(
     tool_structured_result(json!({
         "id": item.id,
         "updated": true,
+        "repaired": repair,
         "corpus_synced": corpus_synced,
         "rag_upserted": rag_upserted,
         "memory": item,
@@ -6690,13 +6807,21 @@ fn handle_budget_pack(
         check_max_chars(sid, "session_id", 128)?;
     }
     let kv_cache_stable = optional_bool(args, "kv_cache_stable", false)?;
+    let include_timeline = optional_bool(args, "include_timeline", false)?;
+    let expand_ids = optional_string_vec(args, "expand_ids")?;
+    if expand_ids.len() > 16 {
+        return Err(format!(
+            "argument 'expand_ids' exceeds maximum of 16 items (got {})",
+            expand_ids.len()
+        ));
+    }
 
     if let Some(allowed) = auth.allowed_scopes() {
         crate::brain::tokens::narrow_scopes(namespace, Some(allowed))
             .map_err(|e| format!("budget pack failed: {e}"))?;
     }
 
-    if kv_cache_stable || session_id.is_some() {
+    if kv_cache_stable || session_id.is_some() || include_timeline || !expand_ids.is_empty() {
         let req = StratifiedBudgetRequest {
             query: query.to_string(),
             token_budget,
@@ -6705,6 +6830,8 @@ fn handle_budget_pack(
             profile,
             session_id: session_id.map(str::to_string),
             include_prospective: true,
+            include_timeline,
+            expand_ids,
         };
         let res = pack_stratified_budget_scoped(paths, req, auth.allowed_scopes())
             .map_err(|e| format!("stratified budget pack failed: {e}"))?;
@@ -6725,6 +6852,10 @@ fn handle_budget_pack(
             "citations": res.packed.citations,
             "kv_cache": res.packed.telemetry,
             "dead_end_warnings": res.dead_end_warnings,
+            "stale_derived_warnings": res.stale_derived_warnings,
+            "calibration": res.calibration,
+            "timeline_index": res.timeline_index,
+            "expanded_note_ids": res.expanded_note_ids,
         }));
     }
 

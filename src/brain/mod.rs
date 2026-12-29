@@ -19,6 +19,10 @@ pub use blackboard::{
     prune_expired_blackboard, resolve_blackboard_entry, BlackboardEntry, BlackboardKind,
     BlackboardPostRequest,
 };
+pub use chunker::{
+    annotate_relative_date_anchors, append_calendar_anchors_non_destructive,
+    segment_session_by_topic, TopicSegment,
+};
 pub use consolidate::{
     build_skill_graph_nodes, compute_memory_retention, compute_skill_retention,
     consolidate_memories_sleep, is_corroborated_skill, load_mined_skills,
@@ -44,10 +48,12 @@ pub use learn::{
     scan_corrections, DraftKind, LearnScanReport, LearningDraft,
 };
 pub use memory::{
-    assess_memory_surprise, export_memories_markdown, find_potential_conflicts, forget,
-    list_active_memories, list_active_memories_scoped, list_memories, list_namespaces,
-    load_all_memories, memory_history, memory_stats, recall, recall_scoped, remember,
-    remember_many, remember_with_surprise_gate, set_pinned, update_memory, verify_memory_quote,
+    assess_memory_surprise, cascade_invalidation_for_changed_id, compute_dependency_key,
+    detect_stale_derived_memories_scoped, export_memories_markdown, find_potential_conflicts,
+    forget, forget_with_correlation_audit, list_active_memories, list_active_memories_scoped,
+    list_memories, list_namespaces, load_all_memories, memory_history, memory_stats, recall,
+    recall_scoped, remember, remember_many, remember_with_surprise_gate, repair_derived_memory,
+    scan_correlated_leaks_scoped, set_pinned, update_memory, verify_memory_quote,
     verify_quote_in_sources, MemoryConflict, MemoryNamespaceStats, QuoteVerificationResult,
     SurpriseAssessment, SurpriseGateConfig, SurpriseWriteAction, SurpriseWriteResult,
     UpdateMemoryRequest,

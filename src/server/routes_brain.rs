@@ -5888,6 +5888,9 @@ fn query_rag_in_memory_scoped(
             None => graph_resp.supporting_chunks,
         };
         let total_candidates = hits.len();
+        let calibration = Some(crate::rag::retriever::calibrate_retrieval_evidence(
+            &req.query, &hits,
+        ));
         return Ok(RagQueryResponse {
             query: req.query.clone(),
             mode: req.mode,
@@ -5895,6 +5898,7 @@ fn query_rag_in_memory_scoped(
             packed_context: graph_resp.packed_context,
             total_candidates,
             elapsed_ms: graph_resp.elapsed_ms,
+            calibration,
         });
     }
 

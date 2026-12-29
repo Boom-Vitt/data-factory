@@ -114,6 +114,11 @@ pub struct BrainStartBriefing {
     pub circular_dependency_count: usize,
     #[serde(default)]
     pub top_knowledge_gaps: Vec<String>,
+    /// v0.5 MemShift stale derived memories detected for this scope (read-only, zero disk writes).
+    #[serde(default)]
+    pub stale_derived_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale_derived_warnings: Vec<crate::brain::types::StaleDerivedWarning>,
     pub instructions: String,
     pub rendered_markdown: String,
 }
@@ -323,6 +328,30 @@ where
         append_section_within_budget(&mut rendered_markdown, hint, MAX_START_CHARS);
     }
 
+    let stale_derived_warnings = crate::brain::memory::detect_stale_derived_memories_scoped(
+        paths,
+        requested_scope,
+        allowed_scopes.as_deref(),
+    )
+    .unwrap_or_default();
+    let stale_derived_count = stale_derived_warnings.len();
+    if !stale_derived_warnings.is_empty() {
+        let header = if use_thai {
+            format!(
+                "\n\n### แจ้งเตือนข้อมูลสืบทอดที่อาจล้าสมัย ({stale_derived_count} รายการ)\n"
+            )
+        } else {
+            format!("\n\n### Stale Derived Memories Needing Repair ({stale_derived_count})\n")
+        };
+        let mut block = header;
+        for w in stale_derived_warnings.iter().take(5) {
+            block.push_str("- ");
+            block.push_str(if use_thai { &w.warning_th } else { &w.warning_en });
+            block.push('\n');
+        }
+        append_section_within_budget(&mut rendered_markdown, &block, MAX_START_CHARS);
+    }
+
     Ok(BrainStartBriefing {
         scope: effective_scope,
         standing_rules,
@@ -339,6 +368,8 @@ where
         top_code_hotspots,
         circular_dependency_count,
         top_knowledge_gaps,
+        stale_derived_count,
+        stale_derived_warnings,
         instructions,
         rendered_markdown,
     })
@@ -2524,6 +2555,8 @@ mod tests {
             top_code_hotspots: Vec::new(),
             circular_dependency_count: 0,
             top_knowledge_gaps: Vec::new(),
+            stale_derived_count: 0,
+            stale_derived_warnings: Vec::new(),
             instructions: String::new(),
             rendered_markdown: String::new(),
         };
@@ -2603,6 +2636,8 @@ mod tests {
             top_code_hotspots: Vec::new(),
             circular_dependency_count: 0,
             top_knowledge_gaps: Vec::new(),
+            stale_derived_count: 0,
+            stale_derived_warnings: Vec::new(),
             instructions: String::new(),
             rendered_markdown: String::new(),
         };

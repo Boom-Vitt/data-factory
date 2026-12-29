@@ -2011,10 +2011,15 @@ pub fn pack_stratified_context(
     let remaining_total = total_budget
         .saturating_sub(cache_prefix_tokens)
         .saturating_sub(boundary_overhead);
+    let has_expanded_raw = hot_items
+        .iter()
+        .any(|item| item.category.eq_ignore_ascii_case("expanded_raw_note"));
     let has_dead_end_warning = hot_items
         .iter()
         .any(|item| item.category.eq_ignore_ascii_case("dead_end_warning"));
-    let effective_floor = if has_dead_end_warning {
+    let effective_floor = if has_expanded_raw {
+        256usize
+    } else if has_dead_end_warning {
         128usize
     } else {
         MIN_STRATUM2_FLOOR_TOKENS
@@ -2029,7 +2034,11 @@ pub fn pack_stratified_context(
         } else {
             remaining_total
         };
-        let cap = budget_cap.min(proportional_cap.max(effective_floor));
+        let cap = if has_expanded_raw {
+            budget_cap.max(effective_floor)
+        } else {
+            budget_cap.min(proportional_cap.max(effective_floor))
+        };
         remaining_total.min(cap.max(effective_floor.min(remaining_total)))
     };
 
