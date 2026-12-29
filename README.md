@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <code>v0.2.0 · PanyaForge v5 Neuro-Hippocampal Edition (Phases 1–50)</code> · <code>Pure Rust Core + Thin Python Bridges</code> · <code>62 MCP Tools · 31 Static Resources (+5 Templates) · 19 Prompts</code> · <code>6 Beyond-Paper OpenAI Proxy Models</code> · <code>12 Local + 10 Remote VPS Clients</code> · <code>15 Fine-Tuning Paradigms</code> · <code>9 Serving Engines</code> · <code>MIT License</code>
+  <code>v0.3.0 · PanyaForge v5 Neuro-Hippocampal + Video-to-Skill Living Cortex</code> · <code>Pure Rust Core + Thin Python Bridges</code> · <code>62 MCP Tools · 31 Static Resources (+5 Templates) · 19 Prompts</code> · <code>6 Beyond-Paper OpenAI Proxy Models</code> · <code>12 Local + 10 Remote VPS Clients</code> · <code>15 Fine-Tuning Paradigms</code> · <code>9 Serving Engines</code> · <code>MIT License</code>
 </p>
 
 ---
@@ -66,7 +66,12 @@ Evolved from `data-factory`, PanyaForge keeps **100% backward compatibility** wi
 
 ## PanyaForge v5 Neuro-Hippocampal Highlights & 8-Architecture Benchmark Arena · จุดเด่น v5 และผลทดสอบ 8 สถาปัตยกรรม
 
-**PanyaForge v5 Neuro-Hippocampal Beyond-Paper Edition (Phases 1–50)** builds on the deterministic Studio v4 stack with **Phases 41–48 neuro-inspired hippocampal retrieval & synaptic plasticity** — beating HippoRAG v2 (ICML'25), HippoRAG v3, GraphRAG, and hybrid baselines by **`+0.103` to `+0.300`** overall in Release mode with zero external databases or cloud calls:
+**PanyaForge v5 Neuro-Hippocampal Beyond-Paper Edition (Phases 1–50 + `v0.3.0` Video-to-Skill & Living Cortex 3D)** builds on the deterministic Studio v4 stack with **Phases 41–48 neuro-inspired hippocampal retrieval & synaptic plasticity** — beating HippoRAG v2 (ICML'25), HippoRAG v3, GraphRAG, and hybrid baselines by **`+0.103` to `+0.300`** overall in Release mode with zero external databases or cloud calls:
+
+### ✨ New in `v0.3.0`: Video-to-Skill (Paxa + Connected AI) & Living Cortex 3D Evolving Brain
+- **Video / Transcript → Executable Skill (`src/brain/video_skill.rs` + `bridges/paxa_bridge.py`):** ป้อนลิงก์ YouTube captions (`--yes`), SRT/WebVTT, transcript หรือไฟล์วิดีโอผ่าน browser `<video>`+`<canvas>` keyframe sampler (ไม่เขียนไฟล์ภาพดิบลงดิสก์) พร้อมค่าเริ่มต้นสายไทย-อังกฤษ **Paxa** (`paxalabs/paxa-poopeyasr-50m` ASR 50M + `wayu-ai/wayu-paxa-ocr-zero` OCR 0.9B) โดยให้ความสำคัญกับการใช้ **MCP Host AI (Claude / Gemini / Codex / Cursor / Antigravity)** หรือ **Local AI ที่ต่ออยู่แล้ว** ก่อน และแจ้งสถานะ `video_supported` / `image_frames_supported` + `capability_notice` ชัดเจนใน MCP
+- **Evidence-Gated Skill Levels (`Lv.0`–`Lv.3`) & Safety Guard:** แยก Provenance (`My SOP` → `Lv.2 Trusted`, `External Video` → `Lv.1 [unverified]`) ออกจากเลเวลจริง, กักกันร่างอันตราย (`rm -rf`, `curl | sh`, prompt injection) ไว้ที่ `Lv.0` ใน `brain/skill_drafts.jsonl` พร้อมกล่องยืนยันสีแดง, รวมสกิลแบบไม่เขียนทับ (`upsert_merge_skills`), และ export `SKILL.md` ผ่าน MCP / Copy-Download โดยไม่แก้ไฟล์นอก store
+- **Living Cortex 3D (`web/factory3d.js`):** โหลดคู่ `/api/graph/snapshot?max_nodes=60` + `/api/brain/skills` (≤20 สกิลในโควตา 80 โหนดเดิม, 0 shader ใหม่) กลีบสมองบานจริงเมื่ออนุมัติสกิล (`pf:skill-approved`), เส้นประสาทสว่างตาม `plasticity` จริงจากปุ่ม `✓ Worked` / `✗ Outdated`, และจาง/แดงเมื่อเสื่อมหรือขัดแย้ง (ไม่มีหลอด XP หลอก)
 
 - **Bipartite Dual-Graph + Synonymy** *(กราฟสองฝ่าย + ขอบคำพ้องความหมาย)* — Unifies entity and passage nodes into one bipartite graph augmented with lexical/semantic synonymy edges so cross-phrasing Thai/English queries bridge cleanly.
 - **Recognition Memory + Dual-Seeded PPR** *(ความจำแบบรู้จำ + Personalized PageRank หว่านเมล็ดคู่)* — Filters candidate triples via recognition gating and seeds PPR simultaneously from query entities and high-confidence passages.
