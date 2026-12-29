@@ -4723,7 +4723,11 @@ struct McpInstallRequest {
     tag: Option<String>,
 }
 
-async fn get_mcp_clients(Query(params): Query<McpClientsQuery>) -> Result<Json<Value>, ApiError> {
+async fn get_mcp_clients(
+    auth: Option<Extension<AuthContext>>,
+    Query(params): Query<McpClientsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     let port = params.port.unwrap_or(DEFAULT_MCP_PORT);
     if port == 0 {
         return Err(ApiError::bad_request("port must be between 1 and 65535"));

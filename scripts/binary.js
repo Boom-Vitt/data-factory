@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -7,10 +8,48 @@ const { spawnSync } = require('child_process');
 
 const PKG_ROOT = path.resolve(__dirname, '..');
 const PKG = require(path.join(PKG_ROOT, 'package.json'));
-const REPO = process.env.PANYAFORGE_REPO || 'Boom-Vitt/panyaforge';
+const DEFAULT_REPO = 'Boom-Vitt/panyaforge';
+const REPO = (process.env.PANYAFORGE_REPO || DEFAULT_REPO).trim();
 const VERSION = PKG.version || '0.3.0';
 const IS_WIN = process.platform === 'win32';
 const BIN_NAME = IS_WIN ? 'panyaforge.exe' : 'panyaforge';
+
+function isValidRepo(repo) {
+  if (typeof repo !== 'string') return false;
+  const parts = repo.split('/');
+  if (parts.length !== 2) return false;
+  const [owner, name] = parts;
+  return (
+    /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(owner) &&
+    /^[A-Za-z0-9_.-]{1,100}$/.test(name) &&
+    name !== '.' &&
+    name !== '..' &&
+    !name.includes('..')
+  );
+}
+
+function parseSha256Sums(text) {
+  const map = new Map();
+  if (typeof text !== 'string') return map;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const match = line.match(/^([0-9a-fA-F]{64})\s+\*?(.+)$/);
+    if (!match) continue;
+    const hash = match[1].toLowerCase();
+    const filename = path.basename(match[2].trim());
+    if (filename) map.set(filename, hash);
+  }
+  return map;
+}
+
+function verifyBufferSha256(buf, expectedHex) {
+  if (!Buffer.isBuffer(buf) || typeof expectedHex !== 'string') return false;
+  const normalized = expectedHex.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(normalized)) return false;
+  const actualHex = crypto.createHash('sha256').update(buf).digest('hex');
+  return crypto.timingSafeEqual(Buffer.from(actualHex, 'ascii'), Buffer.from(normalized, 'ascii'));
+}
 
 function logErr(msg) {
   process.stderr.write(`[panyaforge] ${msg}\n`);
@@ -96,52 +135,84 @@ function findExistingBinary() {
 async function downloadPrebuiltBinary(destPath) {
   const target = getTargetTriple();
   if (!target) return null;
+  if (!isValidRepo(REPO)) {
+    logErr(`Refusing download: invalid PANYAFORGE_REPO value ${JSON.stringify(REPO)}.`);
+    return null;
+  }
   const ext = IS_WIN ? 'zip' : 'tar.gz';
-  const urls = [
-    `https://github.com/${REPO}/releases/download/v${VERSION}/panyaforge-${target}.${ext}`,
-    `https://github.com/${REPO}/releases/latest/download/panyaforge-${target}.${ext}`,
-  ];
+  const assetName = `panyaforge-${target}.${ext}`;
+  const releaseBase = `https://github.com/${REPO}/releases/download/v${VERSION}`;
+  const archiveUrl = `${releaseBase}/${assetName}`;
+  const sumsUrl = `${releaseBase}/SHA256SUMS.txt`;
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'panyaforge-dl-'));
   try {
-    for (const url of urls) {
-      let res;
-      try {
-        res = await fetch(url, { redirect: 'follow' });
-      } catch {
-        continue;
-      }
-      if (!res || !res.ok) continue;
-
-      const archivePath = path.join(tmpDir, `panyaforge.${ext}`);
-      const buf = Buffer.from(await res.arrayBuffer());
-      fs.writeFileSync(archivePath, buf);
-
-      const extractDir = path.join(tmpDir, 'out');
-      fs.mkdirSync(extractDir, { recursive: true });
-      const extract = IS_WIN
-        ? spawnSync(
-            'powershell',
-            [
-              '-NoProfile',
-              '-Command',
-              `Expand-Archive -Path '${archivePath.replace(/'/g, "''")}' -DestinationPath '${extractDir.replace(/'/g, "''")}' -Force`,
-            ],
-            { stdio: 'pipe' }
-          )
-        : spawnSync('tar', ['-xzf', archivePath, '-C', extractDir], { stdio: 'pipe' });
-
-      if (extract.status !== 0) continue;
-
-      const extractedBin = findBinaryRecursive(extractDir);
-      if (!extractedBin) continue;
-
-      fs.mkdirSync(path.dirname(destPath), { recursive: true });
-      fs.copyFileSync(extractedBin, destPath);
-      if (!IS_WIN) fs.chmodSync(destPath, 0o755);
-      return destPath;
+    let sumsRes;
+    try {
+      sumsRes = await fetch(sumsUrl, { redirect: 'follow' });
+    } catch {
+      return null;
     }
-    return null;
+    if (!sumsRes || !sumsRes.ok) {
+      logErr(`Refusing unverified binary download: SHA256SUMS.txt unavailable for v${VERSION}.`);
+      return null;
+    }
+    const sumsMap = parseSha256Sums(await sumsRes.text());
+    const expectedHash = sumsMap.get(assetName);
+    if (!expectedHash) {
+      logErr(`Refusing unverified binary download: ${assetName} missing from SHA256SUMS.txt.`);
+      return null;
+    }
+
+    let res;
+    try {
+      res = await fetch(archiveUrl, { redirect: 'follow' });
+    } catch {
+      return null;
+    }
+    if (!res || !res.ok) return null;
+
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!verifyBufferSha256(buf, expectedHash)) {
+      logErr(`SHA-256 verification failed for ${assetName}; aborting installation.`);
+      return null;
+    }
+
+    const archivePath = path.join(tmpDir, `panyaforge.${ext}`);
+    fs.writeFileSync(archivePath, buf);
+
+    const extractDir = path.join(tmpDir, 'out');
+    fs.mkdirSync(extractDir, { recursive: true });
+    const extract = IS_WIN
+      ? spawnSync(
+          'powershell',
+          [
+            '-NoProfile',
+            '-Command',
+            `Expand-Archive -Path '${archivePath.replace(/'/g, "''")}' -DestinationPath '${extractDir.replace(/'/g, "''")}' -Force`,
+          ],
+          { stdio: 'pipe' }
+        )
+      : spawnSync('tar', ['-xzf', archivePath, '-C', extractDir], { stdio: 'pipe' });
+
+    if (extract.status !== 0) return null;
+
+    const extractedBin = findBinaryRecursive(extractDir);
+    if (!extractedBin) return null;
+
+    // Guard against symlink/path traversal escapes outside the extraction directory.
+    const extractReal = fs.realpathSync(extractDir);
+    const binReal = fs.realpathSync(extractedBin);
+    const rel = path.relative(extractReal, binReal);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+      logErr('Refusing extracted binary outside extraction directory.');
+      return null;
+    }
+
+    fs.mkdirSync(path.dirname(destPath), { recursive: true });
+    fs.copyFileSync(binReal, destPath);
+    if (!IS_WIN) fs.chmodSync(destPath, 0o755);
+    return destPath;
   } finally {
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -212,5 +283,8 @@ module.exports = {
   ensureBinary,
   findExistingBinary,
   getTargetTriple,
+  isValidRepo,
   logErr,
+  parseSha256Sums,
+  verifyBufferSha256,
 };
