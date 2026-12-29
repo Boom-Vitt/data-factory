@@ -680,7 +680,10 @@ fn load_conversations_from_zip(path: &Path) -> Result<Vec<Value>> {
         let entry = archive
             .by_index(i)
             .with_context(|| format!("failed to open zip entry #{} in {}", i, path.display()))?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .with_context(|| format!("invalid zip entry name #{} in {}", i, path.display()))?
+            .into_owned();
         let enclosed_ok = entry.enclosed_name().is_some();
         if !is_safe_zip_entry(&name, enclosed_ok) {
             bail!(

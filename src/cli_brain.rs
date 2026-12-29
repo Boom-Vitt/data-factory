@@ -1,5 +1,5 @@
-//! CLI subcommands and runners for PanyaForge Second Brain, Hybrid RAG,
-//! Knowledge Graph / GraphRAG, and Data Factory Bridge workflows.
+//! CLI subcommands and runners for PanyaForge Living AI Second Brain, Hybrid RAG,
+//! Knowledge Graph / GraphRAG, and Knowledge-to-Model Distillation workflows.
 
 use crate::brain::types::{
     BrainDatasetExportConfig, BrainDatasetFormat, BrainIngestConfig, EmbeddingConfig, EntityType,
@@ -350,21 +350,21 @@ pub enum BrainCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Import legacy NoseKnows plain-Markdown notes into the Second Brain corpus
+    /// Import a plain-Markdown notes vault into PanyaForge Brain (Obsidian & legacy-compatible)
     IngestNoseknows {
-        /// Explicit NoseKnows directory path (defaults to ~/.noseknows when omitted)
+        /// Explicit Markdown vault directory path (falls back to legacy ~/.noseknows when omitted)
         #[arg(long)]
         path: Option<String>,
-        /// Disable secret/PII redaction during NoseKnows ingestion
+        /// Disable secret/PII redaction during Markdown vault ingestion
         #[arg(long)]
         no_redact: bool,
         /// Emit ingestion report as JSON
         #[arg(long)]
         json: bool,
     },
-    /// Export PanyaForge Second Brain memories/docs as NoseKnows & Obsidian-compatible Markdown notes
+    /// Export PanyaForge Brain memories/docs as portable Obsidian-compatible Markdown notes
     ExportNoseknows {
-        /// Output directory for NoseKnows notes (writes into <out_dir>/notes)
+        /// Output directory for exported Markdown notes (writes into <out_dir>/notes)
         #[arg(long)]
         out_dir: String,
         /// Optional scope/namespace filter
@@ -2239,7 +2239,7 @@ pub fn run_brain_command(paths: &StorePaths, cmd: BrainCommand) -> Result<()> {
                 return print_json(&report);
             }
             println!(
-                "NoseKnows ingest from {} complete in {} ms: {} docs total (added={}, updated={}, unchanged={}), {} chunks (files={}, pii_redactions={})",
+                "Markdown vault ingest from {} complete in {} ms: {} docs total (added={}, updated={}, unchanged={}), {} chunks (files={}, pii_redactions={})",
                 target_dir.display(),
                 report.elapsed_ms,
                 report.documents_total,
@@ -2278,7 +2278,7 @@ pub fn run_brain_command(paths: &StorePaths, cmd: BrainCommand) -> Result<()> {
                 return print_json(&report);
             }
             println!(
-                "NoseKnows export complete -> {} (memories={}, docs={}, files_written={}, skipped={})",
+                "Markdown vault export complete -> {} (memories={}, docs={}, files_written={}, skipped={})",
                 report.notes_dir,
                 report.memories_exported,
                 report.docs_exported,
@@ -4752,7 +4752,7 @@ fn print_hippo_query_body(resp: &crate::graphrag::hippo::HippoQueryResponse) {
     }
 }
 
-/// Dispatch Second Brain <-> Data Factory Bridge CLI subcommands.
+/// Dispatch PanyaForge Brain-to-Foundry Bridge CLI subcommands.
 pub fn run_bridge_command(paths: &StorePaths, cmd: BridgeCommand) -> Result<()> {
     paths.ensure_dirs()?;
 

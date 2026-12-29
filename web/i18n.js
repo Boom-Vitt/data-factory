@@ -224,7 +224,7 @@
     en: {
       // Brand, header & global UI
       app_name: 'PanyaForge',
-      app_tagline: 'Local AI Data, Fine-Tuning & Multi-Platform Serving Foundry',
+      app_tagline: 'Local-First Living AI Second Brain & Model Foundry — Capture, Evolve via GraphRAG & MCP, Fine-Tune & Serve',
       lang_label: 'Language',
       lang_en: 'EN',
       lang_th: 'ไทย',
@@ -252,7 +252,7 @@
       static_mode_badge: 'Static Mode',
 
       // Navigation tabs
-      tab_factory: 'Data Factory',
+      tab_factory: 'PanyaForge Studio',
       tab_hf: 'HuggingFace Hub',
       tab_preprocess: 'Pre-Processing',
       tab_finetune: 'Fine-Tuning',
@@ -321,8 +321,8 @@
       status_online: 'Online',
       status_offline: 'Offline',
 
-      // Tab 1: Data Factory
-      factory_title: 'Data Factory & Multimodal Ingestion',
+      // Tab 1: PanyaForge Capture & Multimodal Studio
+      factory_title: 'PanyaForge Capture & Multimodal Studio',
       factory_subtitle: 'Collect coding agent transcripts, import local documents, extract text with OCR, and transcribe audio with ASR.',
       factory_sources_title: 'Agent & Workspace Sources',
       factory_import_title: 'Document & Dataset Import',
@@ -571,24 +571,24 @@
       // Dotted UI keys (web/index.html)
       'header.mode_static': 'Static Snapshot',
       'header.mode_live': 'Live Server',
-      'header.tagline': 'Local AI Second Brain, GraphRAG, Fine-Tuning & Multi-Platform Serving Foundry',
+      'header.tagline': 'Local-First Living AI Second Brain & Model Foundry — GraphRAG, Skills, MCP & Local Fine-Tuning',
       'header.collect_now': 'Collect Now',
       'header.lang_toggle': 'ไทย',
       'header.theme_toggle': 'Theme',
       'banner.static_hint': 'Server offline — run `panyaforge` in Terminal to unlock live Second Brain, MCP, API, and fine-tuning controls.',
       'banner.reconnect_btn': 'Reconnect',
 
-      'tabs.factory': 'Factory × Brain',
+      'tabs.factory': 'PanyaForge Studio',
       'tabs.hf': 'HuggingFace Hub',
       'tabs.preprocess': 'Pre-Processing',
       'tabs.finetune': 'Fine-Tuning',
       'tabs.postprocess': 'Post-Process & Eval',
       'tabs.deploy': 'Deploy & Serve',
       'tabs.explore': 'Explorer',
-      'tabs.brain': 'AI Brain & Memory',
+      'tabs.brain': 'Living Brain & GraphRAG',
 
-      'factory.title': 'PanyaForge × AI Brain',
-      'factory.kpi_prefix': 'Your factory holds',
+      'factory.title': 'PanyaForge Living AI Brain & Foundry',
+      'factory.kpi_prefix': 'Your PanyaForge holds',
       'factory.kpi_sessions': 'conversations',
       'factory.kpi_messages': 'messages',
       'factory.kpi_from': 'from',
@@ -603,7 +603,7 @@
       'factory.recs_title': 'What you can train with this data',
       'factory.recs_lead': 'Counted from your own conversations. The bar shows how many examples you have against a sensible minimum. Fine-tuning needs a GPU or Apple Silicon; searching and testing run on CPU.',
       'factory.more_title': 'Add more conversations',
-      'factory.more_lead': 'More agents connected to the factory means richer training data above.',
+      'factory.more_lead': 'More agents connected to PanyaForge means richer shared memory and training data above.',
       'factory.sources_title': 'What each agent sent in',
       'factory.tbl_agent': 'Agent',
       'factory.tbl_conversations': 'Conversations',
@@ -789,7 +789,7 @@
       'explore.source_filter_label': 'Filter by agent source',
       'explore.source_all': 'All Sources',
       'explore.btn_search': 'Search',
-      'explore.search_empty': 'Enter keywords to search across your local factory archive.',
+      'explore.search_empty': 'Enter keywords to search across your local PanyaForge archive.',
       'explore.ingest_title': 'Import Conversations & Multimodal Folders',
       'explore.import_label': 'Import Export File (ChatGPT / Claude / Grok / JSON / ZIP / JSONL)',
       'explore.btn_import': 'Import File',
@@ -801,7 +801,7 @@
       'explore.attach_path_label': 'Local File Path to Capture',
       'explore.btn_attach_capture': 'Capture Attachment',
 
-      'brain.title': 'Second Brain & GraphRAG Studio',
+      'brain.title': 'PanyaForge Living Brain & GraphRAG',
       'brain.subtitle': 'Ask your past chats and notes, save rules once, and share one private memory across all your AI apps.',
       'brain.kpi_memories': 'Memories',
       'brain.kpi_docs': 'Documents',
@@ -858,8 +858,8 @@
       'brain.btn_export_md': 'Export Markdown',
       'brain.timeline_title': 'Memory Timeline',
       'brain.mem_empty': 'No memories stored yet. Add a note, decision, or preference above.',
-      'brain.bridge_title': 'Brain-to-Training Bridge & RAG Evaluation',
-      'brain.bridge_synth_legend': 'Synthesize Fine-Tuning Datasets from Second Brain',
+      'brain.bridge_title': 'Knowledge-to-Model Distillation & RAG Evaluation',
+      'brain.bridge_synth_legend': 'Distill Fine-Tuning Datasets from PanyaForge Brain',
       'brain.bridge_format_label': 'Dataset format',
       'brain.bridge_namespace_label': 'Namespace',
       'brain.bridge_max_label': 'Max samples',
@@ -892,7 +892,7 @@
 
       // Phase 24: Governance & Corpus Catalog
       'gov.title': 'Brain Governance, Privacy & Access Control',
-      'gov.subtitle': 'Preview session-start briefings, review auto-learned drafts, audit verbatim quotes, manage excluded folders, issue scoped guest tokens, and sync NoseKnows.',
+      'gov.subtitle': 'Preview session-start briefings, review auto-learned drafts, audit verbatim quotes, manage excluded folders, issue scoped guest tokens, and sync Markdown vaults.',
       'gov.start_legend': 'Session-Start Briefing (brain_start)',
       'gov.start_task_label': 'Current Task / Goal',
       'gov.start_scope_label': 'Namespace / Scope',
@@ -914,10 +914,10 @@
       'gov.token_rw_lbl': 'Allow Write Access (Read/Write)',
       'gov.token_ttl_lbl': 'TTL (days, 0 = no expiry)',
       'gov.btn_token_create': 'Issue Guest Token',
-      'gov.nk_legend': 'NoseKnows Markdown Sync',
-      'gov.nk_path_label': 'NoseKnows Directory Path',
-      'gov.btn_nk_ingest': 'Ingest NoseKnows',
-      'gov.btn_nk_export': 'Export to Markdown',
+      'gov.nk_legend': 'Markdown Vault Sync',
+      'gov.nk_path_label': 'Markdown Vault Path (Obsidian / .md folder)',
+      'gov.btn_nk_ingest': 'Ingest Markdown Vault',
+      'gov.btn_nk_export': 'Export Markdown Vault',
 
       'corpus.title': 'Corpus Catalog & License Gate',
       'corpus.subtitle': 'Browse curated Thai and multilingual open datasets, filter by category or tier, and audit licenses before fine-tuning or RAG ingestion.',
@@ -986,9 +986,9 @@
       bpHippoPlasticityBtn: 'Inspect Plasticity',
       bpHippoProspectiveBtn: 'Prospective Recall',
 
-      // Cosmic Neural Hero (Factory × 3D AI Brain)
-      'hero.badge_sub': 'Neural Second Brain · Foundry',
-      'hero.details_link': 'Factory details',
+      // Unified Living AI Brain & Foundry Hero
+      'hero.badge_sub': 'Living AI Brain · Foundry',
+      'hero.details_link': 'Training & capture details',
       'hero.open_brain': 'Open full brain',
       'hero.pick_note': 'Pick a node',
       'hero.spin_pause': 'Pause spin',
@@ -1071,7 +1071,7 @@
     th: {
       // แบรนด์ ส่วนหัว และ UI หลัก
       app_name: 'ปัญญาฟอร์จ · PanyaForge',
-      app_tagline: 'โรงงานข้อมูล AI ไฟน์จูนโมเดล และรันเซิร์ฟเวอร์หลายแพลตฟอร์มบนเครื่องคุณเอง',
+      app_tagline: 'สมองที่สอง AI มีชีวิตและโรงงานปั้นโมเดลในเครื่อง — รวมความรู้ สั่งสอนผ่าน GraphRAG & MCP สู่ไฟน์จูนและเสิร์ฟครบวงจร',
       lang_label: 'ภาษา',
       lang_en: 'EN',
       lang_th: 'ไทย',
@@ -1099,7 +1099,7 @@
       static_mode_badge: 'โหมดคงที่',
 
       // แท็บหลัก
-      tab_factory: 'โรงงานข้อมูล',
+      tab_factory: 'สตูดิโอ PanyaForge',
       tab_hf: 'HuggingFace Hub',
       tab_preprocess: 'เตรียมข้อมูล',
       tab_finetune: 'ไฟน์จูนโมเดล',
@@ -1168,8 +1168,8 @@
       status_online: 'ออนไลน์',
       status_offline: 'ออฟไลน์',
 
-      // แท็บ 1: โรงงานข้อมูล
-      factory_title: 'โรงงานข้อมูลและการนำเข้ามัลติโมดอล',
+      // แท็บ 1: สตูดิโอ PanyaForge
+      factory_title: 'PanyaForge การรวบรวมและนำเข้าข้อมูลมัลติโมดอล',
       factory_subtitle: 'รวบรวมบทสนทนาจากเอเจนต์ นำเข้าเอกสารในเครื่อง แปลงภาพ/PDF ด้วย OCR และถอดเสียงด้วย ASR',
       factory_sources_title: 'แหล่งข้อมูลจากเอเจนต์และโปรเจกต์',
       factory_import_title: 'นำเข้าเอกสารและชุดข้อมูล',
@@ -1418,24 +1418,24 @@
       // คีย์แบบจุดสำหรับ UI หลัก (web/index.html)
       'header.mode_static': 'สแนปช็อตคงที่',
       'header.mode_live': 'เซิร์ฟเวอร์ออนไลน์',
-      'header.tagline': 'สมองที่สอง AI ในเครื่อง · GraphRAG · Hybrid RAG · เทรนโมเดลทุกรูปแบบ · เสิร์ฟ 9 แพลตฟอร์มผ่าน MCP',
+      'header.tagline': 'สมองที่สอง AI มีชีวิต & โรงงานปั้นโมเดลในเครื่อง · GraphRAG · Living Cortex Skills · MCP · ไฟน์จูนและเสิร์ฟครบวงจร',
       'header.collect_now': 'เก็บข้อมูลตอนนี้',
       'header.lang_toggle': 'EN',
       'header.theme_toggle': 'ธีม',
       'banner.static_hint': 'ไม่ได้เชื่อมต่อเซิร์ฟเวอร์ — เปิด Terminal แล้วพิมพ์ `panyaforge` จากนั้นกด "เชื่อมต่อใหม่" (ระบบจะต่อให้อัตโนมัติ)',
       'banner.reconnect_btn': 'เชื่อมต่อใหม่',
 
-      'tabs.factory': 'โรงงาน × สมอง AI',
+      'tabs.factory': 'สตูดิโอ PanyaForge',
       'tabs.hf': 'HuggingFace Hub',
       'tabs.preprocess': 'เตรียมข้อมูล',
       'tabs.finetune': 'ไฟน์จูนโมเดล',
       'tabs.postprocess': 'ตรวจซ่อมและประเมินผล',
       'tabs.deploy': 'ดีพลอยและรันโมเดล',
       'tabs.explore': 'สำรวจและนำเข้า',
-      'tabs.brain': 'สมอง AI & ความจำ',
+      'tabs.brain': 'สมอง AI & GraphRAG',
 
-      'factory.title': 'PanyaForge × สมอง AI',
-      'factory.kpi_prefix': 'โรงงานของคุณมีข้อมูลแล้ว',
+      'factory.title': 'PanyaForge · ปัญญาฟอร์จ — สมอง AI มีชีวิตและโรงงานปั้นโมเดล',
+      'factory.kpi_prefix': 'PanyaForge ของคุณมีข้อมูลแล้ว',
       'factory.kpi_sessions': 'บทสนทนา',
       'factory.kpi_messages': 'ข้อความ',
       'factory.kpi_from': 'จาก',
@@ -1443,14 +1443,14 @@
       'factory.kpi_pairs': 'คู่ถาม-ตอบพร้อมสำหรับเทรนโมเดล',
       'factory.updated': 'อัปเดตล่าสุด',
       'factory.local_only': 'ข้อมูลทุกอย่างบนหน้านี้ประมวลผลและเก็บไว้ในเครื่องคุณเท่านั้น',
-      'factory.stage_hint': 'เครื่องจักรแต่ละตัวแทน AI เอเจนต์ 1 ตัว: ยิ่งสูงยิ่งมีข้อความเยอะ ยิ่งสายพานเร็วเอเจนต์ยิ่งทำงานถี่ ลากพื้นโรงงานเพื่อหมุนดูรอบ ๆ ได้',
+      'factory.stage_hint': 'เครื่องจักรแต่ละตัวแทน AI เอเจนต์ 1 ตัว: ยิ่งสูงยิ่งมีข้อความเยอะ ยิ่งสายพานเร็วเอเจนต์ยิ่งทำงานถี่ ลากพื้นเพื่อหมุนดูรอบ ๆ ได้',
       'factory.turn_left': 'หมุนซ้าย',
       'factory.turn_right': 'หมุนขวา',
       'factory.reset_view': 'รีเซ็ตมุมกล้อง',
       'factory.recs_title': 'ข้อมูลที่มีตอนนี้เทรนอะไรได้บ้าง',
       'factory.recs_lead': 'นับจากบทสนทนาจริงของคุณ แถบความคืบหน้าเทียบจำนวนตัวอย่างที่มีกับเกณฑ์ขั้นต่ำที่แนะนำ การไฟน์จูนต้องใช้ GPU หรือ Apple Silicon ส่วนการค้นหาและทดสอบรันบน CPU ได้',
-      'factory.more_title': 'เพิ่มแหล่งบทสนทนาเข้าโรงงาน',
-      'factory.more_lead': 'ยิ่งเชื่อมต่อเอเจนต์มากเท่าไร ชุดข้อมูลสำหรับเทรนด้านบนก็ยิ่งครบและหลากหลายมากขึ้น',
+      'factory.more_title': 'เพิ่มแหล่งบทสนทนาเข้า PanyaForge',
+      'factory.more_lead': 'ยิ่งเชื่อมต่อเอเจนต์มากเท่าไร ความจำร่วมและชุดข้อมูลสำหรับเทรนด้านบนก็ยิ่งครบและหลากหลายมากขึ้น',
       'factory.sources_title': 'ปริมาณข้อมูลจากแต่ละเอเจนต์',
       'factory.tbl_agent': 'เอเจนต์',
       'factory.tbl_conversations': 'บทสนทนา',
@@ -1636,7 +1636,7 @@
       'explore.source_filter_label': 'กรองตามแหล่งเอเจนต์',
       'explore.source_all': 'ทุกแหล่งข้อมูล',
       'explore.btn_search': 'ค้นหา',
-      'explore.search_empty': 'พิมพ์คำค้นหาเพื่อสืบค้นในคลังข้อมูลโรงงานบนเครื่องของคุณ',
+      'explore.search_empty': 'พิมพ์คำค้นหาเพื่อสืบค้นในคลังข้อมูล PanyaForge บนเครื่องของคุณ',
       'explore.ingest_title': 'นำเข้าบทสนทนาและโฟลเดอร์มัลติโมดอล',
       'explore.import_label': 'นำเข้าไฟล์ส่งออก (ChatGPT / Claude / Grok / JSON / ZIP / JSONL)',
       'explore.btn_import': 'นำเข้าไฟล์',
@@ -1648,7 +1648,7 @@
       'explore.attach_path_label': 'พาธไฟล์ในเครื่องที่ต้องการจัดเก็บ',
       'explore.btn_attach_capture': 'จัดเก็บไฟล์แนบ',
 
-      'brain.title': 'สตูดิโอสมองที่สอง & GraphRAG',
+      'brain.title': 'PanyaForge สมอง AI มีชีวิต & GraphRAG',
       'brain.subtitle': 'ค้นหาแชตเก่าและโน้ต สอนกฎครั้งเดียว แล้วแชร์ความจำส่วนตัวให้ AI ทุกตัวในเครื่องใช้ร่วมกัน',
       'brain.kpi_memories': 'ความจำ',
       'brain.kpi_docs': 'เอกสาร',
@@ -1705,8 +1705,8 @@
       'brain.btn_export_md': 'ส่งออก Markdown',
       'brain.timeline_title': 'ไทม์ไลน์ความจำ',
       'brain.mem_empty': 'ยังไม่มีความจำที่บันทึกไว้ เพิ่มบันทึก การตัดสินใจ หรือความชอบด้านบนได้เลย',
-      'brain.bridge_title': 'เชื่อมสมองสู่การเทรนโมเดล & ประเมินผล RAG',
-      'brain.bridge_synth_legend': 'สังเคราะห์ชุดข้อมูล Fine-Tune จากสมองที่สอง',
+      'brain.bridge_title': 'กลั่นความรู้สู่การเทรนโมเดล & ประเมินผล RAG',
+      'brain.bridge_synth_legend': 'กลั่นชุดข้อมูล Fine-Tune จากความรู้ใน PanyaForge',
       'brain.bridge_format_label': 'รูปแบบชุดข้อมูล',
       'brain.bridge_namespace_label': 'เนมสเปซ',
       'brain.bridge_max_label': 'จำนวนตัวอย่างสูงสุด',
@@ -1739,7 +1739,7 @@
 
       // Phase 24: ธรรมาภิบาลและแคตตาล็อกคลังข้อมูล
       'gov.title': 'ธรรมาภิบาลสมองที่สอง ความเป็นส่วนตัว และการควบคุมสิทธิ์',
-      'gov.subtitle': 'พรีวิวบรีฟเริ่มต้นเซสชัน ตรวจอนุมัติร่างความจำที่เรียนรู้ใหม่ ตรวจทานการอ้างอิงตรงตัว จัดการโฟลเดอร์ยกเว้น ออกโทเค็นผู้เยี่ยมชมแบบจำกัดขอบเขต และซิงก์ NoseKnows',
+      'gov.subtitle': 'พรีวิวบรีฟเริ่มต้นเซสชัน ตรวจอนุมัติร่างความจำที่เรียนรู้ใหม่ ตรวจทานการอ้างอิงตรงตัว จัดการโฟลเดอร์ยกเว้น ออกโทเค็นผู้เยี่ยมชมแบบจำกัดขอบเขต และซิงก์คลังโน้ต Markdown',
       'gov.start_legend': 'บรีฟเริ่มต้นเซสชัน (brain_start)',
       'gov.start_task_label': 'งานหรือเป้าหมายปัจจุบัน',
       'gov.start_scope_label': 'เนมสเปซ / ขอบเขต',
@@ -1761,9 +1761,9 @@
       'gov.token_rw_lbl': 'อนุญาตสิทธิ์เขียนข้อมูล (อ่าน/เขียน)',
       'gov.token_ttl_lbl': 'อายุการใช้งาน (วัน, 0 = ไม่หมดอายุ)',
       'gov.btn_token_create': 'ออกโทเค็นผู้เยี่ยมชม',
-      'gov.nk_legend': 'ซิงก์เอกสาร Markdown แบบ NoseKnows',
-      'gov.nk_path_label': 'พาธโฟลเดอร์ NoseKnows',
-      'gov.btn_nk_ingest': 'นำเข้า NoseKnows',
+      'gov.nk_legend': 'ซิงก์คลังโน้ต Markdown',
+      'gov.nk_path_label': 'พาธโฟลเดอร์คลังโน้ต Markdown (Obsidian / .md)',
+      'gov.btn_nk_ingest': 'นำเข้าคลัง Markdown',
       'gov.btn_nk_export': 'ส่งออกเป็น Markdown',
 
       'corpus.title': 'แคตตาล็อกคลังข้อมูลและตัวตรวจสิทธิ์ไลเซนส์',
@@ -1833,9 +1833,9 @@
       bpHippoPlasticityBtn: 'ตรวจความยืดหยุ่นซินแนปส์',
       bpHippoProspectiveBtn: 'เรียกคืนเชิงคาดการณ์ล่วงหน้า',
 
-      // ฮีโร่สมอง AI 3 มิติ × โรงงานปัญญา
-      'hero.badge_sub': 'ปัญญาฟอร์จ · สมอง AI',
-      'hero.details_link': 'ดูรายละเอียดโรงงาน',
+      // ฮีโร่สมอง AI มีชีวิตและโรงงานปัญญา PanyaForge
+      'hero.badge_sub': 'ปัญญาฟอร์จ · โรงงานปัญญา',
+      'hero.details_link': 'รายละเอียดการเก็บและเทรน',
       'hero.open_brain': 'เปิดสมองเต็มหน้า',
       'hero.pick_note': 'เลือกโน้ต',
       'hero.spin_pause': 'หยุดหมุน',

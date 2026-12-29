@@ -1,4 +1,4 @@
-/* PanyaForge Studio — Second Brain Governance, Self-Learning, Quote Audit, Exclusions, Scoped Tokens, NoseKnows Sync & Corpus License Gate */
+/* PanyaForge Studio — Brain Governance, Self-Learning, Quote Audit, Exclusions, Scoped Tokens, Markdown Vault Sync & Corpus License Gate */
 (function (global) {
   'use strict';
 
@@ -1352,7 +1352,7 @@
     );
   }
 
-  // --- 6. NoseKnows Vault Sync (`ingest-noseknows` & `export-noseknows`) ----
+  // --- 6. Markdown Vault Sync (`ingest-noseknows` & `export-noseknows` compat APIs) ----
 
   function renderNoseKnowsStatus() {
     const panel = byId('brain-noseknows-status');
@@ -1369,7 +1369,7 @@
       panel.innerHTML =
         '<div class="gov-item">' +
         '<div class="gov-item-head">' +
-        '<strong>' + esc(tr('NoseKnows Ingest Complete', 'นำเข้าจาก NoseKnows สำเร็จ')) + '</strong>' +
+        '<strong>' + esc(tr('Markdown Vault Ingest Complete', 'นำเข้าคลัง Markdown สำเร็จ')) + '</strong>' +
         '<span class="badge-verified">' + esc(tr('INGESTED', 'นำเข้าแล้ว')) + '</span>' +
         '</div>' +
         '<div class="token-meta-row">' +
@@ -1405,7 +1405,7 @@
     panel.innerHTML =
       '<div class="gov-item">' +
       '<div class="gov-item-head">' +
-      '<strong>' + esc(tr('NoseKnows Markdown Export Complete', 'ส่งออก NoseKnows Markdown สำเร็จ')) + '</strong>' +
+      '<strong>' + esc(tr('Markdown Vault Export Complete', 'ส่งออกคลัง Markdown สำเร็จ')) + '</strong>' +
       '<span class="badge-verified">' + esc(tr('EXPORTED', 'ส่งออกแล้ว')) + '</span>' +
       '</div>' +
       '<div class="token-meta-row">' +
@@ -1424,7 +1424,7 @@
     const panel = byId('brain-noseknows-status');
 
     if (!path) {
-      toast(tr('Enter a NoseKnows directory path.', 'กรุณาระบุพาธโฟลเดอร์ NoseKnows'), 'warn');
+      toast(tr('Enter a Markdown vault directory path.', 'กรุณาระบุพาธโฟลเดอร์คลัง Markdown'), 'warn');
       if (input) input.focus();
       return;
     }
@@ -1441,13 +1441,13 @@
           });
           state.lastNoseKnows = { mode: 'ingest', report: data || {} };
           renderNoseKnowsStatus();
-          toast(tr('NoseKnows vault ingested into Second Brain.', 'นำเข้าข้อมูลจาก NoseKnows เข้า Second Brain แล้ว'), 'success');
+          toast(tr('Markdown vault ingested into PanyaForge Brain.', 'นำเข้าคลัง Markdown เข้า PanyaForge แล้ว'), 'success');
           if (PF.brain && typeof PF.brain.loadOverview === 'function') {
             try { PF.brain.loadOverview(); } catch (_e) {}
           }
         } catch (err) {
           renderPanelError(panel, errMsg(err));
-          toast(tr('NoseKnows ingest failed: ', 'นำเข้า NoseKnows ไม่สำเร็จ: ') + errMsg(err), 'error');
+          toast(tr('Markdown vault ingest failed: ', 'นำเข้าคลัง Markdown ไม่สำเร็จ: ') + errMsg(err), 'error');
         }
       },
       [ingestBtn, exportBtn]
@@ -1480,10 +1480,10 @@
           });
           state.lastNoseKnows = { mode: 'export', report: data || {} };
           renderNoseKnowsStatus();
-          toast(tr('Exported Second Brain to NoseKnows Markdown.', 'ส่งออก Second Brain เป็น NoseKnows Markdown แล้ว'), 'success');
+          toast(tr('Exported PanyaForge Brain to Markdown vault.', 'ส่งออกความรู้จาก PanyaForge เป็นคลัง Markdown แล้ว'), 'success');
         } catch (err) {
           renderPanelError(panel, errMsg(err));
-          toast(tr('NoseKnows export failed: ', 'ส่งออก NoseKnows ไม่สำเร็จ: ') + errMsg(err), 'error');
+          toast(tr('Markdown vault export failed: ', 'ส่งออกคลัง Markdown ไม่สำเร็จ: ') + errMsg(err), 'error');
         }
       },
       [ingestBtn, exportBtn]
@@ -2203,7 +2203,7 @@
       });
     }
 
-    // Card 7: NoseKnows Sync
+    // Card 7: Markdown Vault Sync
     bindClick('btn-brain-ingest-noseknows', runNoseKnowsIngest);
     bindClick('btn-brain-export-noseknows', runNoseKnowsExport);
 
