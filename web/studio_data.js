@@ -1526,7 +1526,7 @@
     if (!Array.isArray(hits)) {
       box.innerHTML =
         '<p class="empty-state">' +
-        esc(tr('Enter keywords to search across your local factory archive.', 'พิมพ์คำค้นหาเพื่อค้นหาในคลังบทสนทนาทั้งหมดบนเครื่อง')) +
+        esc(tr('Enter keywords to search across your local PanyaForge archive.', 'พิมพ์คำค้นหาเพื่อค้นหาในคลังข้อมูล PanyaForge ทั้งหมดบนเครื่อง')) +
         '</p>';
       return;
     }

@@ -951,7 +951,7 @@ fn render_more_sources_html(have: &HashSet<String>) -> String {
     }
     if out.is_empty() {
         out.push_str(
-            "<li><span data-en=\"Every agent PanyaForge knows about is already sending conversations in.\" data-th=\"เอเจนต์หลักทุกตัวที่ PanyaForge รู้จักกำลังส่งบทสนทนาเข้าโรงงานแล้ว\">Every agent PanyaForge knows about is already sending conversations in.</span></li>",
+            "<li><span data-en=\"Every agent PanyaForge knows about is already sending conversations in.\" data-th=\"เอเจนต์หลักทุกตัวที่ PanyaForge รู้จักกำลังส่งบทสนทนาเข้าสู่ PanyaForge แล้ว\">Every agent PanyaForge knows about is already sending conversations in.</span></li>",
         );
     }
     out
