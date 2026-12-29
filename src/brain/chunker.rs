@@ -329,20 +329,24 @@ pub fn annotate_relative_date_anchors(
 
     // English relative cues
     for (phrase, delta) in [
-        ("today", 0i64),
+        ("day before yesterday", -2i64),
+        ("day after tomorrow", 2),
+        ("today", 0),
         ("yesterday", -1),
         ("tomorrow", 1),
         ("last week", -7),
         ("next week", 7),
         ("last month", -30),
+        ("next month", 30),
         ("last year", -365),
+        ("next year", 365),
     ] {
         if contains_ascii_phrase(&lower, phrase) {
             push_anchor(phrase, delta);
         }
     }
 
-    // English "N days ago" / "N weeks ago"
+    // English "N days ago" / "N weeks ago" / "in N days"
     let words: Vec<&str> = lower.split_whitespace().collect();
     for win in words.windows(3) {
         let num_str = win[0].trim_matches(|c: char| !c.is_ascii_digit());
@@ -359,11 +363,28 @@ pub fn annotate_relative_date_anchors(
                 }
             }
         }
+        let lead = win[0].trim_matches(|c: char| !c.is_ascii_alphabetic());
+        if lead == "in" {
+            let mid = win[1].trim_matches(|c: char| !c.is_ascii_digit());
+            let unit = win[2].trim_matches(|c: char| !c.is_ascii_alphabetic());
+            if let Ok(n) = mid.parse::<i64>() {
+                if (1..=3650).contains(&n) {
+                    if unit == "day" || unit == "days" {
+                        push_anchor(&format!("in_{n}_days"), n);
+                    } else if unit == "week" || unit == "weeks" {
+                        push_anchor(&format!("in_{n}_weeks"), n * 7);
+                    }
+                }
+            }
+        }
     }
 
     // Thai relative cues
     for (phrase, delta) in [
-        ("วันนี้", 0i64),
+        ("เมื่อวานซืน", -2i64),
+        ("มะรืนนี้", 2),
+        ("มะรืน", 2),
+        ("วันนี้", 0),
         ("เมื่อวานนี้", -1),
         ("เมื่อวาน", -1),
         ("พรุ่งนี้", 1),
@@ -371,15 +392,22 @@ pub fn annotate_relative_date_anchors(
         ("อาทิตย์ที่แล้ว", -7),
         ("สัปดาห์หน้า", 7),
         ("เดือนที่แล้ว", -30),
+        ("เดือนหน้า", 30),
         ("ปีที่แล้ว", -365),
+        ("ปีหน้า", 365),
     ] {
         if text.contains(phrase) {
             push_anchor(phrase, delta);
         }
     }
 
-    // Thai "<N> วันที่แล้ว" / "<N> สัปดาห์ที่แล้ว"
-    for marker in ["วันที่แล้ว", "วันก่อน"] {
+    // Thai "<N> วันที่แล้ว" / "<N> วันก่อน" / "<N> สัปดาห์ที่แล้ว"
+    for (marker, mult) in [
+        ("วันที่แล้ว", 1i64),
+        ("วันก่อน", 1),
+        ("สัปดาห์ที่แล้ว", 7),
+        ("อาทิตย์ที่แล้ว", 7),
+    ] {
         let mut search_from = 0usize;
         while let Some(rel) = text[search_from..].find(marker) {
             let pos = search_from + rel;
@@ -394,11 +422,33 @@ pub fn annotate_relative_date_anchors(
                 .collect();
             if let Ok(n) = digits.parse::<i64>() {
                 if (1..=3650).contains(&n) {
-                    push_anchor(&format!("{n}_{marker}"), -n);
+                    push_anchor(&format!("{n}_{marker}"), -(n * mult));
                 }
             }
             search_from = pos + marker.len();
         }
+    }
+
+    // Thai Buddhist Era ("พ.ศ. 2569" / "พ.ศ.2569") -> Gregorian year anchor ("2026")
+    let mut be_search = 0usize;
+    while let Some(rel) = text[be_search..].find("พ.ศ.") {
+        let after = be_search + rel + "พ.ศ.".len();
+        let rest = text[after..].trim_start();
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.len() == 4 {
+            if let Ok(be_year) = digits.parse::<i32>() {
+                if (2400..=2700).contains(&be_year) {
+                    let ce_year = be_year - 543;
+                    let cue = format!("พ.ศ.{be_year}");
+                    let iso = ce_year.to_string();
+                    let dedup_key = format!("{cue}={iso}");
+                    if seen.insert(dedup_key) {
+                        anchors.push((cue, iso));
+                    }
+                }
+            }
+        }
+        be_search = after;
     }
 
     anchors

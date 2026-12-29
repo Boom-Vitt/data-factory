@@ -1155,6 +1155,7 @@ pub fn forget(paths: &StorePaths, id: &str) -> Result<bool> {
         cascade_invalidation_for_changed_id(&mut items, target, ns, true, false);
     }
     save_all_memories(paths, &items)?;
+    crate::rag::budget::evict_memory_ids_from_stratified_sessions(paths, &[target.to_string()]);
     Ok(true)
 }
 
@@ -1217,6 +1218,7 @@ pub fn update_memory(
     let status_changed = patch
         .idea_status
         .is_some_and(|s| items[pos].idea_status != Some(s));
+    let lineage_changed = patch.derived_from.is_some() || patch.concept_edges.is_some();
 
     {
         let item = &mut items[pos];
@@ -1285,7 +1287,10 @@ pub fn update_memory(
     }
 
     let snapshot = items[pos].clone();
-    if should_track_dependencies(&snapshot) {
+    if (content_changed || lineage_changed)
+        && snapshot.repair_state.is_fresh()
+        && should_track_dependencies(&snapshot)
+    {
         let fresh_key = compute_dependency_key(&snapshot, &items);
         items[pos].dependency_key = Some(fresh_key);
     }
@@ -1298,6 +1303,12 @@ pub fn update_memory(
 
     let updated = items[pos].clone();
     save_all_memories(paths, &items)?;
+    if content_changed || status_changed {
+        crate::rag::budget::evict_memory_ids_from_stratified_sessions(
+            paths,
+            std::slice::from_ref(&updated.id),
+        );
+    }
     Ok(Some(updated))
 }
 
@@ -1320,16 +1331,31 @@ fn should_track_dependencies(item: &MemoryItem) -> bool {
 }
 
 /// Computes a deterministic MemShift-style `dependency_key` (SHA-256 hex) over:
-/// 1) sorted `derived_from` + `concept_edges` upstream target hashes (or `"DELETED"`),
+/// 1) sorted same-namespace `derived_from` + `concept_edges` upstream target hashes (or `"ABSENT_IN_NS"`),
 /// 2) sorted standing-rule / definition hashes in the same namespace,
 /// 3) `source_agent` (writer fingerprint) and `source_ref`.
+///
+/// Strictly resolves upstreams ONLY within `item.namespace` so cross-namespace mutations
+/// can never act as a side-channel oracle across tenant/guest scopes.
 pub fn compute_dependency_key(item: &MemoryItem, all_items: &[MemoryItem]) -> String {
-    let by_id: HashMap<&str, &MemoryItem> = all_items.iter().map(|m| (m.id.as_str(), m)).collect();
+    let same_ns_by_id: HashMap<&str, &MemoryItem> = all_items
+        .iter()
+        .filter(|m| m.namespace.eq_ignore_ascii_case(&item.namespace))
+        .map(|m| (m.id.as_str(), m))
+        .collect();
     let mut parts: Vec<String> = Vec::new();
 
     parts.push(format!("ns={}", item.namespace.to_ascii_lowercase()));
-    parts.push(format!("writer={}", item.source_agent.trim().to_ascii_lowercase()));
-    if let Some(sref) = item.source_ref.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    parts.push(format!(
+        "writer={}",
+        item.source_agent.trim().to_ascii_lowercase()
+    ));
+    if let Some(sref) = item
+        .source_ref
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         parts.push(format!("source_ref={sref}"));
     }
 
@@ -1347,16 +1373,13 @@ pub fn compute_dependency_key(item: &MemoryItem, all_items: &[MemoryItem]) -> St
         }
     }
     for up_id in upstream_ids {
-        match by_id.get(up_id) {
+        match same_ns_by_id.get(up_id) {
             Some(up) => {
-                let status = up
-                    .idea_status
-                    .map(|s| s.as_str())
-                    .unwrap_or("none");
+                let status = up.idea_status.map(|s| s.as_str()).unwrap_or("none");
                 parts.push(format!("up:{up_id}={}#{status}", up.content_hash));
             }
             None => {
-                parts.push(format!("up:{up_id}=DELETED"));
+                parts.push(format!("up:{up_id}=ABSENT_IN_NS"));
             }
         }
     }
@@ -1381,7 +1404,7 @@ pub fn compute_dependency_key(item: &MemoryItem, all_items: &[MemoryItem]) -> St
 }
 
 /// Cascades deterministic invalidation along reverse `derived_from` / `concept_edges`
-/// (cycle-safe BFS) and namespace standing-rule definitions.
+/// (cycle-safe BFS, strictly isolated to `changed_namespace`) and namespace standing-rule definitions.
 pub fn cascade_invalidation_for_changed_id(
     items: &mut [MemoryItem],
     changed_id: &str,
@@ -1396,18 +1419,17 @@ pub fn cascade_invalidation_for_changed_id(
 
     let mut invalidated = 0usize;
 
-    // 1. Direct and transitive derived_from / concept_edges descendants.
+    // 1. Direct and transitive derived_from / concept_edges descendants within same namespace.
     while let Some(current) = queue.pop_front() {
         let mut newly_marked: Vec<String> = Vec::new();
         for item in items.iter_mut() {
-            if visited.contains(&item.id) {
+            if visited.contains(&item.id)
+                || !item.namespace.eq_ignore_ascii_case(changed_namespace)
+            {
                 continue;
             }
             let depends_on_current = item.derived_from.iter().any(|d| d == &current)
-                || item
-                    .concept_edges
-                    .iter()
-                    .any(|e| e.target_id == current)
+                || item.concept_edges.iter().any(|e| e.target_id == current)
                 || item
                     .source_ref
                     .as_deref()
@@ -1473,8 +1495,9 @@ pub fn cascade_invalidation_for_changed_id(
 /// Read-only MemShift Detection pass (strictly fail-closed scoped, ZERO disk writes).
 ///
 /// Detects stale derived memories via BOTH persisted `repair_state` AND live recomputation
-/// of `dependency_key` against current upstream hashes, standing-rule definitions, and writer
-/// fingerprints (catching out-of-band JSONL edits, deletions, redefinitions, and writer switches).
+/// of `dependency_key` against current same-namespace upstream hashes, standing-rule definitions,
+/// and writer fingerprints (catching out-of-band JSONL edits, deletions, redefinitions, and writer
+/// switches with zero cross-namespace side-channel leakage).
 pub fn detect_stale_derived_memories_scoped(
     paths: &StorePaths,
     namespace: Option<&str>,
@@ -1483,7 +1506,6 @@ pub fn detect_stale_derived_memories_scoped(
     let effective_scopes = crate::brain::tokens::narrow_scopes(namespace, allowed_scopes)?;
     let all_items = load_all_memories(paths)?;
     let now = Utc::now();
-    let by_id: HashMap<&str, &MemoryItem> = all_items.iter().map(|m| (m.id.as_str(), m)).collect();
 
     let mut warnings: Vec<StaleDerivedWarning> = Vec::new();
     for item in &all_items {
@@ -1503,10 +1525,20 @@ pub fn detect_stale_derived_memories_scoped(
             .as_deref()
             .is_some_and(|stored| stored != current_key);
 
+        let same_ns_ids: HashSet<&str> = all_items
+            .iter()
+            .filter(|m| m.namespace.eq_ignore_ascii_case(&item.namespace))
+            .map(|m| m.id.as_str())
+            .collect();
+
+        // Only report missing same-namespace upstreams when staleness or key drift occurred,
+        // so cross-namespace IDs that were never in this namespace never act as an existence oracle.
         let mut deleted_upstreams: Vec<String> = Vec::new();
-        for up_id in &item.derived_from {
-            if !by_id.contains_key(up_id.as_str()) {
-                deleted_upstreams.push(up_id.clone());
+        if key_drifted || !item.repair_state.is_fresh() {
+            for up_id in &item.derived_from {
+                if !same_ns_ids.contains(up_id.as_str()) {
+                    deleted_upstreams.push(up_id.clone());
+                }
             }
         }
 
@@ -1655,12 +1687,30 @@ pub fn repair_derived_memory(
 
     let updated = items[pos].clone();
     save_all_memories(paths, &items)?;
+    crate::rag::budget::evict_memory_ids_from_stratified_sessions(paths, std::slice::from_ref(&updated.id));
     Ok(Some(updated))
 }
 
+fn is_invisible_evasion_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+    )
+}
+
 fn extract_bilingual_leak_terms(text: &str) -> HashSet<String> {
+    use unicode_normalization::UnicodeNormalization;
+
+    let normalized: String = text
+        .nfc()
+        .filter(|&c| !is_invisible_evasion_char(c))
+        .collect();
     let mut terms: HashSet<String> = HashSet::new();
-    for raw in text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-') {
+    for raw in normalized.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-') {
         let clean = raw.trim().to_ascii_lowercase();
         let char_count = clean.chars().count();
         if char_count < 3 {
@@ -1705,9 +1755,10 @@ fn extract_bilingual_leak_terms(text: &str) -> HashSet<String> {
 /// Read-only MemLeak-inspired correlation scanner (ZERO disk writes, strictly fail-closed scoped).
 ///
 /// Identifies remaining active memories that could indirectly leak a deleted/excluded fact via:
-/// 1) `derived_lineage` (`derived_from` / `supersedes` / `concept_edges`),
-/// 2) `consolidated_summary` (sleep-consolidated cards derived from or summarizing the target),
-/// 3) `correlated_fact_overlap` (same-scope memories with >= 0.35 bilingual term overlap).
+/// 1) `derived_lineage` (1-hop `derived_from` / `supersedes` / `concept_edges`),
+/// 2) `transitive_derived_lineage` (multi-hop cycle-safe BFS descendants within allowed scopes),
+/// 3) `consolidated_summary` (sleep-consolidated cards referencing any ancestor in the closure),
+/// 4) `correlated_fact_overlap` (same-scope memories with >= 0.35 NFC/ZWSP-cleaned EN+TH overlap).
 pub fn scan_correlated_leaks_scoped(
     paths: &StorePaths,
     target_id: &str,
@@ -1720,27 +1771,54 @@ pub fn scan_correlated_leaks_scoped(
     let target_terms = extract_bilingual_leak_terms(target_text);
     let now = Utc::now();
 
-    let mut out: Vec<CorrelatedLeakCandidate> = Vec::new();
-    for item in &items {
-        if item.id == target_id || is_expired(item, now) {
-            continue;
-        }
-        if !scope_allows_namespace(effective_scopes.as_deref(), &item.namespace) {
-            continue;
-        }
+    let scoped_active: Vec<&MemoryItem> = items
+        .iter()
+        .filter(|item| {
+            item.id != target_id
+                && !is_expired(item, now)
+                && scope_allows_namespace(effective_scopes.as_deref(), &item.namespace)
+        })
+        .collect();
 
-        let is_derived = item.derived_from.iter().any(|d| d == target_id)
-            || item.supersedes.as_deref() == Some(target_id)
-            || item.concept_edges.iter().any(|e| e.target_id == target_id);
-        let is_consolidated_ref = item
-            .metadata
-            .get("consolidated_from")
-            .is_some_and(|v| v.contains(target_id))
-            || item
+    // Cycle-safe multi-hop BFS over derived_from, supersedes, concept_edges, and consolidated metadata.
+    let mut lineage_depth: HashMap<&str, usize> = HashMap::new();
+    let mut consolidated_closure: HashSet<&str> = HashSet::new();
+    let mut frontier: std::collections::VecDeque<(String, usize)> =
+        std::collections::VecDeque::new();
+    let mut visited: HashSet<String> = HashSet::new();
+    visited.insert(target_id.to_string());
+    frontier.push_back((target_id.to_string(), 0));
+
+    while let Some((cur_id, depth)) = frontier.pop_front() {
+        for item in &scoped_active {
+            if visited.contains(&item.id) {
+                continue;
+            }
+            let is_consolidated_ref = item
                 .metadata
-                .get("source_memory_ids")
-                .is_some_and(|v| v.contains(target_id));
+                .get("consolidated_from")
+                .is_some_and(|v| v.contains(cur_id.as_str()))
+                || item
+                    .metadata
+                    .get("source_memory_ids")
+                    .is_some_and(|v| v.contains(cur_id.as_str()));
+            let is_direct_edge = item.derived_from.iter().any(|d| d == &cur_id)
+                || item.supersedes.as_deref() == Some(cur_id.as_str())
+                || item.concept_edges.iter().any(|e| e.target_id == cur_id);
 
+            if is_consolidated_ref || is_direct_edge {
+                visited.insert(item.id.clone());
+                lineage_depth.insert(item.id.as_str(), depth + 1);
+                if is_consolidated_ref {
+                    consolidated_closure.insert(item.id.as_str());
+                }
+                frontier.push_back((item.id.clone(), depth + 1));
+            }
+        }
+    }
+
+    let mut out: Vec<CorrelatedLeakCandidate> = Vec::new();
+    for item in scoped_active {
         let item_terms = extract_bilingual_leak_terms(&format!("{} {}", item.title, item.content));
         let mut shared: Vec<String> = target_terms
             .intersection(&item_terms)
@@ -1754,15 +1832,19 @@ pub fn scan_correlated_leaks_scoped(
             (shared.len() as f64 / denom as f64).clamp(0.0, 1.0)
         };
 
-        let is_consolidated_card = item
-            .tags
-            .iter()
-            .any(|t| t.eq_ignore_ascii_case("consolidated") || t.eq_ignore_ascii_case("sleep_summary"));
+        let is_consolidated_card = item.tags.iter().any(|t| {
+            t.eq_ignore_ascii_case("consolidated") || t.eq_ignore_ascii_case("sleep_summary")
+        });
 
-        let leak_channel = if is_consolidated_ref || (is_consolidated_card && overlap >= 0.25 && shared.len() >= 2) {
+        let depth_opt = lineage_depth.get(item.id.as_str()).copied();
+        let leak_channel = if consolidated_closure.contains(item.id.as_str())
+            || (is_consolidated_card && overlap >= 0.25 && shared.len() >= 2)
+        {
             Some("consolidated_summary")
-        } else if is_derived {
+        } else if depth_opt == Some(1) {
             Some("derived_lineage")
+        } else if depth_opt.is_some_and(|d| d >= 2) {
+            Some("transitive_derived_lineage")
         } else if overlap >= 0.35 && shared.len() >= 2 {
             Some("correlated_fact_overlap")
         } else {
@@ -1792,9 +1874,11 @@ pub fn scan_correlated_leaks_scoped(
 
 /// Correlation-aware selective forgetting (MemLeak 2026 / FIDES).
 ///
-/// Deletes `id`, detects indirectly correlated memories/summaries in the same namespace,
-/// cascades `StaleUpstreamDeleted`, and when `cascade_quarantine == true`, atomically removes
-/// correlated leak candidates so residual retained-text leakage drops to 0%.
+/// Deletes `id`, detects indirectly correlated memories/summaries in the same namespace
+/// (including multi-hop transitive lineage descendants and zero-width obfuscated overlaps),
+/// cascades `StaleUpstreamDeleted`, evicts all removed IDs from in-RAM Stratum 1 working-memory
+/// sessions, and when `cascade_quarantine == true`, atomically removes correlated leak candidates
+/// so residual retained-text leakage drops to 0%.
 pub fn forget_with_correlation_audit(
     paths: &StorePaths,
     id: &str,
@@ -1834,6 +1918,7 @@ pub fn forget_with_correlation_audit(
     let mut remaining = items;
     remaining.retain(|m| m.id != target);
 
+    let mut evicted_ids: Vec<String> = vec![target.to_string()];
     let mut quarantined_count = 0usize;
     if cascade_quarantine && !candidates.is_empty() {
         let q_ids: HashSet<String> = candidates.iter().map(|c| c.memory_id.clone()).collect();
@@ -1842,6 +1927,7 @@ pub fn forget_with_correlation_audit(
         quarantined_count = before.saturating_sub(remaining.len());
         for cand in &mut candidates {
             cand.quarantined = true;
+            evicted_ids.push(cand.memory_id.clone());
         }
     } else {
         cascade_invalidation_for_changed_id(
@@ -1854,6 +1940,7 @@ pub fn forget_with_correlation_audit(
     }
 
     save_all_memories(paths, &remaining)?;
+    crate::rag::budget::evict_memory_ids_from_stratified_sessions(paths, &evicted_ids);
 
     Ok(CorrelationForgetReport {
         target_id: target.to_string(),

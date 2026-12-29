@@ -22,7 +22,8 @@ pub mod verifier;
 pub mod wave2_ppr;
 
 pub use budget::{
-    clear_stratified_session_cache, collect_stratum0_items, pack_adaptive_budget_scoped,
+    clear_stratified_session_cache, collect_stratum0_items,
+    evict_memory_ids_from_stratified_sessions, pack_adaptive_budget_scoped,
     pack_stratified_budget_scoped, pack_stratified_budget_with_session_scoped,
     recommended_strata_weights, BudgetPackRequest, BudgetPackedResult, StratifiedBudgetRequest,
     StratifiedBudgetResult, StratumAllocation,

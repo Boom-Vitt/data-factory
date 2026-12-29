@@ -1523,11 +1523,29 @@ pub fn common_prefix_bytes(a: &str, b: &str) -> usize {
     matched
 }
 
+fn neutralize_boundary_markers(input: &str) -> String {
+    let mut out = input.to_string();
+    for needle in [
+        KV_CACHE_BOUNDARY_MARKER,
+        "panyaforge:kv_cache_boundary",
+        "<second_brain_context>",
+        "</second_brain_context>",
+        "<SECOND_BRAIN_CONTEXT>",
+        "</SECOND_BRAIN_CONTEXT>",
+    ] {
+        if out.contains(needle) {
+            out = out.replace(needle, "[neutralized-marker]");
+        }
+    }
+    out
+}
+
 fn canonicalize_inline_deterministic(raw: &str) -> String {
     let nfc: String = raw.nfc().collect();
     let (redacted, _) = redact_secrets(&nfc);
     let cleaned = strip_dangerous_chars(&redacted);
-    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+    let defanged = neutralize_boundary_markers(&cleaned);
+    defanged.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn stratum0_category_rank(kind: &str) -> u8 {

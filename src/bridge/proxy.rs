@@ -1165,6 +1165,33 @@ pub fn extract_kv_cache_response_headers(response: &Value) -> Vec<(&'static str,
             headers.push(("x-panyaforge-cache-break-reason", reason.to_string()));
         }
     }
+    if let Some(ctx) = response
+        .get("panyaforge_context")
+        .and_then(Value::as_object)
+    {
+        if let Some(cal) = ctx.get("calibration").and_then(Value::as_object) {
+            if let Some(band) = cal.get("confidence_band").and_then(Value::as_str) {
+                if !band.is_empty() {
+                    headers.push(("x-panyaforge-calibration-band", band.to_string()));
+                }
+            }
+            if let Some(abstain) = cal.get("abstention_recommended").and_then(Value::as_bool) {
+                headers.push((
+                    "x-panyaforge-abstention-recommended",
+                    if abstain { "true" } else { "false" }.to_string(),
+                ));
+            }
+        }
+        if let Some(stale) = ctx
+            .get("stale_derived_warnings")
+            .and_then(Value::as_array)
+        {
+            headers.push((
+                "x-panyaforge-stale-derived-count",
+                stale.len().to_string(),
+            ));
+        }
+    }
     headers
 }
 
@@ -1631,6 +1658,13 @@ async fn handle_chat_completions_inner(
     if !retrieval_out.dead_end_warnings.is_empty() {
         panyaforge_context["dead_end_warnings"] = json!(&retrieval_out.dead_end_warnings);
     }
+    if let Some(calibration) = retrieval_out.calibration.as_ref() {
+        panyaforge_context["calibration"] = json!(calibration);
+    }
+    if !retrieval_out.stale_derived_warnings.is_empty() {
+        panyaforge_context["stale_derived_warnings"] =
+            json!(&retrieval_out.stale_derived_warnings);
+    }
     if req.enable_kv_cache_hints {
         let dialect = resolve_kv_cache_provider_dialect(req.cache_provider.as_deref(), &model_name);
         if dialect == KvCacheProviderDialect::Anthropic {
@@ -1990,6 +2024,8 @@ struct ProxyRetrievalOutput {
     kv_cache: Option<KvCacheTelemetry>,
     stratified: Option<StratifiedPackedContext>,
     dead_end_warnings: Vec<FalsifiedIdeaWarning>,
+    calibration: Option<crate::brain::types::EvidenceCalibration>,
+    stale_derived_warnings: Vec<crate::brain::types::StaleDerivedWarning>,
 }
 
 impl ProxyRetrievalOutput {
@@ -2001,6 +2037,8 @@ impl ProxyRetrievalOutput {
             kv_cache: None,
             stratified: None,
             dead_end_warnings: Vec::new(),
+            calibration: None,
+            stale_derived_warnings: Vec::new(),
         }
     }
 }
@@ -3040,6 +3078,8 @@ fn retrieve_packed_context(
                 kv_cache,
                 stratified: None,
                 dead_end_warnings,
+                calibration: None,
+                stale_derived_warnings: Vec::new(),
             });
         }
         ProxyRetrievalStrategy::KvCache => {
@@ -3089,6 +3129,8 @@ fn retrieve_packed_context(
                 kv_cache: Some(resp.packed.telemetry.clone()),
                 stratified: Some(resp.packed),
                 dead_end_warnings: resp.dead_end_warnings,
+                calibration: resp.calibration,
+                stale_derived_warnings: resp.stale_derived_warnings,
             });
         }
         ProxyRetrievalStrategy::Hippo => {
@@ -3116,6 +3158,8 @@ fn retrieve_packed_context(
                 kv_cache: None,
                 stratified: None,
                 dead_end_warnings: Vec::new(),
+                calibration: None,
+                stale_derived_warnings: Vec::new(),
             });
         }
         ProxyRetrievalStrategy::Prospective => {
@@ -3145,6 +3189,8 @@ fn retrieve_packed_context(
                 kv_cache: None,
                 stratified: None,
                 dead_end_warnings: Vec::new(),
+                calibration: None,
+                stale_derived_warnings: Vec::new(),
             });
         }
         ProxyRetrievalStrategy::Standard(mode) => mode,

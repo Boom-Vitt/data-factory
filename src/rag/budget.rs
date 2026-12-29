@@ -724,6 +724,53 @@ pub fn clear_stratified_session_cache(paths: &StorePaths, session_id: Option<&st
     }
 }
 
+/// Evicts forgotten, quarantined, or mutated memory IDs from all in-RAM Stratum 1
+/// `WorkingMemorySession` caches for `paths`, bumping `epoch` on any affected session so
+/// deleted secrets can NEVER ghost-leak across turns in the same process.
+pub fn evict_memory_ids_from_stratified_sessions(paths: &StorePaths, memory_ids: &[String]) {
+    let targets: HashSet<String> = memory_ids
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let Ok(mut map) = kv_session_store().lock() else {
+        return;
+    };
+    let root_prefix = format!("{}|", paths.root.display());
+    for (key, session) in map.iter_mut() {
+        if !key.starts_with(&root_prefix) {
+            continue;
+        }
+        let before = session.entries.len();
+        session.entries.retain(|entry| {
+            let eid = entry.id.trim();
+            let stripped = eid
+                .strip_prefix("timeline:")
+                .or_else(|| eid.strip_prefix("memory:"))
+                .or_else(|| eid.strip_prefix("expanded:"))
+                .unwrap_or(eid);
+            if targets.contains(eid) || targets.contains(stripped) {
+                return false;
+            }
+            !targets
+                .iter()
+                .any(|t| entry.body.contains(t.as_str()) || entry.rendered_line.contains(t.as_str()))
+        });
+        let prefix_hit = targets
+            .iter()
+            .any(|t| session.last_cacheable_prefix.contains(t.as_str()));
+        if session.entries.len() != before || prefix_hit {
+            session.epoch = session.epoch.saturating_add(1);
+            session.last_stratum0_hash.clear();
+            session.last_cacheable_prefix.clear();
+            session.last_cacheable_tokens = 0;
+        }
+    }
+}
+
 fn build_scope_fingerprint(effective_scopes: Option<&[String]>) -> String {
     match effective_scopes {
         None => "all".to_string(),
