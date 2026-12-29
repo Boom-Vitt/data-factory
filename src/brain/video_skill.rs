@@ -425,17 +425,69 @@ pub fn approve_video_skill_draft(
     Ok((merged, node))
 }
 
-/// Detect optional local Tier-1 media CLI tools (`ffmpeg`, Paxa ASR, Paxa OCR) on `PATH`,
-/// reporting canonical Paxa default models (`paxalabs/paxa-poopeyasr-50m` and
-/// `wayu-ai/wayu-paxa-ocr-zero`). Never requires Whisper or Qwen2.5-VL.
+/// Locate the optional thin Python Paxa bridge (`bridges/paxa_bridge.py`), either via
+/// `PANYAFORGE_PAXA_BRIDGE` or next to the current working directory / executable.
+fn find_paxa_bridge_script() -> Option<PathBuf> {
+    if let Some(raw) = env::var_os("PANYAFORGE_PAXA_BRIDGE") {
+        let p = PathBuf::from(raw);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(cwd) = env::current_dir() {
+        let candidate = cwd.join("bridges").join("paxa_bridge.py");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    if let Ok(exe) = env::current_exe() {
+        for ancestor in exe.ancestors().skip(1).take(4) {
+            let candidate = ancestor.join("bridges").join("paxa_bridge.py");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn find_python_binary() -> Option<PathBuf> {
+    ["python3", "python"]
+        .iter()
+        .find_map(|bin| find_binary_on_path(bin))
+}
+
+/// Detect optional local Tier-1 media CLI tools (`ffmpeg`, Paxa ASR, Paxa OCR) on `PATH`
+/// or configured via `PANYAFORGE_PAXA_ASR_URL` / `PANYAFORGE_PAXA_OCR_URL` /
+/// `PANYAFORGE_PAXA_BRIDGE` with `bridges/paxa_bridge.py`, reporting canonical Paxa
+/// default models (`paxalabs/paxa-poopeyasr-50m` and `wayu-ai/wayu-paxa-ocr-zero`).
+/// Never requires Whisper or Qwen2.5-VL.
 pub fn detect_tier1_media_tools() -> Tier1Capabilities {
     let has_ffmpeg = find_binary_on_path("ffmpeg").is_some();
+    let has_bridge_python = find_paxa_bridge_script().is_some() && find_python_binary().is_some();
+    let has_explicit_bridge = env::var_os("PANYAFORGE_PAXA_BRIDGE")
+        .filter(|v| !v.is_empty())
+        .is_some()
+        && has_bridge_python;
+    let has_asr_url = env::var("PANYAFORGE_PAXA_ASR_URL")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+        && has_bridge_python;
+    let has_ocr_url = env::var("PANYAFORGE_PAXA_OCR_URL")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+        && has_bridge_python;
+
     let has_paxa_asr = ["paxa-asr", "paxa-poopeyasr", "paxa_asr"]
         .iter()
-        .any(|bin| find_binary_on_path(bin).is_some());
+        .any(|bin| find_binary_on_path(bin).is_some())
+        || has_asr_url
+        || has_explicit_bridge;
     let has_paxa_ocr = ["paxa-ocr", "wayu-paxa-ocr-zero", "paxa_ocr"]
         .iter()
-        .any(|bin| find_binary_on_path(bin).is_some());
+        .any(|bin| find_binary_on_path(bin).is_some())
+        || has_ocr_url
+        || has_explicit_bridge;
 
     Tier1Capabilities {
         has_ffmpeg,
@@ -1541,10 +1593,19 @@ fn decode_html_entities(input: &str) -> String {
 fn extract_local_media_via_paxa(media_path: &Path) -> Result<String> {
     let ffmpeg = find_binary_on_path("ffmpeg")
         .ok_or_else(|| anyhow!("ffmpeg not found on PATH"))?;
-    let paxa_asr = ["paxa-asr", "paxa-poopeyasr", "paxa_asr"]
+    let direct_asr = ["paxa-asr", "paxa-poopeyasr", "paxa_asr"]
         .iter()
-        .find_map(|bin| find_binary_on_path(bin))
-        .ok_or_else(|| anyhow!("Paxa ASR CLI ({PAXA_DEFAULT_ASR_MODEL}) not found on PATH"))?;
+        .find_map(|bin| find_binary_on_path(bin));
+    let bridge_pair = if direct_asr.is_none() {
+        find_python_binary().zip(find_paxa_bridge_script())
+    } else {
+        None
+    };
+    if direct_asr.is_none() && bridge_pair.is_none() {
+        bail!(
+            "Paxa ASR CLI or bridges/paxa_bridge.py ({PAXA_DEFAULT_ASR_MODEL}) not found"
+        );
+    }
 
     let wav_guard = TempPathGuard::new("panyaforge-media", "wav");
     let ff_out = Command::new(&ffmpeg)
@@ -1562,18 +1623,39 @@ fn extract_local_media_via_paxa(media_path: &Path) -> Result<String> {
         bail!("ffmpeg failed with status {}", ff_out.status);
     }
 
-    let asr_out = Command::new(&paxa_asr)
-        .arg("--model")
-        .arg(PAXA_DEFAULT_ASR_MODEL)
-        .arg(wav_guard.path())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .context("failed to spawn Paxa ASR CLI")?;
+    let asr_out = if let Some(paxa_asr) = direct_asr {
+        Command::new(&paxa_asr)
+            .arg("--model")
+            .arg(PAXA_DEFAULT_ASR_MODEL)
+            .arg(wav_guard.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .context("failed to spawn Paxa ASR CLI")?
+    } else if let Some((python_bin, bridge_script)) = bridge_pair {
+        Command::new(&python_bin)
+            .arg(&bridge_script)
+            .arg("asr")
+            .arg(wav_guard.path())
+            .arg("--model")
+            .arg(PAXA_DEFAULT_ASR_MODEL)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .context("failed to spawn bridges/paxa_bridge.py for Paxa ASR")?
+    } else {
+        unreachable!()
+    };
 
     if !asr_out.status.success() {
-        bail!("Paxa ASR CLI failed with status {}", asr_out.status);
+        let stderr = String::from_utf8_lossy(&asr_out.stderr);
+        bail!(
+            "Paxa ASR failed with status {}: {}",
+            asr_out.status,
+            stderr.trim()
+        );
     }
 
     Ok(String::from_utf8_lossy(&asr_out.stdout).into_owned())
