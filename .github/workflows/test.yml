@@ -3,48 +3,56 @@ name: test
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'assets/**'
+      - 'docs/**'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'assets/**'
+      - 'docs/**'
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'Execution target (github-linux, github-all-os, or self-hosted macstudio — manual trigger only for public-repo safety)'
+        required: false
+        default: 'github-linux'
+        type: choice
+        options:
+          - github-linux
+          - github-all-os
+          - macstudio
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-latest, windows-latest]
-        python: ["3.9", "3.x"]
-        exclude:
-          - {os: macos-latest, python: "3.9"}  # no 3.9 build for Apple silicon; 3.10 stands in below
-        include:
-          - {os: macos-latest, python: "3.10"}
-    runs-on: ${{ matrix.os }}
+  python-linux:
+    name: python (ubuntu-24.04)
+    if: github.event_name != 'workflow_dispatch' || inputs.runner != 'macstudio'
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: ${{ matrix.python }}
+          python-version: "3.12"
       - run: python test_factory.py
       - run: python test_brain.py
-        if: always()
       - run: python test_web.py
-        if: always()
       - run: python test_corpus_factory.py
-        if: always()
       - run: python test_mega_factory.py
-        if: always()
       - run: python eval_brain.py
-        if: always()
-      - run: pip install . && noseknows brain graph && noseknows brain learn  # the package has every file it needs
-        if: always()
+      - run: pip install . && noseknows brain graph && noseknows brain learn
 
-  rust-panyaforge:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-latest]
-    runs-on: ${{ matrix.os }}
+  rust-linux:
+    name: rust (ubuntu-24.04)
+    if: github.event_name != 'workflow_dispatch' || inputs.runner != 'macstudio'
+    runs-on: ubuntu-24.04
     env:
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: "1"
@@ -53,12 +61,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
       - name: Check web JS syntax
         shell: bash
         run: |
@@ -79,3 +88,75 @@ jobs:
         run: cargo build
       - name: PanyaForge compatibility tests
         run: python3 tests/test_panyaforge_compat.py
+
+  cross-os-python:
+    name: python (${{ matrix.os }})
+    if: github.event_name == 'workflow_dispatch' && inputs.runner == 'github-all-os'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python test_factory.py
+      - run: python test_brain.py
+      - run: python test_web.py
+      - run: python test_corpus_factory.py
+      - run: python test_mega_factory.py
+      - run: python eval_brain.py
+      - run: pip install . && noseknows brain graph && noseknows brain learn
+
+  cross-os-rust-macos:
+    name: rust (macos-latest)
+    if: github.event_name == 'workflow_dispatch' && inputs.runner == 'github-all-os'
+    runs-on: macos-latest
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --all-targets -- --test-threads=4
+      - run: python3 tests/test_panyaforge_compat.py
+
+  # Safe self-hosted Mac Studio job: ONLY runnable via manual workflow_dispatch
+  # (never triggered by untrusted fork pull_requests on a public repository).
+  macstudio-ci:
+    name: macstudio (self-hosted ARM64)
+    if: github.event_name == 'workflow_dispatch' && inputs.runner == 'macstudio'
+    runs-on: [self-hosted, macOS, ARM64, macstudio]
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check web JS syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in web/*.js; do node --check "$f"; done
+      - name: Python test suites
+        run: |
+          python3 test_factory.py
+          python3 test_brain.py
+          python3 test_web.py
+          python3 test_corpus_factory.py
+          python3 test_mega_factory.py
+          python3 eval_brain.py
+      - name: Rust clippy, tests & compat
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test --all-targets -- --test-threads=4
+          cargo build
+          python3 tests/test_panyaforge_compat.py
