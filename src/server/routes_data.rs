@@ -238,7 +238,11 @@ struct ModelCardResponse {
 
 // --- Route Handlers ---------------------------------------------------------
 
-async fn overview(State(state): State<Arc<AppState>>) -> Result<Json<OverviewResponse>, ApiError> {
+async fn overview(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<OverviewResponse>, ApiError> {
+    require_admin_or_local(auth.as_ref().map(|Extension(ctx)| ctx))?;
     let active_downloads = state
         .hf
         .list_tasks()
@@ -477,8 +481,10 @@ async fn capture_media_attachment(
 
 async fn run_search(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     Query(params): Query<SearchQuery>,
 ) -> Result<Json<SearchResponse>, ApiError> {
+    let allowed_scopes = guest_allowed_scopes(auth.as_ref().map(|Extension(ctx)| ctx))?;
     let query = params.q.trim().to_string();
     let source = params
         .source
@@ -489,8 +495,14 @@ async fn run_search(
     let paths = state.paths.clone();
     let q_for_search = query.clone();
     let hits = run_blocking(move || {
-        search::search_store(&paths, &q_for_search, source.as_deref(), limit)
-            .map_err(ApiError::internal)
+        search::search_store_scoped(
+            &paths,
+            &q_for_search,
+            source.as_deref(),
+            allowed_scopes.as_deref(),
+            limit,
+        )
+        .map_err(ApiError::internal)
     })
     .await?;
 
@@ -499,14 +511,17 @@ async fn run_search(
 
 async fn run_unified_search(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     Query(params): Query<UnifiedSearchQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = guest_allowed_scopes(auth.as_ref().map(|Extension(ctx)| ctx))?;
     let query = validate_unified_search_query(params.q.as_deref())?;
     let limit = clamp_search_limit(params.limit);
 
     let paths = state.paths.clone();
     let payload = run_blocking(move || {
-        search::unified_search(&paths, &query, limit).map_err(ApiError::internal)
+        search::unified_search_scoped(&paths, &query, limit, allowed_scopes.as_deref())
+            .map_err(ApiError::internal)
     })
     .await?;
 
@@ -598,8 +613,10 @@ async fn get_postprocess_report(
 }
 
 async fn preview_template(
+    auth: Option<Extension<AuthContext>>,
     Json(req): Json<PreviewTemplateRequest>,
-) -> Json<PreviewTemplateResponse> {
+) -> Result<Json<PreviewTemplateResponse>, ApiError> {
+    require_admin_or_local(auth.as_ref().map(|Extension(ctx)| ctx))?;
     let pairs: Vec<(String, String)> = req
         .messages
         .into_iter()
@@ -608,12 +625,12 @@ async fn preview_template(
     let rendered = templates::format_chat_template(&req.template, &pairs);
     let warnings = templates::check_template_compliance(&req.template, &pairs);
 
-    Json(PreviewTemplateResponse {
+    Ok(Json(PreviewTemplateResponse {
         template: req.template,
         rendered,
         warnings,
         supported_templates: templates::supported_templates(),
-    })
+    }))
 }
 
 async fn run_eval(
@@ -711,6 +728,20 @@ fn require_admin_or_local(auth: Option<&AuthContext>) -> Result<(), ApiError> {
         ));
     }
     Ok(())
+}
+
+fn guest_allowed_scopes(auth: Option<&AuthContext>) -> Result<Option<Vec<String>>, ApiError> {
+    match auth {
+        Some(AuthContext::Guest { scopes, .. }) => {
+            if scopes.is_empty() {
+                return Err(ApiError::forbidden(
+                    "guest token has no authorized scopes for search",
+                ));
+            }
+            Ok(Some(scopes.clone()))
+        }
+        None | Some(AuthContext::LocalOpen | AuthContext::Master) => Ok(None),
+    }
 }
 
 fn validate_capture_attachment_request(
@@ -1218,6 +1249,7 @@ mod tests {
 
         let err = run_unified_search(
             State(Arc::clone(&state)),
+            None,
             Query(UnifiedSearchQuery {
                 q: Some("bad\0query".to_string()),
                 limit: Some(5),
@@ -1230,6 +1262,7 @@ mod tests {
 
         let Json(blank) = run_unified_search(
             State(Arc::clone(&state)),
+            None,
             Query(UnifiedSearchQuery {
                 q: None,
                 limit: None,
@@ -1243,6 +1276,7 @@ mod tests {
 
         let Json(matched) = run_unified_search(
             State(Arc::clone(&state)),
+            None,
             Query(UnifiedSearchQuery {
                 q: Some("  PanyaForge  ".to_string()),
                 limit: Some(0),
@@ -1257,8 +1291,29 @@ mod tests {
         assert!(matched["memories"].as_array().unwrap().is_empty());
         assert!(matched["rag_hits"].as_array().unwrap().is_empty());
 
+        // Scoped guest token for unrelated scope must not see unscoped/other-scope sessions
+        let guest_other_scope = Some(Extension(AuthContext::Guest {
+            token_id: "tok_scope_1".to_string(),
+            label: "scoped-guest".to_string(),
+            scopes: vec!["isolated-project".to_string()],
+            permission: crate::brain::tokens::TokenPermission::ReadOnly,
+        }));
+        let Json(scoped) = run_unified_search(
+            State(Arc::clone(&state)),
+            guest_other_scope,
+            Query(UnifiedSearchQuery {
+                q: Some("PanyaForge".to_string()),
+                limit: Some(10),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(scoped["total_hits"], 0);
+        assert!(scoped["sessions"].as_array().unwrap().is_empty());
+
         let Json(capped) = run_unified_search(
             State(state),
+            None,
             Query(UnifiedSearchQuery {
                 q: Some("PanyaForge".to_string()),
                 limit: Some(usize::MAX),
@@ -1570,6 +1625,142 @@ mod tests {
             .await
             .unwrap_err();
             assert_eq!(bad_payload_err.status, StatusCode::FORBIDDEN);
+
+            assert_eq!(
+                overview(State(Arc::clone(&state)), guest())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                run_collect(State(Arc::clone(&state)), guest(), Bytes::new())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                run_import(
+                    State(Arc::clone(&state)),
+                    guest(),
+                    Json(PathRequest {
+                        path: valid_txt.to_string_lossy().into_owned(),
+                    }),
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                run_ocr(
+                    State(Arc::clone(&state)),
+                    guest(),
+                    Json(FolderRequest {
+                        folder: dir.path().to_string_lossy().into_owned(),
+                    }),
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                run_asr(
+                    State(Arc::clone(&state)),
+                    guest(),
+                    Json(FolderRequest {
+                        folder: dir.path().to_string_lossy().into_owned(),
+                    }),
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                run_preprocess(State(Arc::clone(&state)), guest(), Bytes::new())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                get_preprocess_report(State(Arc::clone(&state)), guest())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                run_postprocess(State(Arc::clone(&state)), guest(), Bytes::new())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                get_postprocess_report(State(Arc::clone(&state)), guest())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                preview_template(
+                    guest(),
+                    Json(PreviewTemplateRequest {
+                        template: "chatml".to_string(),
+                        messages: vec![],
+                    }),
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                run_eval(
+                    State(Arc::clone(&state)),
+                    guest(),
+                    Json(EvalRequest { samples: vec![] }),
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                build_model_card(
+                    State(Arc::clone(&state)),
+                    guest(),
+                    Json(ModelCardRequest {
+                        model_name: "demo".to_string(),
+                        base_model: "base".to_string(),
+                        paradigm: FinetuneParadigm::SftChatml,
+                        method: FinetuneMethod::Qlora,
+                        train_rows: None,
+                        languages: None,
+                    }),
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                inspect_checkpoint(
+                    guest(),
+                    Json(PathRequest {
+                        path: dir.path().to_string_lossy().into_owned(),
+                    }),
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
         }
 
         let Json(listed) = list_media_attachments(State(state), None).await.unwrap();
@@ -1582,7 +1773,7 @@ mod tests {
         let paths = crate::config::StorePaths::from_root(dir.path().to_path_buf());
         let state = Arc::new(AppState::new(paths));
 
-        let Json(resp) = overview(State(state)).await.unwrap();
+        let Json(resp) = overview(State(state), None).await.unwrap();
         assert_eq!(resp.flywheel_feedback_events, 0);
         assert_eq!(resp.flywheel_cycles, 0);
 

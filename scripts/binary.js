@@ -37,8 +37,11 @@ function parseSha256Sums(text) {
     const match = line.match(/^([0-9a-fA-F]{64})\s+\*?(.+)$/);
     if (!match) continue;
     const hash = match[1].toLowerCase();
-    const filename = path.basename(match[2].trim());
-    if (filename) map.set(filename, hash);
+    const rawName = match[2].trim().replace(/^\.\//, '');
+    if (!rawName || rawName.includes('/') || rawName.includes('\\') || rawName.includes('..')) {
+      continue;
+    }
+    map.set(rawName, hash);
   }
   return map;
 }
@@ -49,6 +52,98 @@ function verifyBufferSha256(buf, expectedHex) {
   if (!/^[0-9a-f]{64}$/.test(normalized)) return false;
   const actualHex = crypto.createHash('sha256').update(buf).digest('hex');
   return crypto.timingSafeEqual(Buffer.from(actualHex, 'ascii'), Buffer.from(normalized, 'ascii'));
+}
+
+function isSafeArchiveEntry(entryPath) {
+  if (typeof entryPath !== 'string') return false;
+  const trimmed = entryPath.trim();
+  if (!trimmed) return false;
+  if (/[\x00-\x1f\x7f]/.test(trimmed)) return false;
+  if (trimmed.startsWith('/') || trimmed.startsWith('\\') || /^[A-Za-z]:/.test(trimmed)) {
+    return false;
+  }
+  const normalized = trimmed.replace(/\\/g, '/');
+  const segments = normalized.split('/');
+  if (segments.some((seg) => seg === '..')) return false;
+  return true;
+}
+
+function validateTarVerboseListing(verboseOutput) {
+  if (typeof verboseOutput !== 'string') return false;
+  const lines = verboseOutput
+    .split(/\r?\n/)
+    .map((line) => line.trimEnd())
+    .filter((line) => line.length > 0);
+  if (lines.length === 0) return false;
+  for (const line of lines) {
+    // Only allow regular files (-) and directories (d); reject symlinks (l), hardlinks (h), devices, etc.
+    const modeChar = line[0];
+    if (modeChar !== '-' && modeChar !== 'd') {
+      return false;
+    }
+  }
+  return true;
+}
+
+function validateTarEntries(listOutput) {
+  if (typeof listOutput !== 'string') return false;
+  const entries = listOutput
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (entries.length === 0) return false;
+  return entries.every(isSafeArchiveEntry);
+}
+
+function validateTarArchive(archivePath) {
+  const listRes = spawnSync('tar', ['-tzf', archivePath], { stdio: 'pipe', encoding: 'utf8' });
+  if (listRes.status !== 0 || !validateTarEntries(listRes.stdout)) {
+    return false;
+  }
+  const verboseRes = spawnSync('tar', ['-tvzf', archivePath], { stdio: 'pipe', encoding: 'utf8' });
+  if (verboseRes.status !== 0 || !validateTarVerboseListing(verboseRes.stdout)) {
+    return false;
+  }
+  return true;
+}
+
+function validateZipBuffer(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 22) return false;
+  // Locate End of Central Directory (EOCD) signature 0x06054b50 from end of buffer.
+  const minOffset = Math.max(0, buf.length - 65557);
+  let eocdOffset = -1;
+  for (let i = buf.length - 22; i >= minOffset; i -= 1) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) return false;
+  const entryCount = buf.readUInt16LE(eocdOffset + 10);
+  const cdSize = buf.readUInt32LE(eocdOffset + 12);
+  const cdOffset = buf.readUInt32LE(eocdOffset + 16);
+  if (entryCount === 0 || cdOffset + cdSize > buf.length) return false;
+
+  let offset = cdOffset;
+  for (let i = 0; i < entryCount; i += 1) {
+    if (offset + 46 > buf.length || buf.readUInt32LE(offset) !== 0x02014b50) {
+      return false;
+    }
+    const nameLen = buf.readUInt16LE(offset + 28);
+    const extraLen = buf.readUInt16LE(offset + 30);
+    const commentLen = buf.readUInt16LE(offset + 32);
+    const extAttr = buf.readUInt32LE(offset + 38);
+    if (offset + 46 + nameLen + extraLen + commentLen > buf.length) {
+      return false;
+    }
+    const unixMode = (extAttr >>> 16) & 0o170000;
+    // Reject Unix symlinks inside zip archives.
+    if (unixMode === 0o120000) return false;
+    const name = buf.subarray(offset + 46, offset + 46 + nameLen).toString('utf8');
+    if (!isSafeArchiveEntry(name)) return false;
+    offset += 46 + nameLen + extraLen + commentLen;
+  }
+  return true;
 }
 
 function logErr(msg) {
@@ -132,16 +227,22 @@ function findExistingBinary() {
   return findInPath();
 }
 
-async function downloadPrebuiltBinary(destPath) {
-  const target = getTargetTriple();
+async function downloadPrebuiltBinary(destPath, opts = {}) {
+  const target = opts.target !== undefined ? opts.target : getTargetTriple();
+  const repo = opts.repo !== undefined ? String(opts.repo).trim() : REPO;
+  const version = opts.version !== undefined ? String(opts.version).trim() : VERSION;
+  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  const isWin = opts.isWin !== undefined ? Boolean(opts.isWin) : IS_WIN;
+  const binName = opts.binName || (isWin ? 'panyaforge.exe' : 'panyaforge');
+
   if (!target) return null;
-  if (!isValidRepo(REPO)) {
-    logErr(`Refusing download: invalid PANYAFORGE_REPO value ${JSON.stringify(REPO)}.`);
+  if (!isValidRepo(repo)) {
+    logErr(`Refusing download: invalid PANYAFORGE_REPO value ${JSON.stringify(repo)}.`);
     return null;
   }
-  const ext = IS_WIN ? 'zip' : 'tar.gz';
+  const ext = isWin ? 'zip' : 'tar.gz';
   const assetName = `panyaforge-${target}.${ext}`;
-  const releaseBase = `https://github.com/${REPO}/releases/download/v${VERSION}`;
+  const releaseBase = `https://github.com/${repo}/releases/download/v${version}`;
   const archiveUrl = `${releaseBase}/${assetName}`;
   const sumsUrl = `${releaseBase}/SHA256SUMS.txt`;
 
@@ -149,12 +250,12 @@ async function downloadPrebuiltBinary(destPath) {
   try {
     let sumsRes;
     try {
-      sumsRes = await fetch(sumsUrl, { redirect: 'follow' });
+      sumsRes = await fetchImpl(sumsUrl, { redirect: 'follow' });
     } catch {
       return null;
     }
     if (!sumsRes || !sumsRes.ok) {
-      logErr(`Refusing unverified binary download: SHA256SUMS.txt unavailable for v${VERSION}.`);
+      logErr(`Refusing unverified binary download: SHA256SUMS.txt unavailable for v${version}.`);
       return null;
     }
     const sumsMap = parseSha256Sums(await sumsRes.text());
@@ -166,7 +267,7 @@ async function downloadPrebuiltBinary(destPath) {
 
     let res;
     try {
-      res = await fetch(archiveUrl, { redirect: 'follow' });
+      res = await fetchImpl(archiveUrl, { redirect: 'follow' });
     } catch {
       return null;
     }
@@ -181,9 +282,20 @@ async function downloadPrebuiltBinary(destPath) {
     const archivePath = path.join(tmpDir, `panyaforge.${ext}`);
     fs.writeFileSync(archivePath, buf);
 
+    // Pre-validate archive entries BEFORE extraction to block tar-slip / zip-slip and symlink escapes.
+    if (isWin) {
+      if (!validateZipBuffer(buf)) {
+        logErr(`Refusing unsafe zip archive for ${assetName} (path traversal or symlink entry detected).`);
+        return null;
+      }
+    } else if (!validateTarArchive(archivePath)) {
+      logErr(`Refusing unsafe tar archive for ${assetName} (path traversal or symlink entry detected).`);
+      return null;
+    }
+
     const extractDir = path.join(tmpDir, 'out');
     fs.mkdirSync(extractDir, { recursive: true });
-    const extract = IS_WIN
+    const extract = isWin
       ? spawnSync(
           'powershell',
           [
@@ -197,10 +309,10 @@ async function downloadPrebuiltBinary(destPath) {
 
     if (extract.status !== 0) return null;
 
-    const extractedBin = findBinaryRecursive(extractDir);
+    const extractedBin = findBinaryRecursive(extractDir, binName);
     if (!extractedBin) return null;
 
-    // Guard against symlink/path traversal escapes outside the extraction directory.
+    // Defense-in-depth: also verify extracted binary realpath stays inside extractDir.
     const extractReal = fs.realpathSync(extractDir);
     const binReal = fs.realpathSync(extractedBin);
     const rel = path.relative(extractReal, binReal);
@@ -211,7 +323,7 @@ async function downloadPrebuiltBinary(destPath) {
 
     fs.mkdirSync(path.dirname(destPath), { recursive: true });
     fs.copyFileSync(binReal, destPath);
-    if (!IS_WIN) fs.chmodSync(destPath, 0o755);
+    if (!isWin) fs.chmodSync(destPath, 0o755);
     return destPath;
   } finally {
     try {
@@ -222,12 +334,13 @@ async function downloadPrebuiltBinary(destPath) {
   }
 }
 
-function findBinaryRecursive(dir) {
+function findBinaryRecursive(dir, binName = BIN_NAME) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) continue;
     const full = path.join(dir, entry.name);
-    if (entry.isFile() && entry.name === BIN_NAME) return full;
+    if (entry.isFile() && entry.name === binName) return full;
     if (entry.isDirectory()) {
-      const nested = findBinaryRecursive(full);
+      const nested = findBinaryRecursive(full, binName);
       if (nested) return nested;
     }
   }
@@ -280,11 +393,17 @@ module.exports = {
   PKG_ROOT,
   REPO,
   VERSION,
+  downloadPrebuiltBinary,
   ensureBinary,
   findExistingBinary,
   getTargetTriple,
+  isSafeArchiveEntry,
   isValidRepo,
   logErr,
   parseSha256Sums,
+  validateTarArchive,
+  validateTarEntries,
+  validateTarVerboseListing,
+  validateZipBuffer,
   verifyBufferSha256,
 };
