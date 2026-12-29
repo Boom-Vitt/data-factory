@@ -356,8 +356,10 @@ async fn overview(State(state): State<Arc<AppState>>) -> Result<Json<OverviewRes
 
 async fn run_collect(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Result<Json<CollectResponse>, ApiError> {
+    require_admin_or_local(auth.as_ref().map(|Extension(ctx)| ctx))?;
     let req: CollectRequest = parse_optional_json(&body)?;
     let home_override = validate_optional_path(req.home.as_deref(), "home")?;
 
@@ -379,8 +381,10 @@ async fn run_collect(
 
 async fn run_import(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     Json(req): Json<PathRequest>,
 ) -> Result<Json<ImportStats>, ApiError> {
+    require_admin_or_local(auth.as_ref().map(|Extension(ctx)| ctx))?;
     let file_path = validate_required_path(&req.path, "path")?;
     ensure_existing_file(&file_path, "import")?;
 
@@ -398,8 +402,10 @@ async fn run_import(
 
 async fn run_ocr(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     Json(req): Json<FolderRequest>,
 ) -> Result<Json<MediaIndexStats>, ApiError> {
+    require_admin_or_local(auth.as_ref().map(|Extension(ctx)| ctx))?;
     let folder = validate_required_path(&req.folder, "folder")?;
     ensure_existing_dir(&folder, "OCR")?;
 
@@ -417,8 +423,10 @@ async fn run_ocr(
 
 async fn run_asr(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     Json(req): Json<FolderRequest>,
 ) -> Result<Json<MediaIndexStats>, ApiError> {
+    require_admin_or_local(auth.as_ref().map(|Extension(ctx)| ctx))?;
     let folder = validate_required_path(&req.folder, "folder")?;
     ensure_existing_dir(&folder, "ASR")?;
 
@@ -507,8 +515,10 @@ async fn run_unified_search(
 
 async fn run_preprocess(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Result<Json<PreprocessReport>, ApiError> {
+    require_admin_or_local(auth.as_ref().map(|Extension(ctx)| ctx))?;
     let cfg: PreprocessConfig = parse_optional_json(&body)?;
     let paths = state.paths.clone();
 
@@ -522,7 +532,9 @@ async fn run_preprocess(
 
 async fn get_preprocess_report(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
 ) -> Result<Json<Value>, ApiError> {
+    require_admin_or_local(auth.as_ref().map(|Extension(ctx)| ctx))?;
     let paths = state.paths.clone();
     let report = run_blocking(move || Ok(preprocess::load_latest_report(&paths))).await?;
 
@@ -549,8 +561,10 @@ async fn get_preprocess_turn_kinds(
 
 async fn run_postprocess(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Result<Json<PostprocessReport>, ApiError> {
+    require_admin_or_local(auth.as_ref().map(|Extension(ctx)| ctx))?;
     let req: PostprocessRequest = parse_optional_json(&body)?;
     let input_path = validate_optional_path(req.input_path.as_deref(), "input_path")?;
 
@@ -571,7 +585,9 @@ async fn run_postprocess(
 
 async fn get_postprocess_report(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
 ) -> Result<Json<Value>, ApiError> {
+    require_admin_or_local(auth.as_ref().map(|Extension(ctx)| ctx))?;
     let paths = state.paths.clone();
     let report = run_blocking(move || Ok(postprocess::load_latest_report(&paths))).await?;
 
@@ -602,8 +618,10 @@ async fn preview_template(
 
 async fn run_eval(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     Json(req): Json<EvalRequest>,
 ) -> Result<Json<EvalReport>, ApiError> {
+    require_admin_or_local(auth.as_ref().map(|Extension(ctx)| ctx))?;
     validate_eval_samples(&req.samples)?;
 
     let paths = state.paths.clone();
@@ -617,8 +635,10 @@ async fn run_eval(
 
 async fn build_model_card(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     Json(req): Json<ModelCardRequest>,
 ) -> Result<Json<ModelCardResponse>, ApiError> {
+    require_admin_or_local(auth.as_ref().map(|Extension(ctx)| ctx))?;
     let (model_name, base_model) = validate_model_card_fields(&req.model_name, &req.base_model)?;
 
     let paths = state.paths.clone();
@@ -666,8 +686,10 @@ async fn build_model_card(
 }
 
 async fn inspect_checkpoint(
+    auth: Option<Extension<AuthContext>>,
     Json(req): Json<PathRequest>,
 ) -> Result<Json<CheckpointSummary>, ApiError> {
+    require_admin_or_local(auth.as_ref().map(|Extension(ctx)| ctx))?;
     let dir_path = validate_required_path(&req.path, "path")?;
     ensure_existing_dir(&dir_path, "checkpoint")?;
 
