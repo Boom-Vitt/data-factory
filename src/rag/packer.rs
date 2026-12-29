@@ -2029,11 +2029,7 @@ pub fn pack_stratified_context(
         } else {
             remaining_total
         };
-        let cap = if has_dead_end_warning {
-            budget_cap.max(effective_floor)
-        } else {
-            budget_cap.min(proportional_cap.max(effective_floor))
-        };
+        let cap = budget_cap.min(proportional_cap.max(effective_floor));
         remaining_total.min(cap.max(effective_floor.min(remaining_total)))
     };
 
