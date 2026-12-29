@@ -1,0 +1,28 @@
+name: Setup Rust toolchain & cache
+description: Shared Rust toolchain and Swatinem/rust-cache setup for PanyaForge CI and release builds
+
+inputs:
+  targets:
+    description: Optional comma-separated rustup targets (e.g. aarch64-apple-darwin)
+    required: false
+    default: ""
+  components:
+    description: Optional comma-separated rustup components (e.g. clippy)
+    required: false
+    default: ""
+  cache-key:
+    description: Optional Swatinem/rust-cache shared key prefix
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      with:
+        targets: ${{ inputs.targets }}
+        components: ${{ inputs.components }}
+
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      with:
+        shared-key: ${{ inputs.cache-key }}
