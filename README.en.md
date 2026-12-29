@@ -4,7 +4,7 @@
 
 [ไทย](README.md) · **English**
 
-[![test](https://github.com/Boom-Vitt/noseknows/actions/workflows/test.yml/badge.svg)](https://github.com/Boom-Vitt/noseknows/actions/workflows/test.yml)
+[![test](https://github.com/Boom-Vitt/panyaforge/actions/workflows/test.yml/badge.svg)](https://github.com/Boom-Vitt/panyaforge/actions/workflows/test.yml)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
 ![macOS, Linux, Windows](https://img.shields.io/badge/os-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)
 [![MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -13,7 +13,7 @@
 
 Tell one agent once and the others know it too. Each client's notes stay apart, and a fact that was replaced stops showing up in answers. All of it is plain `.md` files on your computer. Works with Claude Code, Codex, Gemini CLI, Claude desktop and anything else that speaks MCP.
 
-> **Powered by PanyaForge v5 Neuro-Hippocampal Edition (Phases 1–50)** — Pure-Rust local Second Brain, Hybrid RAG, Bi-Temporal GraphRAG & Neuro-Hippocampal Bipartite Dual-Graph, Universal MCP Hub (**62 MCP Tools · 31 Static Resources (+5 Templates) · 19 Prompts** across 12 local + 10 remote VPS AI clients), **6 Beyond-Paper OpenAI Proxy Models** (including `panyaforge-hippo` & `panyaforge-prospective`), and Fine-Tuning & Serving Foundry — 100% backward-compatible with NoseKnows and zero-dependency `factory.py`.
+> **Powered by PanyaForge `v0.3.0` (v5 Neuro-Hippocampal + Video-to-Skill Living Cortex)** — Pure-Rust local Second Brain, Hybrid RAG, Bi-Temporal GraphRAG & Neuro-Hippocampal Bipartite Dual-Graph, **Video-to-Skill Distillation** (**Paxa** `paxalabs/paxa-poopeyasr-50m` + `wayu-ai/wayu-paxa-ocr-zero` + Connected MCP/Local AI reuse + explicit MCP capability reporting), **Evidence-Gated Skill Levels (`Lv.0–Lv.3`)** with **Living Cortex 3D** visualization, Universal MCP Hub (**62 MCP Tools · 31 Static Resources (+5 Templates) · 19 Prompts** across 12 local + 10 remote VPS AI clients), **6 Beyond-Paper OpenAI Proxy Models**, and Fine-Tuning & Serving Foundry — 100% backward-compatible with NoseKnows and zero-dependency `factory.py`.
 
 <p align="center"><img src="assets/noseknows-demo.gif" alt="Simulated demo: Claude Code is told once that Birch deploys need approval. Codex then knows that rule without seeing another client's, and Gemini CLI answers with the current price, not the old one" width="100%"></p>
 
