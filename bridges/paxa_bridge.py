@@ -23,6 +23,8 @@ import importlib.util
 import json
 import mimetypes
 import os
+import re
+import secrets
 import sys
 import urllib.error
 import urllib.parse
@@ -32,6 +34,7 @@ from pathlib import Path
 DEFAULT_ASR_MODEL = "paxalabs/paxa-poopeyasr-50m"
 DEFAULT_OCR_MODEL = "wayu-ai/wayu-paxa-ocr-zero"
 TRUSTED_REMOTE_CODE_MODELS = {DEFAULT_ASR_MODEL}
+_REVISION_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
 
 def _validate_http_endpoint(raw_url: str, label: str) -> str:
@@ -44,8 +47,47 @@ def _validate_http_endpoint(raw_url: str, label: str) -> str:
     return cleaned
 
 
+def _validate_revision(revision: str | None) -> str | None:
+    if revision is None:
+        return None
+    cleaned = revision.strip()
+    if not cleaned:
+        return None
+    if cleaned in (".", "..") or ".." in cleaned or not _REVISION_RE.match(cleaned):
+        raise ValueError(f"invalid --revision value {cleaned!r}: expected commit SHA or ref without path separators")
+    return cleaned
+
+
+def _resolve_trust_remote_code(model: str, explicit_flag: bool = False) -> bool:
+    return (
+        bool(explicit_flag)
+        or os.environ.get("PANYAFORGE_PAXA_TRUST_REMOTE_CODE", "").strip() == "1"
+        or model in TRUSTED_REMOTE_CODE_MODELS
+    )
+
+
 def _sanitize_header_filename(name: str) -> str:
     return name.replace("\r", "").replace("\n", "").replace('"', "_").replace("\\", "_")
+
+
+def _safe_api_key_header() -> str | None:
+    api_key = os.environ.get("PANYAFORGE_PAXA_API_KEY", "").strip()
+    if not api_key:
+        return None
+    if any(ch in ("\r", "\n") or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in api_key):
+        raise ValueError("PANYAFORGE_PAXA_API_KEY must not contain control characters")
+    return f"Bearer {api_key}"
+
+
+class _SafeHttpRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validate_http_endpoint(newurl, "redirect target")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open_http(req: urllib.request.Request, timeout: int = 180):
+    opener = urllib.request.build_opener(_SafeHttpRedirectHandler())
+    return opener.open(req, timeout=timeout)
 
 
 def _has_pkg(name: str) -> bool:
@@ -63,6 +105,8 @@ def _fmt_ts(sec: float | None) -> str:
 def _cmd_check() -> int:
     asr_url = os.environ.get("PANYAFORGE_PAXA_ASR_URL", "").strip()
     ocr_url = os.environ.get("PANYAFORGE_PAXA_OCR_URL", "").strip()
+    if asr_url:
+        asr_url = _validate_http_endpoint(asr_url, "PANYAFORGE_PAXA_ASR_URL")
     if ocr_url:
         ocr_url = _validate_http_endpoint(ocr_url, "PANYAFORGE_PAXA_OCR_URL")
     has_tf = _has_pkg("transformers")
@@ -88,7 +132,7 @@ def _cmd_check() -> int:
 
 def _asr_via_openai_compat(wav_path: Path, endpoint: str, model: str) -> str:
     endpoint = _validate_http_endpoint(endpoint, "PANYAFORGE_PAXA_ASR_URL")
-    boundary = "----PanyaForgePaxaBoundary7e2c1a"
+    boundary = f"----PanyaForgePaxaBoundary{secrets.token_hex(12)}"
     audio_bytes = wav_path.read_bytes()
     safe_name = _sanitize_header_filename(wav_path.name)
     parts = [
@@ -108,11 +152,11 @@ def _asr_via_openai_compat(wav_path: Path, endpoint: str, model: str) -> str:
     if not url.endswith("/audio/transcriptions"):
         url = url + "/v1/audio/transcriptions" if not url.endswith("/v1") else url + "/audio/transcriptions"
     headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
-    api_key = os.environ.get("PANYAFORGE_PAXA_API_KEY", "").strip()
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
+    auth_header = _safe_api_key_header()
+    if auth_header:
+        headers["Authorization"] = auth_header
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=180) as resp:
+    with _open_http(req, timeout=180) as resp:
         raw = resp.read().decode("utf-8", errors="replace")
     try:
         data = json.loads(raw)
@@ -140,6 +184,8 @@ def _cmd_asr(
         print(f"error: audio file not found: {wav_path}", file=sys.stderr)
         return 2
 
+    pinned_rev = _validate_revision(revision or os.environ.get("PANYAFORGE_PAXA_ASR_REVISION"))
+
     endpoint = os.environ.get("PANYAFORGE_PAXA_ASR_URL", "").strip()
     if endpoint:
         print(_asr_via_openai_compat(wav_path, endpoint, model))
@@ -153,12 +199,7 @@ def _cmd_asr(
         )
         return 1
 
-    allow_remote_code = (
-        trust_remote_code
-        or os.environ.get("PANYAFORGE_PAXA_TRUST_REMOTE_CODE", "").strip() == "1"
-        or model in TRUSTED_REMOTE_CODE_MODELS
-    )
-    pinned_rev = (revision or os.environ.get("PANYAFORGE_PAXA_ASR_REVISION", "")).strip() or None
+    allow_remote_code = _resolve_trust_remote_code(model, explicit_flag=trust_remote_code)
 
     try:
         from transformers import pipeline  # type: ignore
@@ -222,11 +263,11 @@ def _ocr_via_openai_compat(image_path: Path, endpoint: str, model: str) -> str:
         ],
     }
     headers = {"Content-Type": "application/json"}
-    api_key = os.environ.get("PANYAFORGE_PAXA_API_KEY", "").strip()
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
+    auth_header = _safe_api_key_header()
+    if auth_header:
+        headers["Authorization"] = auth_header
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=180) as resp:
+    with _open_http(req, timeout=180) as resp:
         data = json.loads(resp.read().decode("utf-8", errors="replace"))
     choices = data.get("choices") or []
     if choices:
@@ -298,17 +339,21 @@ def main() -> int:
     p_ocr.add_argument("--model", default=DEFAULT_OCR_MODEL)
 
     args = parser.parse_args()
-    if args.cmd == "check":
-        return _cmd_check()
-    if args.cmd == "asr":
-        return _cmd_asr(
-            args.audio,
-            args.model,
-            revision=args.revision,
-            trust_remote_code=args.trust_remote_code,
-        )
-    if args.cmd == "ocr":
-        return _cmd_ocr(args.image, args.model)
+    try:
+        if args.cmd == "check":
+            return _cmd_check()
+        if args.cmd == "asr":
+            return _cmd_asr(
+                args.audio,
+                args.model,
+                revision=args.revision,
+                trust_remote_code=args.trust_remote_code,
+            )
+        if args.cmd == "ocr":
+            return _cmd_ocr(args.image, args.model)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     return 2
 
 

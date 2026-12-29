@@ -116,6 +116,24 @@ pub fn search_store(
     search_store_with_scopes(paths, query, source_filter, None, limit)
 }
 
+/// Scope-aware variant of [`search_store`]. When `allowed_scopes` is `Some(scopes)`,
+/// only sessions belonging to one of those scopes (case-insensitive) are returned.
+pub fn search_store_scoped(
+    paths: &StorePaths,
+    query: &str,
+    source_filter: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+    limit: usize,
+) -> Result<Vec<SearchHit>> {
+    match allowed_scopes {
+        None => search_store(paths, query, source_filter, limit),
+        Some(scopes) => {
+            let normalized = normalize_allowed_scopes(scopes);
+            search_store_with_scopes(paths, query, source_filter, Some(normalized.as_slice()), limit)
+        }
+    }
+}
+
 fn search_store_with_scopes(
     paths: &StorePaths,
     query: &str,
