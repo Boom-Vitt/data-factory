@@ -696,6 +696,7 @@ fn build_remember_request_for_draft(
         ttl_days: None,
         supersedes: None,
         metadata,
+        ..Default::default()
     }
 }
 
@@ -2082,6 +2083,7 @@ mod tests {
                 ttl_days: None,
                 supersedes: None,
                 metadata: BTreeMap::new(),
+                ..Default::default()
             },
         )
         .expect("seed english active memory");
@@ -2102,6 +2104,7 @@ mod tests {
                 ttl_days: None,
                 supersedes: None,
                 metadata: BTreeMap::new(),
+                ..Default::default()
             },
         )
         .expect("seed thai active memory");

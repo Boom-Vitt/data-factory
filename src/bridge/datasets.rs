@@ -4895,6 +4895,7 @@ mod tests {
                 supersedes: None,
                 content_hash: "hm1".to_string(),
                 metadata: BTreeMap::new(),
+                ..Default::default()
             },
             MemoryItem {
                 id: "m2".to_string(),
@@ -4915,6 +4916,7 @@ mod tests {
                 supersedes: None,
                 content_hash: "hm2".to_string(),
                 metadata: BTreeMap::new(),
+                ..Default::default()
             },
             MemoryItem {
                 id: "m3".to_string(),
@@ -4935,6 +4937,7 @@ mod tests {
                 supersedes: None,
                 content_hash: "hm3".to_string(),
                 metadata: BTreeMap::new(),
+                ..Default::default()
             },
             MemoryItem {
                 id: "m4".to_string(),
@@ -4955,6 +4958,7 @@ mod tests {
                 supersedes: None,
                 content_hash: "hm4".to_string(),
                 metadata: BTreeMap::new(),
+                ..Default::default()
             },
         ]
     }

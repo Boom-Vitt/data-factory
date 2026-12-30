@@ -244,6 +244,16 @@ pub fn contextualize_chunk_text(chunk: &BrainChunk) -> String {
         parts.push(format!("Tags: {}", unique_tags.join(", ")));
     }
 
+    let date_anchors = annotate_relative_date_anchors(&chunk.text, &chunk.created_at);
+    if !date_anchors.is_empty() {
+        let formatted: Vec<String> = date_anchors
+            .iter()
+            .take(6)
+            .map(|(cue, iso)| format!("{cue}={iso}"))
+            .collect();
+        parts.push(format!("Dates: {}", formatted.join(", ")));
+    }
+
     if parts.is_empty() {
         return chunk.text.clone();
     }
@@ -258,6 +268,205 @@ pub fn contextualize_chunk_text(chunk: &BrainChunk) -> String {
     }
 
     format!("{header}\n{}", chunk.text)
+}
+
+fn parse_reference_naive_date(reference_timestamp: &str) -> Option<chrono::NaiveDate> {
+    let trimmed = reference_timestamp.trim();
+    if trimmed.len() < 10 {
+        return None;
+    }
+    chrono::NaiveDate::parse_from_str(&trimmed[..10], "%Y-%m-%d").ok()
+}
+
+fn contains_ascii_phrase(haystack_lower: &str, phrase: &str) -> bool {
+    let mut start = 0usize;
+    while let Some(rel) = haystack_lower[start..].find(phrase) {
+        let idx = start + rel;
+        let end = idx + phrase.len();
+        let left_ok = idx == 0
+            || !haystack_lower[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        let right_ok = end == haystack_lower.len()
+            || !haystack_lower[end..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        if left_ok && right_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
+/// Non-destructive bilingual (EN + Thai) relative-time calendar anchor extractor
+/// (LongMemEval ICLR 2025 / SAG-Mem 2026).
+///
+/// Resolves relative temporal expressions against `reference_timestamp` (`YYYY-MM-DD...`)
+/// without altering the original wording. Returns deterministic `(cue, iso_date)` pairs.
+pub fn annotate_relative_date_anchors(
+    text: &str,
+    reference_timestamp: &str,
+) -> Vec<(String, String)> {
+    let Some(base_date) = parse_reference_naive_date(reference_timestamp) else {
+        return Vec::new();
+    };
+    let lower = text.to_ascii_lowercase();
+    let mut anchors: Vec<(String, String)> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    let mut push_anchor = |cue: &str, delta_days: i64| {
+        if let Some(d) = base_date.checked_add_signed(chrono::Duration::days(delta_days)) {
+            let iso = d.format("%Y-%m-%d").to_string();
+            let dedup_key = format!("{cue}={iso}");
+            if seen.insert(dedup_key) {
+                anchors.push((cue.to_string(), iso));
+            }
+        }
+    };
+
+    // English relative cues
+    for (phrase, delta) in [
+        ("day before yesterday", -2i64),
+        ("day after tomorrow", 2),
+        ("today", 0),
+        ("yesterday", -1),
+        ("tomorrow", 1),
+        ("last week", -7),
+        ("next week", 7),
+        ("last month", -30),
+        ("next month", 30),
+        ("last year", -365),
+        ("next year", 365),
+    ] {
+        if contains_ascii_phrase(&lower, phrase) {
+            push_anchor(phrase, delta);
+        }
+    }
+
+    // English "N days ago" / "N weeks ago" / "in N days"
+    let words: Vec<&str> = lower.split_whitespace().collect();
+    for win in words.windows(3) {
+        let num_str = win[0].trim_matches(|c: char| !c.is_ascii_digit());
+        if let Ok(n) = num_str.parse::<i64>() {
+            if (1..=3650).contains(&n) {
+                let unit = win[1].trim_matches(|c: char| !c.is_ascii_alphabetic());
+                let suffix = win[2].trim_matches(|c: char| !c.is_ascii_alphabetic());
+                if suffix == "ago" {
+                    if unit == "day" || unit == "days" {
+                        push_anchor(&format!("{n}_days_ago"), -n);
+                    } else if unit == "week" || unit == "weeks" {
+                        push_anchor(&format!("{n}_weeks_ago"), -(n * 7));
+                    }
+                }
+            }
+        }
+        let lead = win[0].trim_matches(|c: char| !c.is_ascii_alphabetic());
+        if lead == "in" {
+            let mid = win[1].trim_matches(|c: char| !c.is_ascii_digit());
+            let unit = win[2].trim_matches(|c: char| !c.is_ascii_alphabetic());
+            if let Ok(n) = mid.parse::<i64>() {
+                if (1..=3650).contains(&n) {
+                    if unit == "day" || unit == "days" {
+                        push_anchor(&format!("in_{n}_days"), n);
+                    } else if unit == "week" || unit == "weeks" {
+                        push_anchor(&format!("in_{n}_weeks"), n * 7);
+                    }
+                }
+            }
+        }
+    }
+
+    // Thai relative cues
+    for (phrase, delta) in [
+        ("เมื่อวานซืน", -2i64),
+        ("มะรืนนี้", 2),
+        ("มะรืน", 2),
+        ("วันนี้", 0),
+        ("เมื่อวานนี้", -1),
+        ("เมื่อวาน", -1),
+        ("พรุ่งนี้", 1),
+        ("สัปดาห์ที่แล้ว", -7),
+        ("อาทิตย์ที่แล้ว", -7),
+        ("สัปดาห์หน้า", 7),
+        ("เดือนที่แล้ว", -30),
+        ("เดือนหน้า", 30),
+        ("ปีที่แล้ว", -365),
+        ("ปีหน้า", 365),
+    ] {
+        if text.contains(phrase) {
+            push_anchor(phrase, delta);
+        }
+    }
+
+    // Thai "<N> วันที่แล้ว" / "<N> วันก่อน" / "<N> สัปดาห์ที่แล้ว"
+    for (marker, mult) in [
+        ("วันที่แล้ว", 1i64),
+        ("วันก่อน", 1),
+        ("สัปดาห์ที่แล้ว", 7),
+        ("อาทิตย์ที่แล้ว", 7),
+    ] {
+        let mut search_from = 0usize;
+        while let Some(rel) = text[search_from..].find(marker) {
+            let pos = search_from + rel;
+            let prefix = text[..pos].trim_end();
+            let digits: String = prefix
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            if let Ok(n) = digits.parse::<i64>() {
+                if (1..=3650).contains(&n) {
+                    push_anchor(&format!("{n}_{marker}"), -(n * mult));
+                }
+            }
+            search_from = pos + marker.len();
+        }
+    }
+
+    // Thai Buddhist Era ("พ.ศ. 2569" / "พ.ศ.2569") -> Gregorian year anchor ("2026")
+    let mut be_search = 0usize;
+    while let Some(rel) = text[be_search..].find("พ.ศ.") {
+        let after = be_search + rel + "พ.ศ.".len();
+        let rest = text[after..].trim_start();
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.len() == 4 {
+            if let Ok(be_year) = digits.parse::<i32>() {
+                if (2400..=2700).contains(&be_year) {
+                    let ce_year = be_year - 543;
+                    let cue = format!("พ.ศ.{be_year}");
+                    let iso = ce_year.to_string();
+                    let dedup_key = format!("{cue}={iso}");
+                    if seen.insert(dedup_key) {
+                        anchors.push((cue, iso));
+                    }
+                }
+            }
+        }
+        be_search = after;
+    }
+
+    anchors
+}
+
+/// Returns `text` verbatim, appending a compact `[date_anchors: ...]` footer ONLY when
+/// relative temporal cues resolve against `reference_timestamp`.
+pub fn append_calendar_anchors_non_destructive(text: &str, reference_timestamp: &str) -> String {
+    let anchors = annotate_relative_date_anchors(text, reference_timestamp);
+    if anchors.is_empty() {
+        return text.to_string();
+    }
+    let joined: Vec<String> = anchors
+        .into_iter()
+        .take(6)
+        .map(|(cue, iso)| format!("{cue}={iso}"))
+        .collect();
+    format!("{text}\n[date_anchors: {}]", joined.join(", "))
 }
 
 fn clean_header_value(raw: &str) -> String {
@@ -2625,12 +2834,242 @@ fn format_turn_section(turns: &[SessionTurn]) -> String {
     }
 }
 
+/// Topic-coherent conversation segment produced by SeCom-inspired Bilingual TextTiling.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TopicSegment {
+    pub segment_index: usize,
+    pub turn_start: usize,
+    pub turn_end: usize,
+    pub section: String,
+    pub text: String,
+    pub token_estimate: usize,
+    pub intra_coherence: f64,
+}
+
+fn extract_turn_topic_bag(text: &str) -> std::collections::HashMap<String, f64> {
+    let mut bag: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+    for raw in text.split(|c: char| !c.is_alphanumeric() && c != '_') {
+        let tok = raw.trim().to_ascii_lowercase();
+        let len = tok.chars().count();
+        if len < 3 {
+            continue;
+        }
+        if tok.is_ascii() {
+            if matches!(
+                tok.as_str(),
+                "user"
+                    | "assistant"
+                    | "system"
+                    | "tool"
+                    | "turn"
+                    | "the"
+                    | "and"
+                    | "for"
+                    | "with"
+                    | "that"
+                    | "this"
+                    | "from"
+                    | "what"
+                    | "how"
+                    | "why"
+                    | "are"
+                    | "was"
+                    | "please"
+                    | "thanks"
+                    | "sure"
+                    | "here"
+                    | "about"
+            ) {
+                continue;
+            }
+            *bag.entry(tok).or_insert(0.0) += 1.0;
+        } else {
+            let chars: Vec<char> = tok.chars().collect();
+            if chars.iter().any(|c| ('\u{0E00}'..='\u{0E7F}').contains(c)) && chars.len() >= 3 {
+                for w in chars.windows(3) {
+                    let tri: String = w.iter().collect();
+                    *bag.entry(tri).or_insert(0.0) += 1.0;
+                }
+            }
+            *bag.entry(tok).or_insert(0.0) += 1.0;
+        }
+    }
+    bag
+}
+
+fn cosine_sim_bags(
+    a: &std::collections::HashMap<String, f64>,
+    b: &std::collections::HashMap<String, f64>,
+) -> f64 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let mut dot = 0.0;
+    let mut norm_a = 0.0;
+    let mut norm_b = 0.0;
+    for (k, va) in a {
+        norm_a += va * va;
+        if let Some(vb) = b.get(k) {
+            dot += va * vb;
+        }
+    }
+    for vb in b.values() {
+        norm_b += vb * vb;
+    }
+    if norm_a == 0.0 || norm_b == 0.0 {
+        0.0
+    } else {
+        (dot / (norm_a.sqrt() * norm_b.sqrt())).clamp(0.0, 1.0)
+    }
+}
+
+fn merge_turn_bags(
+    bags: &[std::collections::HashMap<String, f64>],
+) -> std::collections::HashMap<String, f64> {
+    let mut merged = std::collections::HashMap::new();
+    for bag in bags {
+        for (k, v) in bag {
+            *merged.entry(k.clone()).or_insert(0.0) += *v;
+        }
+    }
+    merged
+}
+
+/// Detects sharp topic-shift turn indices (`boundary_before_turn`) using Bilingual TextTiling
+/// (sliding-window cosine valleys + depth scores, inspired by SeCom ICLR 2025).
+fn detect_topic_shift_boundaries(
+    content: &str,
+    turns: &[SessionTurn],
+) -> std::collections::HashSet<usize> {
+    let mut boundaries = std::collections::HashSet::new();
+    if turns.len() < 4 {
+        return boundaries;
+    }
+
+    let bags: Vec<std::collections::HashMap<String, f64>> = turns
+        .iter()
+        .map(|t| extract_turn_topic_bag(&content[t.byte_start..t.byte_end]))
+        .collect();
+
+    // Compute boundary similarity s[i] between left window [i-w..i] and right window [i..i+w]
+    // for candidate split points i in 2..=turns.len()-2 (keeping >=2 turns per topic segment).
+    let win = 2usize;
+    let mut sims: Vec<(usize, f64)> = Vec::new();
+    for split_i in 2..=(turns.len() - 2) {
+        let left_start = split_i.saturating_sub(win);
+        let right_end = (split_i + win).min(turns.len());
+        let left_bag = merge_turn_bags(&bags[left_start..split_i]);
+        let right_bag = merge_turn_bags(&bags[split_i..right_end]);
+        let sim = cosine_sim_bags(&left_bag, &right_bag);
+        sims.push((split_i, sim));
+    }
+
+    if sims.is_empty() {
+        return boundaries;
+    }
+
+    // Compute TextTiling depth scores at local valleys, plus absolute near-disjoint cutoff.
+    let mut last_split = 0usize;
+    for idx in 0..sims.len() {
+        let (split_i, s_cur) = sims[idx];
+        if split_i.saturating_sub(last_split) < 2 {
+            continue;
+        }
+        let left_peak = sims[..=idx]
+            .iter()
+            .rev()
+            .take_while(|(_, s)| *s >= s_cur - 1e-9)
+            .map(|(_, s)| *s)
+            .fold(s_cur, f64::max);
+        let right_peak = sims[idx..]
+            .iter()
+            .take_while(|(_, s)| *s >= s_cur - 1e-9)
+            .map(|(_, s)| *s)
+            .fold(s_cur, f64::max);
+        let depth = 0.5 * ((left_peak - s_cur) + (right_peak - s_cur));
+
+        let direct_pair_sim = cosine_sim_bags(&bags[split_i - 1], &bags[split_i]);
+        let seg_tokens = estimate_tokens(&content[turns[last_split].byte_start..turns[split_i - 1].byte_end]);
+
+        // Split only on genuine topic shifts: low cross-window similarity + valley depth (or disjoint direct turns).
+        if seg_tokens >= 24 && ((s_cur <= 0.14 && direct_pair_sim <= 0.10) || (depth >= 0.22 && s_cur <= 0.22)) {
+            boundaries.insert(split_i);
+            last_split = split_i;
+        }
+    }
+
+    boundaries
+}
+
+/// Public SeCom-inspired Bilingual TextTiling conversation segmenter.
+///
+/// Splits a multi-turn session transcript at detected topic-shift boundaries while respecting
+/// `max_tokens`, returning segments with intra-segment lexical coherence metrics.
+pub fn segment_session_by_topic(
+    content: &str,
+    max_tokens: usize,
+    overlap_tokens: usize,
+) -> Vec<TopicSegment> {
+    let max_tok = if max_tokens == 0 {
+        DEFAULT_CHUNK_TOKENS
+    } else {
+        max_tokens
+    };
+    let turns = parse_session_turns(content);
+    let spans = chunk_session(content, max_tok, overlap_tokens);
+    let mut segments = Vec::with_capacity(spans.len());
+
+    for (seg_idx, span) in spans.into_iter().enumerate() {
+        let Some((s, e)) = trim_byte_span(content, span.byte_start, span.byte_end) else {
+            continue;
+        };
+        let seg_text = content[s..e].to_string();
+        let seg_turns: Vec<&SessionTurn> = turns
+            .iter()
+            .filter(|t| t.byte_start >= span.byte_start && t.byte_end <= span.byte_end)
+            .collect();
+        let turn_start = seg_turns.first().map(|t| t.turn_number).unwrap_or(seg_idx + 1);
+        let turn_end = seg_turns.last().map(|t| t.turn_number).unwrap_or(turn_start);
+
+        let intra_coherence = if seg_turns.len() >= 2 {
+            let mut sum = 0.0;
+            let mut cnt = 0usize;
+            for pair in seg_turns.windows(2) {
+                let ba = extract_turn_topic_bag(&content[pair[0].byte_start..pair[0].byte_end]);
+                let bb = extract_turn_topic_bag(&content[pair[1].byte_start..pair[1].byte_end]);
+                sum += cosine_sim_bags(&ba, &bb);
+                cnt += 1;
+            }
+            if cnt > 0 {
+                (sum / cnt as f64 * 1000.0).round() / 1000.0
+            } else {
+                1.0
+            }
+        } else {
+            1.0
+        };
+
+        segments.push(TopicSegment {
+            segment_index: seg_idx,
+            turn_start,
+            turn_end,
+            section: span.section,
+            token_estimate: estimate_tokens(&seg_text),
+            text: seg_text,
+            intra_coherence,
+        });
+    }
+    segments
+}
+
 fn chunk_session(content: &str, max_tokens: usize, overlap_tokens: usize) -> Vec<RawSpan> {
     let turns = parse_session_turns(content);
     let has_roles = turns.iter().any(|t| t.turn_number > 0);
     if !has_roles {
         return chunk_general(content, max_tokens, overlap_tokens);
     }
+
+    let topic_boundaries = detect_topic_shift_boundaries(content, &turns);
 
     let mut out = Vec::new();
     let mut group_start: Option<usize> = None;
@@ -2644,7 +3083,8 @@ fn chunk_session(content: &str, max_tokens: usize, overlap_tokens: usize) -> Vec
 
         if let Some(gs) = group_start {
             let gs_byte = turns[gs].byte_start;
-            if estimate_tokens(&content[gs_byte..t_end]) <= max_tokens {
+            let hit_topic_boundary = topic_boundaries.contains(&i);
+            if !hit_topic_boundary && estimate_tokens(&content[gs_byte..t_end]) <= max_tokens {
                 group_end = i;
                 continue;
             }
@@ -2659,9 +3099,14 @@ fn chunk_session(content: &str, max_tokens: usize, overlap_tokens: usize) -> Vec
 
         if estimate_tokens(&content[t_start..t_end]) <= max_tokens {
             // Optional whole-turn overlap when previous turn fits within overlap_tokens
-            // without ever cutting mid-message.
+            // without ever cutting mid-message (skipped across detected topic boundaries).
             let mut next_start = i;
-            if overlap_tokens > 0 && i > 0 && prev_group_start.is_some_and(|pgs| pgs < i - 1) {
+            let crossed_topic = topic_boundaries.contains(&i);
+            if !crossed_topic
+                && overlap_tokens > 0
+                && i > 0
+                && prev_group_start.is_some_and(|pgs| pgs < i - 1)
+            {
                 let prev = &turns[i - 1];
                 let prev_tok = estimate_tokens(&content[prev.byte_start..prev.byte_end]);
                 if prev_tok <= overlap_tokens
@@ -3684,6 +4129,7 @@ Assistant: Combine BM25 with cosine similarity using Reciprocal Rank Fusion for 
             supersedes: None,
             content_hash: String::new(),
             metadata: BTreeMap::new(),
+            ..Default::default()
         };
 
         let chunk = chunk_memory(&item);

@@ -22,8 +22,16 @@ pub mod verifier;
 pub mod wave2_ppr;
 
 pub use budget::{
-    pack_adaptive_budget_scoped, recommended_strata_weights, BudgetPackRequest,
-    BudgetPackedResult, StratumAllocation,
+    clear_stratified_session_cache, collect_stratum0_items,
+    evict_memory_ids_from_stratified_sessions, pack_adaptive_budget_scoped,
+    pack_stratified_budget_scoped, pack_stratified_budget_with_session_scoped,
+    recommended_strata_weights, BudgetPackRequest, BudgetPackedResult, StratifiedBudgetRequest,
+    StratifiedBudgetResult, StratumAllocation,
+};
+pub use packer::{
+    common_prefix_bytes, format_anthropic_cached_system_blocks, pack_stratified_context,
+    HotDeltaItem, StratifiedPackConfig, StratifiedPackedContext, Stratum0Item, WorkingMemoryEntry,
+    WorkingMemorySession, KV_CACHE_BOUNDARY_MARKER,
 };
 pub use planner::{
     decompose_query, extract_prf_bridge_terms, retrieve_agentic_multihop, AgenticRagRequest,
@@ -45,7 +53,7 @@ pub use reranker::{
     maxsim_token_score, proximity_span_score, rerank_hits_maxsim, RerankConfig, RerankResult,
     RerankSignal,
 };
-pub use retriever::QueryIntent;
+pub use retriever::{calibrate_retrieval_evidence, QueryIntent};
 pub use sufficiency::{
     assess_evidence_sufficiency, extract_missing_bridge_terms, extract_query_facets,
 };
@@ -962,6 +970,7 @@ fn query_graph_as_rag_scoped(
         None => graph_resp.supporting_chunks,
     };
     let total_candidates = hits.len();
+    let calibration = Some(retriever::calibrate_retrieval_evidence(&req.query, &hits));
 
     Ok(RagQueryResponse {
         query: req.query.clone(),
@@ -970,6 +979,7 @@ fn query_graph_as_rag_scoped(
         packed_context: graph_resp.packed_context,
         total_candidates,
         elapsed_ms: graph_resp.elapsed_ms,
+        calibration,
     })
 }
 

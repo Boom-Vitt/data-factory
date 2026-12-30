@@ -3394,6 +3394,7 @@ mod tests {
                 supersedes: None,
                 content_hash: format!("hash-{idx:04}"),
                 metadata: BTreeMap::new(),
+                ..Default::default()
             };
             bulk_jsonl.push_str(&serde_json::to_string(&item).unwrap());
             bulk_jsonl.push('\n');
@@ -3476,6 +3477,7 @@ mod tests {
             supersedes: None,
             content_hash: "hash-sec-1".to_string(),
             metadata: BTreeMap::new(),
+            ..Default::default()
         };
         let sec_mem_line = format!("{}\n", serde_json::to_string(&secret_mem).unwrap());
         atomic_write(&brain::memory::memories_file(&paths), sec_mem_line.as_bytes()).unwrap();
@@ -5972,6 +5974,7 @@ mod tests {
             supersedes: None,
             content_hash: "hash-guardrail-sec-1".to_string(),
             metadata: BTreeMap::new(),
+            ..Default::default()
         };
         let mut raw_jsonl =
             std::fs::read_to_string(brain::memory::memories_file(&paths)).unwrap_or_default();
@@ -6167,6 +6170,7 @@ mod tests {
             supersedes: None,
             content_hash: "hash-wf-sec-1".to_string(),
             metadata: BTreeMap::new(),
+            ..Default::default()
         };
         let mut raw_jsonl =
             std::fs::read_to_string(brain::memory::memories_file(&paths)).unwrap_or_default();

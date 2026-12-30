@@ -562,6 +562,7 @@ fn e2e_memory_lifecycle_supersede_conflicts_backup_and_forget_sync() {
             tags: Some(vec!["storage".to_string(), "sqlite".to_string()]),
             importance: Some(0.85),
             pinned: Some(true),
+            ..Default::default()
         },
     )
     .expect("update_memory v1")
