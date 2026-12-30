@@ -72,9 +72,9 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/deploy/saved", get(get_deploy_saved))
         .route("/api/deploy/serve", post(post_deploy_serve))
         .route("/api/deploy/serves", get(get_deploy_serves))
-        .route("/api/deploy/serves/:id/stop", post(post_deploy_serve_stop))
-        .route("/api/deploy/serves/:id/logs", get(get_deploy_serve_logs))
-        .route("/api/deploy/serves/:id/health", get(get_deploy_serve_health))
+        .route("/api/deploy/serves/{id}/stop", post(post_deploy_serve_stop))
+        .route("/api/deploy/serves/{id}/logs", get(get_deploy_serve_logs))
+        .route("/api/deploy/serves/{id}/health", get(get_deploy_serve_health))
 }
 
 fn require_admin_auth(auth: Option<&Extension<AuthContext>>) -> Result<(), ApiError> {

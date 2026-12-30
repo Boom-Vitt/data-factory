@@ -202,7 +202,8 @@ fn test_every_js_api_endpoint_exists_in_rust_server() {
 
     // 1. Collect all registered /api/... routes from src/server/*.rs
     let route_re = Regex::new(r#"\.route\(\s*"(/api/[^"]+)""#).expect("compile server route regex");
-    let param_re = Regex::new(r":[A-Za-z0-9_]+").expect("compile route param regex");
+    let param_re =
+        Regex::new(r"(?::[A-Za-z0-9_]+|\{\*?[A-Za-z0-9_]+\})").expect("compile route param regex");
 
     let server_files = collect_files_with_ext(&server_dir, "rs");
     assert!(
@@ -307,7 +308,7 @@ fn test_every_js_api_endpoint_exists_in_rust_server() {
             server_routes.iter().any(|route| {
                 route
                     .strip_prefix(endpoint.as_str())
-                    .is_some_and(|rest| rest.starts_with(':'))
+                    .is_some_and(|rest| rest.starts_with(':') || rest.starts_with('{'))
             })
         } else {
             server_routes.contains(endpoint)
