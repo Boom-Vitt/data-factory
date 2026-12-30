@@ -2866,6 +2866,8 @@ fn parse_remember_request(args: &Map<String, Value>) -> Result<RememberRequest, 
         benchmark_delta,
         concept_edges,
         surprise_gate,
+        valid_from: None,
+        valid_until: None,
     })
 }
 
@@ -3319,6 +3321,7 @@ fn handle_brain_recall(
         pinned_only,
         top_k,
         include_expired,
+        as_of: None,
     };
 
     let hits = crate::brain::memory::recall_scoped(paths, &query, auth.allowed_scopes())
@@ -3565,6 +3568,8 @@ fn handle_brain_update(
             falsified_reason,
             benchmark_delta,
             concept_edges,
+            valid_from: None,
+            valid_until: None,
         };
         let patched = crate::brain::memory::update_memory(paths, id, patch)
             .map_err(|e| format!("update memory failed: {e}"))?;

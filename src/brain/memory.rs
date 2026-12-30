@@ -70,6 +70,10 @@ pub struct UpdateMemoryRequest {
     pub benchmark_delta: Option<String>,
     #[serde(default)]
     pub concept_edges: Option<Vec<ConceptEdge>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<String>,
 }
 
 /// Outcome of Surprise-Gated & Information-Gain memory admission.
@@ -673,6 +677,8 @@ fn validate_remember_request(req: &RememberRequest) -> Result<()> {
             bail!("ttl_days must be at most {MAX_TTL_DAYS}, got {days}");
         }
     }
+    validate_optional_temporal_timestamp(req.valid_from.as_deref(), "valid_from")?;
+    validate_optional_temporal_timestamp(req.valid_until.as_deref(), "valid_until")?;
     Ok(())
 }
 
@@ -716,6 +722,10 @@ fn apply_remember_request_inner(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(crate::redact::redact);
+    let valid_from =
+        validate_optional_temporal_timestamp(req.valid_from.as_deref(), "valid_from")?;
+    let valid_until =
+        validate_optional_temporal_timestamp(req.valid_until.as_deref(), "valid_until")?;
     let importance_opt = req.importance.map(sanitize_importance);
     let mut redacted_metadata: BTreeMap<String, String> = req
         .metadata
@@ -782,6 +792,13 @@ fn apply_remember_request_inner(
         }
         if let Some(exp) = expires_at {
             existing.expires_at = Some(exp);
+        }
+        if let Some(vf) = valid_from {
+            existing.valid_from = Some(vf);
+        }
+        if let Some(vu) = valid_until {
+            existing.valid_until = Some(vu);
+            existing.metadata.remove("valid_until_auto_stamped_by");
         }
         if let Some(agent) = explicit_source_agent {
             existing.source_agent = agent;
@@ -922,7 +939,7 @@ fn apply_remember_request_inner(
         importance: final_importance,
         pinned: req.pinned,
         created_at: now_str.clone(),
-        updated_at: now_str,
+        updated_at: now_str.clone(),
         last_accessed_at: None,
         access_count: 0,
         expires_at,
@@ -937,6 +954,8 @@ fn apply_remember_request_inner(
         dependency_key: None,
         repair_state: RepairState::Fresh,
         stale_reasons: Vec::new(),
+        valid_from,
+        valid_until,
     };
     let mut item = item;
     if should_track_dependencies(&item) {
@@ -946,6 +965,7 @@ fn apply_remember_request_inner(
     let new_ns = item.namespace.clone();
     let is_rule = is_standing_rule_item(&item);
     let superseded_id = item.supersedes.clone();
+    let supersede_cutoff = item.valid_from.clone().unwrap_or(now_str);
 
     items.push(item);
     let idx = items.len() - 1;
@@ -953,6 +973,13 @@ fn apply_remember_request_inner(
         cascade_invalidation_for_changed_id(items, &new_id, &new_ns, false, true);
     }
     if let Some(sup_id) = superseded_id.as_deref() {
+        for old in items.iter_mut() {
+            if old.id == sup_id && old.valid_until.is_none() {
+                old.valid_until = Some(supersede_cutoff.clone());
+                old.metadata
+                    .insert("valid_until_auto_stamped_by".to_string(), new_id.clone());
+            }
+        }
         cascade_invalidation_for_changed_id(items, sup_id, &new_ns, false, false);
     }
     Ok((idx, action, assessment, salience_boost_applied))
@@ -993,6 +1020,19 @@ fn recall_inner(
         bail!("namespace '{ns}' is outside allowed scopes");
     }
 
+    let as_of_dt = match query
+        .as_of
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(
+            parse_temporal_timestamp(raw)
+                .ok_or_else(|| anyhow::anyhow!("invalid as_of timestamp '{raw}'"))?,
+        ),
+        None => None,
+    };
+
     let items = load_all_memories(paths)?;
     if items.is_empty() {
         return Ok(Vec::new());
@@ -1000,6 +1040,7 @@ fn recall_inner(
 
     let now = Utc::now();
     let now_str = now.to_rfc3339();
+    let eval_time = as_of_dt.unwrap_or(now);
     let agent_filter = query
         .source_agent
         .as_deref()
@@ -1010,8 +1051,14 @@ fn recall_inner(
     let normalized_query = normalize_for_match(&query.query);
     let query_phrase = normalized_query.trim();
     let query_tokens = unique_tokens(query_phrase);
-    let has_text_query = !query_tokens.is_empty();
+    let xl_query_tags = crate::rag::crosslingual::extract_crosslingual_concept_tags(&query.query);
+    let has_text_query = !query_tokens.is_empty() || !xl_query_tags.is_empty();
     let superseded_ids = collect_superseded_ids(&items);
+    let superseded_at = if as_of_dt.is_some() {
+        collect_superseded_cutoffs(&items)
+    } else {
+        HashMap::new()
+    };
 
     let mut scored: Vec<(usize, f64, Vec<String>)> = Vec::new();
 
@@ -1019,11 +1066,26 @@ fn recall_inner(
         if !scope_allows_namespace(allowed_scopes, &item.namespace) {
             continue;
         }
-        if !query.include_expired && is_expired(item, now) {
-            continue;
-        }
-        if superseded_ids.contains(item.id.as_str()) {
-            continue;
+        if let Some(as_of) = as_of_dt {
+            if !query.include_expired && is_expired(item, as_of) {
+                continue;
+            }
+            if !is_valid_at(item, as_of, &superseded_ids, &superseded_at) {
+                continue;
+            }
+        } else {
+            if !query.include_expired && is_expired(item, now) {
+                continue;
+            }
+            if !query.include_expired && is_temporally_ended(item, now) {
+                continue;
+            }
+            if is_temporally_future(item, now) {
+                continue;
+            }
+            if superseded_ids.contains(item.id.as_str()) {
+                continue;
+            }
         }
         if ns_filter.is_some_and(|ns| !item.namespace.eq_ignore_ascii_case(ns)) {
             continue;
@@ -1046,7 +1108,7 @@ fn recall_inner(
         }
 
         let importance = f64::from(sanitize_importance(item.importance));
-        let decay_multiplier = recency_decay_multiplier(item, now);
+        let decay_multiplier = recency_decay_multiplier(item, eval_time);
         let pinned_bonus = if item.pinned { 2.0 } else { 0.0 };
 
         if !has_text_query {
@@ -1055,7 +1117,8 @@ fn recall_inner(
             continue;
         }
 
-        let (lexical, matched_terms) = score_lexical(item, query_phrase, &query_tokens);
+        let (lexical, matched_terms) =
+            score_lexical(item, query_phrase, &query_tokens, &xl_query_tags);
         if lexical <= 0.0 {
             continue;
         }
@@ -1151,6 +1214,16 @@ pub fn forget(paths: &StorePaths, id: &str) -> Result<bool> {
     if items.len() == before {
         return Ok(false);
     }
+    for item in &mut items {
+        if item
+            .metadata
+            .get("valid_until_auto_stamped_by")
+            .is_some_and(|by| by == target)
+        {
+            item.valid_until = None;
+            item.metadata.remove("valid_until_auto_stamped_by");
+        }
+    }
     if let Some(ns) = removed_ns.as_deref() {
         cascade_invalidation_for_changed_id(&mut items, target, ns, true, false);
     }
@@ -1210,6 +1283,16 @@ pub fn update_memory(
         .tags
         .as_deref()
         .map(validate_and_normalize_tags)
+        .transpose()?;
+    let new_valid_from = patch
+        .valid_from
+        .as_deref()
+        .map(|raw| validate_optional_temporal_timestamp(Some(raw), "valid_from"))
+        .transpose()?;
+    let new_valid_until = patch
+        .valid_until
+        .as_deref()
+        .map(|raw| validate_optional_temporal_timestamp(Some(raw), "valid_until"))
         .transpose()?;
 
     let content_changed = new_content
@@ -1276,6 +1359,13 @@ pub fn update_memory(
         }
         if let Some(edges) = patch.concept_edges {
             item.concept_edges = sanitize_concept_edges(&edges);
+        }
+        if let Some(vf_opt) = new_valid_from {
+            item.valid_from = vf_opt;
+        }
+        if let Some(vu_opt) = new_valid_until {
+            item.valid_until = vu_opt;
+            item.metadata.remove("valid_until_auto_stamped_by");
         }
 
         item.updated_at = Utc::now().to_rfc3339();
@@ -2949,6 +3039,124 @@ fn merge_tags(target: &mut Vec<String>, incoming: &[String]) {
     }
 }
 
+fn parse_temporal_timestamp(raw: &str) -> Option<DateTime<Utc>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return Some(dt.with_timezone(&Utc));
+    }
+    if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S") {
+        return Some(ndt.and_utc());
+    }
+    if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S") {
+        return Some(ndt.and_utc());
+    }
+    if let Ok(date) = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
+        return date.and_hms_opt(0, 0, 0).map(|ndt| ndt.and_utc());
+    }
+    None
+}
+
+fn validate_optional_temporal_timestamp(
+    raw: Option<&str>,
+    field_name: &str,
+) -> Result<Option<String>> {
+    let Some(value) = raw else {
+        return Ok(None);
+    };
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if parse_temporal_timestamp(trimmed).is_none() {
+        bail!("invalid {field_name} timestamp '{trimmed}': expected RFC-3339 or YYYY-MM-DD");
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+fn collect_superseded_cutoffs(items: &[MemoryItem]) -> HashMap<&str, Option<DateTime<Utc>>> {
+    let mut cutoffs: HashMap<&str, Option<DateTime<Utc>>> = HashMap::new();
+    for item in items {
+        let Some(target) = item.supersedes.as_deref().map(str::trim) else {
+            continue;
+        };
+        if target.is_empty() || target == item.id {
+            continue;
+        }
+        let replacement_start = item
+            .valid_from
+            .as_deref()
+            .and_then(parse_temporal_timestamp)
+            .or_else(|| parse_temporal_timestamp(&item.created_at));
+        cutoffs
+            .entry(target)
+            .and_modify(|existing| match (*existing, replacement_start) {
+                (Some(prev), Some(cand)) if cand < prev => *existing = Some(cand),
+                (None, Some(cand)) => *existing = Some(cand),
+                _ => {}
+            })
+            .or_insert(replacement_start);
+    }
+    cutoffs
+}
+
+fn is_temporally_ended(item: &MemoryItem, now: DateTime<Utc>) -> bool {
+    item.valid_until
+        .as_deref()
+        .and_then(parse_temporal_timestamp)
+        .is_some_and(|until| until <= now)
+}
+
+fn is_temporally_future(item: &MemoryItem, now: DateTime<Utc>) -> bool {
+    item.valid_from
+        .as_deref()
+        .and_then(parse_temporal_timestamp)
+        .is_some_and(|from| from > now)
+}
+
+fn is_valid_at(
+    item: &MemoryItem,
+    as_of: DateTime<Utc>,
+    superseded_ids: &HashSet<String>,
+    superseded_at: &HashMap<&str, Option<DateTime<Utc>>>,
+) -> bool {
+    let effective_start = item
+        .valid_from
+        .as_deref()
+        .and_then(parse_temporal_timestamp)
+        .or_else(|| parse_temporal_timestamp(&item.created_at));
+    if let Some(start) = effective_start {
+        if start > as_of {
+            return false;
+        }
+    }
+
+    let effective_end = item
+        .valid_until
+        .as_deref()
+        .and_then(parse_temporal_timestamp)
+        .or_else(|| {
+            if superseded_ids.contains(item.id.as_str()) {
+                superseded_at
+                    .get(item.id.as_str())
+                    .copied()
+                    .flatten()
+                    .or_else(|| parse_temporal_timestamp(&item.updated_at))
+            } else {
+                None
+            }
+        });
+    if let Some(end) = effective_end {
+        if end <= as_of {
+            return false;
+        }
+    }
+
+    true
+}
+
 fn is_expired(item: &MemoryItem, now: DateTime<Utc>) -> bool {
     let Some(raw) = item.expires_at.as_deref() else {
         return false;
@@ -3088,6 +3296,7 @@ fn score_lexical(
     item: &MemoryItem,
     query_phrase: &str,
     query_tokens: &[String],
+    xl_query_tags: &[String],
 ) -> (f64, Vec<String>) {
     let title_norm = normalize_for_match(&item.title);
     let content_norm = normalize_for_match(&item.content);
@@ -3176,26 +3385,83 @@ fn score_lexical(
         }
     }
 
-    if matched_terms.is_empty() {
+    let mut xl_overlap = 0.0_f64;
+    let mut xl_title_hit = false;
+    let mut xl_matched_tags: Vec<String> = Vec::new();
+    if !xl_query_tags.is_empty() {
+        let title_xl: HashSet<String> =
+            crate::rag::crosslingual::extract_crosslingual_concept_tags(&item.title)
+                .into_iter()
+                .collect();
+        let mut doc_xl: HashSet<String> =
+            crate::rag::crosslingual::extract_crosslingual_concept_tags(&item.content)
+                .into_iter()
+                .collect();
+        doc_xl.extend(title_xl.iter().cloned());
+        for tag in &item.tags {
+            doc_xl.extend(crate::rag::crosslingual::extract_crosslingual_concept_tags(tag));
+        }
+
+        if !doc_xl.is_empty() {
+            for qtag in xl_query_tags {
+                if doc_xl.contains(qtag) {
+                    xl_matched_tags.push(qtag.clone());
+                    if title_xl.contains(qtag) {
+                        xl_title_hit = true;
+                    }
+                }
+            }
+            if !xl_matched_tags.is_empty() {
+                let shared = xl_matched_tags.len();
+                let query_cov = shared as f64 / xl_query_tags.len() as f64;
+                let union = xl_query_tags.len() + doc_xl.len() - shared;
+                let jaccard = if union == 0 {
+                    0.0
+                } else {
+                    shared as f64 / union as f64
+                };
+                xl_overlap = (0.75 * query_cov + 0.25 * jaccard).clamp(0.0, 1.0);
+            }
+        }
+    }
+
+    let has_literal_match = !matched_terms.is_empty();
+    if !has_literal_match && xl_overlap <= 0.0 {
         return (0.0, matched_terms);
     }
 
-    let token_count = query_tokens.len() as f64;
-    let token_overlap = token_score_sum / token_count;
-    let title_ratio = title_hits as f64 / token_count;
-    let tag_ratio = tag_hits as f64 / token_count;
+    for tag in xl_matched_tags {
+        if !matched_terms.contains(&tag) {
+            matched_terms.push(tag);
+        }
+    }
 
-    let exact_in_content = !query_phrase.is_empty() && content_norm.contains(query_phrase);
-    let exact_in_title = !query_phrase.is_empty() && title_norm.contains(query_phrase);
-    let exact_boost = if exact_in_content || exact_in_title {
-        1.5
+    let lexical = if has_literal_match && !query_tokens.is_empty() {
+        let token_count = query_tokens.len() as f64;
+        let token_overlap = token_score_sum / token_count;
+        let title_ratio = title_hits as f64 / token_count;
+        let tag_ratio = tag_hits as f64 / token_count;
+
+        let exact_in_content = !query_phrase.is_empty() && content_norm.contains(query_phrase);
+        let exact_in_title = !query_phrase.is_empty() && title_norm.contains(query_phrase);
+        let exact_boost = if exact_in_content || exact_in_title {
+            1.5
+        } else {
+            0.0
+        };
+        let title_exact_bonus = if exact_in_title { 0.75 } else { 0.0 };
+
+        token_overlap * 4.0
+            + exact_boost
+            + title_ratio * 1.5
+            + title_exact_bonus
+            + tag_ratio
+            + xl_overlap * 1.2
     } else {
-        0.0
+        let title_xl_bonus = if xl_title_hit { 0.75 } else { 0.0 };
+        xl_overlap * 3.5 + title_xl_bonus
     };
-    let title_exact_bonus = if exact_in_title { 0.75 } else { 0.0 };
 
-    let lexical =
-        token_overlap * 4.0 + exact_boost + title_ratio * 1.5 + title_exact_bonus + tag_ratio;
     (lexical, matched_terms)
 }
 
