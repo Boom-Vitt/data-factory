@@ -57,17 +57,56 @@ jobs:
       RUST_BACKTRACE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+
+      - name: Detect whether PR touches Rust, Web, or installer surfaces
+        id: scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" != "pull_request" ]]; then
+            echo "run_rust=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          if ! changed="$(git diff --name-only HEAD^1 HEAD 2>/dev/null)"; then
+            echo "run_rust=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          if printf '%s\n' "${changed}" | grep -Eq '^(Cargo\.(toml|lock)|src/|tests/.*\.(rs|mjs)$|tests/test_panyaforge_compat\.py$|web/|scripts/.*\.js$|scripts/panyaforge_mcp\.sh$|bin/|panyaforge_cli\.py$|Dockerfile\.panyaforge$|\.github/workflows/test\.yml$|\.github/actions/rust-setup/|skills/second-brain/SKILL\.md$|\.claude-plugin/plugin\.json$|pyproject\.toml$|factory\.py$)'; then
+            echo "run_rust=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "run_rust=false" >> "${GITHUB_OUTPUT}"
+            echo "No Rust/Web/installer/contract changes in this PR — skipping heavy Rust build & test."
+          fi
+
+      - name: Install fast linker (lld)
+        if: steps.scope.outputs.run_rust == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld
+          echo "RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=lld" >> "${GITHUB_ENV}"
+
       - uses: ./.github/actions/rust-setup
+        if: steps.scope.outputs.run_rust == 'true'
         with:
           components: clippy
-          cache-key: test-linux
+          cache-key: test-linux-ci
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        if: steps.scope.outputs.run_rust == 'true'
         with:
           python-version: "3.12"
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.scope.outputs.run_rust == 'true'
         with:
           node-version: "22"
+
       - name: Check web & installer JS syntax
+        if: steps.scope.outputs.run_rust == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -82,15 +121,24 @@ jobs:
           for f in scripts/*.js bin/*.js; do
             node --check "$f"
           done
+
       - name: Binary installer security tests
+        if: steps.scope.outputs.run_rust == 'true'
         run: node --test tests/test_binary_installer.mjs
+
       - name: Rust clippy
+        if: steps.scope.outputs.run_rust == 'true'
         run: cargo clippy --all-targets -- -D warnings
-      - name: Rust tests
-        run: cargo test --all-targets -- --test-threads=4
-      - name: Rust build
-        run: cargo build
+
+      - name: Rust tests (lean ci-test profile)
+        if: steps.scope.outputs.run_rust == 'true'
+        run: cargo test --profile ci-test --all-targets -- --test-threads=4
+
       - name: PanyaForge compatibility tests
+        if: steps.scope.outputs.run_rust == 'true'
+        env:
+          PANYAFORGE_BIN: ${{ github.workspace }}/target/ci-test/panyaforge
+          PANYAFORGE_NO_AUTOBUILD: "1"
         run: python3 tests/test_panyaforge_compat.py
 
   cross-os-python:
@@ -128,10 +176,13 @@ jobs:
       - uses: ./.github/actions/rust-setup
         with:
           components: clippy
-          cache-key: test-macos
+          cache-key: test-macos-ci
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test --all-targets -- --test-threads=4
-      - run: python3 tests/test_panyaforge_compat.py
+      - run: cargo test --profile ci-test --all-targets -- --test-threads=4
+      - env:
+          PANYAFORGE_BIN: ${{ github.workspace }}/target/ci-test/panyaforge
+          PANYAFORGE_NO_AUTOBUILD: "1"
+        run: python3 tests/test_panyaforge_compat.py

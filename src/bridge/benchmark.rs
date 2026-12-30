@@ -35,6 +35,7 @@ use crate::rag::retriever::apply_freshness_rerank;
 use crate::rag::{index_brain, query_rag_scoped, retrieve_agentic_multihop, AgenticRagRequest};
 use anyhow::{Context, Result};
 use chrono::Utc;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -2084,31 +2085,68 @@ pub fn run_beyond_paper_benchmark(
         let mut faithfulness_scores = Vec::with_capacity(total_cases);
         let mut latencies_ms = Vec::with_capacity(total_cases);
 
-        for case in &cases {
-            let started = Instant::now();
-            let output = execute_architecture(
-                &bench_paths,
-                arch,
-                case.query,
-                case.as_of,
-                effective_top_k,
-                &artifacts,
-            )?;
-            let latency_ms = started.elapsed().as_secs_f64() * 1_000.0;
+        let case_results: Vec<_> = cases
+            .par_iter()
+            .map(|case| -> Result<_> {
+                let started = Instant::now();
+                let output = execute_architecture(
+                    &bench_paths,
+                    arch,
+                    case.query,
+                    case.as_of,
+                    effective_top_k,
+                    &artifacts,
+                )?;
+                let latency_ms = started.elapsed().as_secs_f64() * 1_000.0;
+                let (recall, mrr, ndcg) =
+                    compute_retrieval_metrics(&output.hits, case.expected_docs, effective_top_k);
+                let evidence_lower = combined_evidence_lower(&output, effective_top_k);
+                let category_hit =
+                    compute_category_hit(case, &output, &evidence_lower, effective_top_k);
+                let faithfulness = keyword_coverage(&evidence_lower, case.answer_keywords);
+                let outcome = cfg.include_case_details.then(|| {
+                    let top_doc_ids = output
+                        .hits
+                        .iter()
+                        .take(effective_top_k)
+                        .map(hit_display_doc_id)
+                        .collect();
+                    BenchmarkCaseOutcome {
+                        case_id: case.case_id.to_string(),
+                        category: case.category,
+                        query: case.query.to_string(),
+                        architecture: arch,
+                        recall_at_5: round4(recall),
+                        mrr: round4(mrr),
+                        ndcg_at_5: round4(ndcg),
+                        category_hit: round4(category_hit),
+                        latency_ms: round4(latency_ms),
+                        top_doc_ids,
+                    }
+                });
+                Ok((
+                    case.category,
+                    latency_ms,
+                    recall,
+                    mrr,
+                    ndcg,
+                    category_hit,
+                    faithfulness,
+                    outcome,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        for (category, latency_ms, recall, mrr, ndcg, category_hit, faithfulness, outcome) in
+            case_results
+        {
             latencies_ms.push(latency_ms);
-
-            let (recall, mrr, ndcg) =
-                compute_retrieval_metrics(&output.hits, case.expected_docs, effective_top_k);
-            let evidence_lower = combined_evidence_lower(&output, effective_top_k);
-            let category_hit = compute_category_hit(case, &output, &evidence_lower, effective_top_k);
-            let faithfulness = keyword_coverage(&evidence_lower, case.answer_keywords);
-
             recalls.push(recall);
             mrrs.push(mrr);
             ndcgs.push(ndcg);
             faithfulness_scores.push(faithfulness);
 
-            match case.category {
+            match category {
                 BenchmarkCategory::MultihopBridge => multihop_hits.push(category_hit),
                 BenchmarkCategory::BitemporalEvolution => temporal_hits.push(category_hit),
                 BenchmarkCategory::ProximityThaiCompound => proximity_hits.push(category_hit),
@@ -2118,29 +2156,12 @@ pub fn run_beyond_paper_benchmark(
                 BenchmarkCategory::AnticipatoryCausalSynthesis => causal_hits.push(category_hit),
             }
             cat_scores
-                .entry((case.category, arch))
+                .entry((category, arch))
                 .or_default()
                 .push(category_hit);
 
-            if cfg.include_case_details {
-                let top_doc_ids = output
-                    .hits
-                    .iter()
-                    .take(effective_top_k)
-                    .map(hit_display_doc_id)
-                    .collect();
-                all_outcomes.push(BenchmarkCaseOutcome {
-                    case_id: case.case_id.to_string(),
-                    category: case.category,
-                    query: case.query.to_string(),
-                    architecture: arch,
-                    recall_at_5: round4(recall),
-                    mrr: round4(mrr),
-                    ndcg_at_5: round4(ndcg),
-                    category_hit: round4(category_hit),
-                    latency_ms: round4(latency_ms),
-                    top_doc_ids,
-                });
+            if let Some(item) = outcome {
+                all_outcomes.push(item);
             }
         }
 

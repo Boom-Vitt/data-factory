@@ -8,9 +8,11 @@
 
 use panyaforge::bridge::benchmark::{
     run_beyond_paper_benchmark, verify_benchmark_determinism_fingerprint, ArchitectureMetrics,
-    BenchmarkArchitecture, BenchmarkCategory, BenchmarkConfig, CategoryBreakdown,
+    BenchmarkArchitecture, BenchmarkCategory, BenchmarkConfig, BeyondPaperBenchmarkReport,
+    CategoryBreakdown,
 };
 use panyaforge::config::StorePaths;
+use std::sync::OnceLock;
 use tempfile::{tempdir, TempDir};
 
 fn isolated_store() -> (TempDir, StorePaths) {
@@ -20,6 +22,22 @@ fn isolated_store() -> (TempDir, StorePaths) {
         .ensure_dirs()
         .expect("ensure isolated benchmark store directories");
     (dir, paths)
+}
+
+fn shared_head_to_head_report() -> &'static BeyondPaperBenchmarkReport {
+    static REPORT: OnceLock<BeyondPaperBenchmarkReport> = OnceLock::new();
+    REPORT.get_or_init(|| {
+        let (_dir, paths) = isolated_store();
+        run_beyond_paper_benchmark(
+            &paths,
+            BenchmarkConfig {
+                top_k: 5,
+                save_report: false,
+                include_case_details: true,
+            },
+        )
+        .expect("run 8-architecture head-to-head benchmark")
+    })
 }
 
 fn find_arch_by_ids<'a>(
@@ -53,16 +71,7 @@ fn assert_unit_score(name: &str, value: f64) {
 
 #[test]
 fn head_to_head_panyaforge_v5_beats_hipporag_v1_v2_and_predicted_v3() {
-    let (_dir, paths) = isolated_store();
-    let report = run_beyond_paper_benchmark(
-        &paths,
-        BenchmarkConfig {
-            top_k: 5,
-            save_report: false,
-            include_case_details: true,
-        },
-    )
-    .expect("run 8-architecture head-to-head benchmark");
+    let report = shared_head_to_head_report();
 
     assert_eq!(
         BenchmarkArchitecture::all().len(),
@@ -149,16 +158,7 @@ fn head_to_head_panyaforge_v5_beats_hipporag_v1_v2_and_predicted_v3() {
 
 #[test]
 fn head_to_head_category_gains_verify_non_strawman_v2_and_v3_baselines() {
-    let (_dir, paths) = isolated_store();
-    let report = run_beyond_paper_benchmark(
-        &paths,
-        BenchmarkConfig {
-            top_k: 5,
-            save_report: false,
-            include_case_details: false,
-        },
-    )
-    .expect("run 8-architecture category gain benchmark");
+    let report = shared_head_to_head_report();
 
     let hippo_v2 = find_arch_by_ids(&report.architectures, &["hipporag_v2"]);
     let hippo_v3 = find_arch_by_ids(&report.architectures, &["hipporag_v3_predicted"]);
@@ -237,16 +237,7 @@ fn head_to_head_category_gains_verify_non_strawman_v2_and_v3_baselines() {
 
 #[test]
 fn head_to_head_markdown_leaderboard_renders_all_8_architectures_and_7_categories() {
-    let (_dir, paths) = isolated_store();
-    let report = run_beyond_paper_benchmark(
-        &paths,
-        BenchmarkConfig {
-            top_k: 5,
-            save_report: false,
-            include_case_details: false,
-        },
-    )
-    .expect("run 8-architecture markdown leaderboard benchmark");
+    let report = shared_head_to_head_report();
 
     assert_eq!(report.architectures.len(), 8);
     assert_eq!(report.category_breakdown.len(), 7);
@@ -291,18 +282,7 @@ fn head_to_head_markdown_leaderboard_renders_all_8_architectures_and_7_categorie
 
 #[test]
 fn head_to_head_sha256_determinism_holds_across_independent_8arch_runs() {
-    let (_dir_a, paths_a) = isolated_store();
     let (_dir_b, paths_b) = isolated_store();
-
-    let report_a = run_beyond_paper_benchmark(
-        &paths_a,
-        BenchmarkConfig {
-            top_k: 5,
-            save_report: false,
-            include_case_details: false,
-        },
-    )
-    .expect("first independent 8-architecture benchmark run");
 
     let report_b = run_beyond_paper_benchmark(
         &paths_b,
@@ -313,6 +293,8 @@ fn head_to_head_sha256_determinism_holds_across_independent_8arch_runs() {
         },
     )
     .expect("second independent 8-architecture benchmark run");
+
+    let report_a = shared_head_to_head_report();
 
     assert_eq!(report_a.architectures.len(), 8);
     assert_eq!(report_b.architectures.len(), 8);
@@ -325,7 +307,7 @@ fn head_to_head_sha256_determinism_holds_across_independent_8arch_runs() {
         "independent runs must generate distinct benchmark IDs"
     );
 
-    let fp_a = verify_benchmark_determinism_fingerprint(&report_a);
+    let fp_a = verify_benchmark_determinism_fingerprint(report_a);
     let fp_b = verify_benchmark_determinism_fingerprint(&report_b);
 
     assert_eq!(
