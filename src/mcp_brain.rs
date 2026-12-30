@@ -10,10 +10,12 @@
 use crate::brain::blackboard::{
     BlackboardKind, BlackboardPostRequest, DEFAULT_TTL_MINUTES, MAX_TTL_MINUTES, MIN_TTL_MINUTES,
 };
+use crate::brain::heal::{run_brain_heal_scoped, BrainHealConfig};
 use crate::brain::start::BrainStartRequest;
 use crate::brain::sync_bundle::{
-    export_sync_bundle, import_sync_bundle, verify_sync_bundle_integrity, PortableSyncBundle,
-    SyncBundleOptions,
+    export_sync_bundle, export_sync_delta_scoped, import_sync_bundle, import_sync_delta_scoped,
+    verify_sync_bundle_integrity, verify_sync_delta_integrity, PortableSyncBundle,
+    SyncBundleOptions, SyncDeltaBundle, SyncDeltaRequest,
 };
 use crate::brain::tokens::{AuthContext, TokenPermission};
 use crate::brain::types::{
@@ -360,6 +362,14 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                         "type": "boolean",
                         "default": false,
                         "description": "Enable deterministic Pure-Rust Surprise-Gated memory write (reinforces near-duplicates instead of bloating context; elevates salience for breakthroughs/contradictions/postmortems)"
+                    },
+                    "valid_from": {
+                        "type": "string",
+                        "description": "Optional ISO-8601/RFC-3339 or YYYY-MM-DD timestamp when this fact becomes valid (defaults to created_at)"
+                    },
+                    "valid_until": {
+                        "type": "string",
+                        "description": "Optional ISO-8601/RFC-3339 or YYYY-MM-DD timestamp when this fact ceases to be valid (enables point-in-time as_of time-travel)"
                     }
                 }
             }
@@ -489,6 +499,10 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                         "type": "boolean",
                         "default": false,
                         "description": "If true, include expired TTL memories"
+                    },
+                    "as_of": {
+                        "type": "string",
+                        "description": "Optional ISO-8601/RFC-3339 or YYYY-MM-DD point-in-time timestamp for temporal time-travel recall (returns memories valid at as_of, including superseded historical facts)"
                     }
                 }
             }
@@ -594,6 +608,14 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                     "source_agent": {
                         "type": "string",
                         "description": "Optional writer agent name when repairing or attributing ownership of a derived memory"
+                    },
+                    "valid_from": {
+                        "type": "string",
+                        "description": "Optional ISO-8601/RFC-3339 or YYYY-MM-DD validity start timestamp"
+                    },
+                    "valid_until": {
+                        "type": "string",
+                        "description": "Optional ISO-8601/RFC-3339 or YYYY-MM-DD validity end timestamp"
                     }
                 }
             }
@@ -1648,28 +1670,62 @@ pub fn brain_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "panyaforge_brain_consolidate",
-            "description": "Run sleep-time active memory consolidation and Ebbinghaus retention analysis (action: \"consolidate\", default; admin/local only, dry-run by default), mine recurring workflows and error-fix patterns (action: \"mine_workflows\"; read-only scoped), or detect knowledge gaps (action: \"detect_gaps\"; read-only scoped).",
+            "description": "Run sleep-time active memory consolidation and Ebbinghaus retention analysis (action: \"consolidate\", default; admin/local only, dry-run by default), autonomous brain health & self-healing audit/repair (action: \"heal\"; dry-run by default, live mutation admin/local only), mine recurring workflows and error-fix patterns (action: \"mine_workflows\"; read-only scoped), or detect knowledge gaps (action: \"detect_gaps\"; read-only scoped).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["consolidate", "mine_workflows", "detect_gaps"],
+                        "enum": ["consolidate", "mine_workflows", "detect_gaps", "heal"],
                         "default": "consolidate",
-                        "description": "Operation to perform: 'consolidate' (default; admin/local only), 'mine_workflows' (read-only scoped recurring workflow & error-fix mining), or 'detect_gaps' (read-only scoped knowledge gap detection)"
+                        "description": "Operation to perform: 'consolidate' (default; admin/local only), 'heal' (autonomous health audit & self-healing; dry_run=true by default), 'mine_workflows' (read-only scoped recurring workflow & error-fix mining), or 'detect_gaps' (read-only scoped knowledge gap detection)"
                     },
                     "scope": {
                         "type": "string",
-                        "description": "Optional namespace/scope filter (defaults to all active namespaces; max 128 chars; for guest tokens on 'mine_workflows'/'detect_gaps' must be within allowed_scopes)"
+                        "description": "Optional namespace/scope filter (defaults to all active namespaces; max 128 chars; for guest tokens on 'mine_workflows'/'detect_gaps'/'heal'(dry_run) must be within allowed_scopes)"
                     },
                     "namespace": {
                         "type": "string",
-                        "description": "Optional namespace/scope alias for 'scope' (max 128 chars; for guest tokens on 'mine_workflows'/'detect_gaps' must be within allowed_scopes)"
+                        "description": "Optional namespace/scope alias for 'scope' (max 128 chars; for guest tokens on 'mine_workflows'/'detect_gaps'/'heal'(dry_run) must be within allowed_scopes)"
                     },
                     "commit": {
                         "type": "boolean",
                         "default": false,
                         "description": "For action='consolidate': when true, persist distilled knowledge cards to memories.jsonl and sync to corpus; default false (dry-run)"
+                    },
+                    "dry_run": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "For action='heal': when true (default), perform zero disk writes and return full BrainHealthReport diagnostics; when false (admin/local only), execute self-healing mutations"
+                    },
+                    "auto_compact_duplicates": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "For action='heal': compact near-duplicate clusters while protecting Falsified dead-ends, standing rules, and pinned memories (default true)"
+                    },
+                    "auto_prune_expired": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "For action='heal': prune expired TTL memories and evict them from RAM sessions (default true)"
+                    },
+                    "auto_compile_skills": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "For action='heal': compile recurring procedures into skills.json when dry_run=false (default true)"
+                    },
+                    "duplicate_threshold": {
+                        "type": "number",
+                        "minimum": 0.5,
+                        "maximum": 0.99,
+                        "default": 0.78,
+                        "description": "For action='heal': lexical similarity threshold for near-duplicate clustering (0.50..0.99, default 0.78)"
+                    },
+                    "max_repair_briefs": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 200,
+                        "default": 50,
+                        "description": "For action='heal': maximum number of MemShift stale repair briefs to include (1..200, default 50)"
                     },
                     "min_cluster_size": {
                         "type": "integer",
@@ -2141,23 +2197,43 @@ pub fn brain_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "panyaforge_sync_bundle",
-            "description": "Export, verify, or CRDT-merge a signed SHA-256 portable Second Brain delta bundle across machines (fail-closed scoped, secret-redacted).",
+            "description": "Export, verify, or CRDT-merge a signed SHA-256 portable Second Brain delta bundle or cursor-based incremental delta across machines (fail-closed scoped, secret-redacted).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["export", "import", "verify"],
+                        "enum": ["export", "import", "verify", "delta_export", "delta_import", "delta_verify"],
                         "default": "export",
-                        "description": "Sync bundle operation: 'export' (default; export signed secret-redacted delta bundle), 'verify' (verify format_version and canonical SHA-256 digest), or 'import' (write-authorized CRDT/LWW merge)"
+                        "description": "Sync bundle operation: 'export' (default), 'verify', 'import', or cursor-based 'delta_export' / 'delta_verify' / 'delta_import'"
                     },
                     "namespace": {
                         "type": "string",
-                        "description": "Optional namespace/scope filter for action='export' (fail-closed against guest token allowed_scopes)"
+                        "description": "Optional namespace/scope filter for action='export' or 'delta_export' (fail-closed against guest token allowed_scopes)"
                     },
                     "since": {
                         "type": "string",
                         "description": "Optional RFC3339 timestamp cutoff for incremental delta export when action='export'"
+                    },
+                    "since_cursor": {
+                        "type": "string",
+                        "description": "Optional RFC3339 cursor timestamp for action='delta_export' (or alias for 'since' on action='export')"
+                    },
+                    "include_superseded": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Include superseded historical memories when action='delta_export' (default false)"
+                    },
+                    "redact_secrets": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Redact secrets during action='delta_export' (default true)"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 10000,
+                        "description": "Optional max memory page size for action='delta_export'"
                     },
                     "include_memories": {
                         "type": "boolean",
@@ -2543,13 +2619,23 @@ fn normalized_action_arg(args: &Map<String, Value>, default_action: &str) -> Opt
 
 fn guest_admin_only_action_error(name: &str, args: &Map<String, Value>) -> Option<&'static str> {
     match name {
-        "panyaforge_brain_consolidate" => {
-            if normalized_action_arg(args, "consolidate").as_deref() == Some("consolidate") {
+        "panyaforge_brain_consolidate" => match normalized_action_arg(args, "consolidate").as_deref() {
+            Some("consolidate") => {
                 Some("forbidden: admin-only tool cannot be called with a guest token")
-            } else {
-                None
             }
-        }
+            Some("heal") => {
+                let dry_run = args
+                    .get("dry_run")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                if !dry_run {
+                    Some("forbidden: live self-heal (dry_run=false) cannot be called with a guest token")
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        },
         "panyaforge_brain_skills" => match normalized_action_arg(args, "mine").as_deref() {
             Some("ingest_video") => Some(
                 "forbidden: action 'ingest_video' on panyaforge_brain_skills requires master or local access",
@@ -2626,9 +2712,10 @@ fn is_mutating_brain_action(name: &str, args: &Map<String, Value>) -> bool {
             .and_then(Value::as_str)
             .is_some_and(|id| !id.contains('\0') && !id.trim().is_empty()),
         "panyaforge_feedback_log" => normalized_action_arg(args, "log").as_deref() == Some("log"),
-        "panyaforge_sync_bundle" => {
-            normalized_action_arg(args, "export").as_deref() == Some("import")
-        }
+        "panyaforge_sync_bundle" => matches!(
+            normalized_action_arg(args, "export").as_deref(),
+            Some("import" | "delta_import")
+        ),
         _ => false,
     }
 }
@@ -2846,6 +2933,14 @@ fn parse_remember_request(args: &Map<String, Value>) -> Result<RememberRequest, 
     let benchmark_delta = optional_string(args, "benchmark_delta")?.map(str::to_string);
     let concept_edges = parse_optional_concept_edges(args)?.unwrap_or_default();
     let surprise_gate = optional_bool(args, "surprise_gate", false)?;
+    let valid_from = optional_string(args, "valid_from")?.map(str::to_string);
+    if let Some(ref ts) = valid_from {
+        check_max_chars(ts, "valid_from", MAX_TIME_TRAVEL_TIMESTAMP_CHARS)?;
+    }
+    let valid_until = optional_string(args, "valid_until")?.map(str::to_string);
+    if let Some(ref ts) = valid_until {
+        check_max_chars(ts, "valid_until", MAX_TIME_TRAVEL_TIMESTAMP_CHARS)?;
+    }
 
     Ok(RememberRequest {
         content,
@@ -2866,6 +2961,8 @@ fn parse_remember_request(args: &Map<String, Value>) -> Result<RememberRequest, 
         benchmark_delta,
         concept_edges,
         surprise_gate,
+        valid_from,
+        valid_until,
     })
 }
 
@@ -3309,6 +3406,10 @@ fn handle_brain_recall(
     let pinned_only = optional_bool(args, "pinned_only", false)?;
     let top_k = optional_usize_clamped(args, "top_k", DEFAULT_TOP_K, MIN_TOP_K, MAX_TOP_K)?;
     let include_expired = optional_bool(args, "include_expired", false)?;
+    let as_of = optional_string(args, "as_of")?.map(str::to_string);
+    if let Some(ref ts) = as_of {
+        check_max_chars(ts, "as_of", MAX_TIME_TRAVEL_TIMESTAMP_CHARS)?;
+    }
 
     let query = RecallQuery {
         query: query_text,
@@ -3319,6 +3420,7 @@ fn handle_brain_recall(
         pinned_only,
         top_k,
         include_expired,
+        as_of,
     };
 
     let hits = crate::brain::memory::recall_scoped(paths, &query, auth.allowed_scopes())
@@ -3511,6 +3613,14 @@ fn handle_brain_update(
     let concept_edges = parse_optional_concept_edges(args)?;
     let repair = optional_bool(args, "repair", false)?;
     let source_agent = optional_string(args, "source_agent")?.map(str::to_string);
+    let valid_from = optional_string(args, "valid_from")?.map(str::to_string);
+    if let Some(ref ts) = valid_from {
+        check_max_chars(ts, "valid_from", MAX_TIME_TRAVEL_TIMESTAMP_CHARS)?;
+    }
+    let valid_until = optional_string(args, "valid_until")?.map(str::to_string);
+    if let Some(ref ts) = valid_until {
+        check_max_chars(ts, "valid_until", MAX_TIME_TRAVEL_TIMESTAMP_CHARS)?;
+    }
 
     if matches!(auth, AuthContext::Guest { .. }) {
         if let Some(ref target_ns) = namespace {
@@ -3541,7 +3651,9 @@ fn handle_brain_update(
         || derived_from.is_some()
         || falsified_reason.is_some()
         || benchmark_delta.is_some()
-        || concept_edges.is_some();
+        || concept_edges.is_some()
+        || valid_from.is_some()
+        || valid_until.is_some();
 
     let updated = if repair && !has_non_repair_patch {
         crate::brain::memory::repair_derived_memory(
@@ -3565,6 +3677,8 @@ fn handle_brain_update(
             falsified_reason,
             benchmark_delta,
             concept_edges,
+            valid_from,
+            valid_until,
         };
         let patched = crate::brain::memory::update_memory(paths, id, patch)
             .map_err(|e| format!("update memory failed: {e}"))?;
@@ -5384,6 +5498,41 @@ fn handle_brain_consolidate(
             }
             tool_structured_result(value)
         }
+        "heal" => {
+            let dry_run = optional_bool(args, "dry_run", true)?;
+            if !dry_run && matches!(auth, AuthContext::Guest { .. }) {
+                return Err(
+                    "forbidden: live self-heal (dry_run=false) cannot be called with a guest token"
+                        .to_string(),
+                );
+            }
+            let auto_compact_duplicates = optional_bool(args, "auto_compact_duplicates", true)?;
+            let auto_prune_expired = optional_bool(args, "auto_prune_expired", true)?;
+            let auto_compile_skills = optional_bool(args, "auto_compile_skills", true)?;
+            let duplicate_threshold =
+                optional_f64_clamped(args, "duplicate_threshold", 0.78, 0.5, 0.99)?;
+            let max_repair_briefs =
+                optional_usize_clamped(args, "max_repair_briefs", 50, 1, 200)?;
+
+            let cfg = BrainHealConfig {
+                dry_run,
+                scope: effective_scope.map(str::to_string),
+                auto_compact_duplicates,
+                auto_prune_expired,
+                auto_compile_skills,
+                duplicate_threshold,
+                max_repair_briefs,
+            };
+
+            let report = run_brain_heal_scoped(paths, &cfg, auth.allowed_scopes())
+                .map_err(|e| format!("brain self-heal failed: {e}"))?;
+            let mut value = serde_json::to_value(&report)
+                .map_err(|e| format!("serialize brain health report failed: {e}"))?;
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("action".to_string(), json!("heal"));
+            }
+            tool_structured_result(value)
+        }
         _ => Err(format!("unknown brain consolidate action '{action}'")),
     }
 }
@@ -6681,6 +6830,21 @@ fn parse_sync_bundle_arg(
         .map_err(|e| format!("invalid argument 'bundle': {e}"))
 }
 
+fn parse_sync_delta_bundle_arg(
+    args: &Map<String, Value>,
+    action: &str,
+) -> Result<SyncDeltaBundle, String> {
+    let raw = args
+        .get("bundle")
+        .filter(|v| !v.is_null())
+        .ok_or_else(|| format!("missing required argument 'bundle' for action '{action}'"))?;
+    if !raw.is_object() {
+        return Err("argument 'bundle' must be a JSON object".to_string());
+    }
+    serde_json::from_value::<SyncDeltaBundle>(raw.clone())
+        .map_err(|e| format!("invalid argument 'bundle': {e}"))
+}
+
 fn handle_sync_bundle(
     paths: &StorePaths,
     args: &Map<String, Value>,
@@ -6697,7 +6861,10 @@ fn handle_sync_bundle(
             if let Some(ns) = namespace {
                 check_max_chars(ns, "namespace", MAX_PHASE32_NAMESPACE_CHARS)?;
             }
-            let since = optional_string(args, "since")?;
+            let since = match optional_string(args, "since")? {
+                Some(s) => Some(s),
+                None => optional_string(args, "since_cursor")?,
+            };
             if let Some(s) = since {
                 check_max_chars(s, "since", MAX_PHASE32_SINCE_CHARS)?;
             }
@@ -6763,6 +6930,83 @@ fn handle_sync_bundle(
                 .map_err(|e| format!("serialize sync merge report failed: {e}"))?;
             tool_structured_result(json!({
                 "action": "import",
+                "dry_run": dry_run,
+                "report": report_value,
+            }))
+        }
+        "delta_export" => {
+            let namespace = optional_string(args, "namespace")?;
+            if let Some(ns) = namespace {
+                check_max_chars(ns, "namespace", MAX_PHASE32_NAMESPACE_CHARS)?;
+            }
+            let since_cursor = match optional_string(args, "since_cursor")? {
+                Some(s) => Some(s),
+                None => optional_string(args, "since")?,
+            };
+            if let Some(s) = since_cursor {
+                check_max_chars(s, "since_cursor", MAX_PHASE32_SINCE_CHARS)?;
+            }
+            let include_skills = optional_bool(args, "include_skills", true)?;
+            let include_superseded = optional_bool(args, "include_superseded", false)?;
+            let redact_secrets = optional_bool(args, "redact_secrets", true)?;
+            let limit = match args.get("limit") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(optional_usize_clamped(args, "limit", 500, 1, 10_000)?),
+            };
+            let req = SyncDeltaRequest {
+                since_cursor: since_cursor.map(str::to_string),
+                scope: namespace.map(str::to_string),
+                include_skills,
+                include_superseded,
+                redact_secrets,
+                limit,
+            };
+            let bundle = export_sync_delta_scoped(paths, &req, auth.allowed_scopes())
+                .map_err(|e| format!("sync delta export failed: {e}"))?;
+            let bundle_value = serde_json::to_value(&bundle)
+                .map_err(|e| format!("serialize sync delta bundle failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "delta_export",
+                "bundle": bundle_value,
+            }))
+        }
+        "delta_verify" => {
+            if let Some(allowed) = auth.allowed_scopes() {
+                crate::brain::tokens::narrow_scopes(None, Some(allowed))
+                    .map_err(|e| format!("sync delta verify failed: {e}"))?;
+            }
+            let bundle = parse_sync_delta_bundle_arg(args, "delta_verify")?;
+            let valid = verify_sync_delta_integrity(&bundle)
+                .map_err(|e| format!("sync delta verify failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "delta_verify",
+                "valid": valid,
+                "schema_version": bundle.schema_version,
+                "since_cursor": bundle.since_cursor,
+                "next_cursor": bundle.next_cursor,
+                "total_exported": bundle.total_exported,
+                "has_more": bundle.has_more,
+                "sha256": bundle.sha256,
+            }))
+        }
+        "delta_import" => {
+            if !auth.can_write() {
+                return Err(
+                    "forbidden: read-only guest token cannot modify brain data".to_string(),
+                );
+            }
+            if let Some(allowed) = auth.allowed_scopes() {
+                crate::brain::tokens::narrow_scopes(None, Some(allowed))
+                    .map_err(|e| format!("sync delta import failed: {e}"))?;
+            }
+            let dry_run = optional_bool(args, "dry_run", false)?;
+            let bundle = parse_sync_delta_bundle_arg(args, "delta_import")?;
+            let report = import_sync_delta_scoped(paths, &bundle, dry_run, auth.allowed_scopes())
+                .map_err(|e| format!("sync delta import failed: {e}"))?;
+            let report_value = serde_json::to_value(&report)
+                .map_err(|e| format!("serialize sync delta import report failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "delta_import",
                 "dry_run": dry_run,
                 "report": report_value,
             }))
@@ -8235,8 +8479,9 @@ fn parse_consolidate_action(raw: &str) -> Result<&'static str, String> {
         "consolidate" => Ok("consolidate"),
         "mine_workflows" => Ok("mine_workflows"),
         "detect_gaps" => Ok("detect_gaps"),
+        "heal" => Ok("heal"),
         _ => Err(format!(
-            "unknown brain consolidate action '{}'; valid values: consolidate, mine_workflows, detect_gaps",
+            "unknown brain consolidate action '{}'; valid values: consolidate, mine_workflows, detect_gaps, heal",
             crate::redact::redact(raw.trim())
         )),
     }
@@ -8328,8 +8573,11 @@ fn parse_sync_bundle_action(raw: &str) -> Result<&'static str, String> {
         "export" => Ok("export"),
         "import" => Ok("import"),
         "verify" => Ok("verify"),
+        "delta_export" => Ok("delta_export"),
+        "delta_import" => Ok("delta_import"),
+        "delta_verify" => Ok("delta_verify"),
         _ => Err(format!(
-            "unknown sync bundle action '{}'; valid values: export, import, verify",
+            "unknown sync bundle action '{}'; valid values: export, import, verify, delta_export, delta_import, delta_verify",
             crate::redact::redact(raw.trim())
         )),
     }

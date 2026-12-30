@@ -258,6 +258,12 @@ pub struct MemoryItem {
     /// Deterministic invalidation reasons recorded when upstream inputs or definitions shift.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stale_reasons: Vec<String>,
+    /// v0.6 Temporal validity start timestamp (RFC-3339 or YYYY-MM-DD). Defaults to `created_at` when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_from: Option<String>,
+    /// v0.6 Temporal validity end timestamp (exclusive; RFC-3339 or YYYY-MM-DD). `None` means still valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<String>,
 }
 
 impl Default for MemoryItem {
@@ -289,6 +295,8 @@ impl Default for MemoryItem {
             dependency_key: None,
             repair_state: RepairState::Fresh,
             stale_reasons: Vec::new(),
+            valid_from: None,
+            valid_until: None,
         }
     }
 }
@@ -344,6 +352,12 @@ pub struct RememberRequest {
     /// When `true`, enables surprise-gated write deduplication & salience elevation.
     #[serde(default)]
     pub surprise_gate: bool,
+    /// Optional temporal validity start timestamp (RFC-3339 or YYYY-MM-DD).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_from: Option<String>,
+    /// Optional temporal validity end timestamp (exclusive; RFC-3339 or YYYY-MM-DD).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -363,6 +377,9 @@ pub struct RecallQuery {
     pub top_k: usize,
     #[serde(default)]
     pub include_expired: bool,
+    /// Optional point-in-time timestamp (RFC-3339 or YYYY-MM-DD) for Temporal Memory Time-Travel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<String>,
 }
 
 fn default_top_k() -> usize {

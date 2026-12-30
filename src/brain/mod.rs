@@ -3,6 +3,7 @@ pub mod chunker;
 pub mod consolidate;
 pub mod exclude;
 pub mod export_noseknows;
+pub mod heal;
 pub mod ingest;
 pub mod learn;
 pub mod memory;
@@ -37,6 +38,10 @@ pub use exclude::{
 };
 pub use export_noseknows::{
     export_panyaforge_to_noseknows_md, NoseKnowsExportConfig, NoseKnowsExportReport,
+};
+pub use heal::{
+    run_brain_heal, run_brain_heal_scoped, BrainHealConfig, BrainHealthReport,
+    ContradictionCandidate, DuplicateCluster, StaleRepairBrief,
 };
 pub use ingest::{
     detect_git_repo_context, ingest_brain, ingest_single_path, load_chunks, load_documents,
@@ -657,6 +662,8 @@ fn memory_item_to_request(mem: MemoryItem, now: DateTime<Utc>) -> RememberReques
         benchmark_delta: mem.benchmark_delta.as_deref().and_then(non_empty_trimmed),
         concept_edges: mem.concept_edges,
         surprise_gate: false,
+        valid_from: None,
+        valid_until: None,
     }
 }
 

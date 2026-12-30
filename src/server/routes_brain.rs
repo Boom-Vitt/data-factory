@@ -11,21 +11,23 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::brain::heal::{run_brain_heal_scoped, BrainHealConfig, BrainHealthReport};
 use crate::brain::learn::LearnScanReport;
 use crate::brain::memory::{QuoteAuditSummary, QuoteVerificationResult, UpdateMemoryRequest};
 use crate::brain::start::{BrainStartBriefing, BrainStartRequest};
 use crate::brain::sync_bundle::{
-    export_sync_bundle, import_sync_bundle, PortableSyncBundle, SyncBundleOptions,
-    SyncMergeReport,
+    export_sync_bundle, export_sync_delta_scoped, import_sync_bundle, import_sync_delta_scoped,
+    verify_sync_delta_integrity, PortableSyncBundle, SyncBundleOptions, SyncDeltaBundle,
+    SyncDeltaRequest, SyncMergeReport,
 };
 use crate::brain::tokens::{AuthContext, TokenPermission};
 use crate::brain::types::{
     BrainChunk, BrainDatasetExportConfig, BrainDatasetExportResult, BrainDocKind, BrainDocument,
     BrainIngestConfig, BrainIngestReport, BrainOverviewExtended, BrainProxyChatRequest,
     EmbeddingConfig, EntityType, GraphBuildReport, GraphCommunity, GraphPathResult,
-    GraphQueryRequest, GraphQueryResponse, KnowledgeGraphSnapshot, MemoryItem, RagEvalCase,
-    RagEvalReport, RagIndexStats, RagQueryRequest, RagQueryResponse, RecallQuery, RememberRequest,
-    RetrievalMode,
+    GraphQueryRequest, GraphQueryResponse, IdeaStatus, KnowledgeGraphSnapshot, MemoryItem,
+    RagEvalCase, RagEvalReport, RagIndexStats, RagQueryRequest, RagQueryResponse, RecallQuery,
+    RememberRequest, RetrievalMode,
 };
 use crate::brain::workflows::{detect_knowledge_gaps_scoped, mine_recurring_workflows_scoped};
 use crate::brain::{
@@ -40,7 +42,10 @@ use crate::graphrag::{
     BiTemporalAnalysis, BlastRadiusReport, CodeImpactIndex, GraphPatchReport, TemporalDiffReport,
     WhyExplanation,
 };
-use crate::rag::budget::{pack_adaptive_budget_scoped, BudgetPackRequest, BudgetPackedResult};
+use crate::rag::budget::{
+    pack_adaptive_budget_scoped, stratified_session_telemetry_snapshot, BudgetPackRequest,
+    BudgetPackedResult,
+};
 use crate::rag::verifier::{verify_answer_scoped, VerifyAnswerRequest};
 use crate::rag::{
     AgenticRagRequest, AgenticRagResponse, RaptorQueryResponse, RaptorTree, RerankConfig,
@@ -337,6 +342,10 @@ where
             "/api/brain/sync-bundle/import",
             post(post_sync_bundle_import),
         )
+        // v0.6: Live Telemetry, Autonomous Brain Self-Healing & Incremental Cursor Delta Sync
+        .route("/api/brain/telemetry", get(get_brain_telemetry))
+        .route("/api/brain/heal", post(post_brain_heal))
+        .route("/api/brain/sync/delta", post(post_sync_delta))
         .route("/api/rag/budget-pack", post(post_rag_budget_pack))
         // Phase 34: RAG Answer Groundedness & Claim Verifier
         .route("/api/rag/verify-answer", post(post_rag_verify_answer))
@@ -4661,6 +4670,249 @@ async fn post_sync_bundle_import(
     })))
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct BrainTelemetryQuery {
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    namespace: Option<String>,
+    #[serde(default)]
+    probe_providers: Option<bool>,
+}
+
+async fn get_brain_telemetry(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Query(q): Query<BrainTelemetryQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let raw_scope = q.scope.as_deref().or(q.namespace.as_deref());
+    let scope = validate_optional_namespace_field(raw_scope, "scope")?;
+    require_guest_scope_access(auth.as_ref(), scope.as_deref())?;
+    let probe_providers = q.probe_providers.unwrap_or(true);
+
+    let payload = run_blocking(move || {
+        let scopes_ref = allowed_scopes.as_deref();
+        let heal_cfg = BrainHealConfig {
+            dry_run: true,
+            scope: scope.clone(),
+            ..BrainHealConfig::default()
+        };
+        let report =
+            run_brain_heal_scoped(&paths, &heal_cfg, scopes_ref).map_err(classify_scoped_error)?;
+
+        let effective_scopes = crate::brain::tokens::narrow_scopes(scope.as_deref(), scopes_ref)
+            .map_err(classify_scoped_error)?;
+        let kv_snapshot =
+            stratified_session_telemetry_snapshot(&paths, effective_scopes.as_deref());
+
+        let active_memories =
+            crate::brain::memory::list_active_memories_scoped(&paths, effective_scopes.as_deref())
+                .map_err(classify_scoped_error)?;
+        let mut falsified_items: Vec<Value> = active_memories
+            .into_iter()
+            .filter(|m| {
+                m.idea_status == Some(IdeaStatus::Falsified)
+                    || m.falsified_reason
+                        .as_deref()
+                        .is_some_and(|r| !r.trim().is_empty())
+            })
+            .take(50)
+            .map(|m| {
+                let title = if m.title.trim().is_empty() {
+                    m.id.clone()
+                } else {
+                    crate::redact::redact(&m.title)
+                };
+                let reason = m
+                    .falsified_reason
+                    .as_deref()
+                    .map(crate::redact::redact)
+                    .unwrap_or_default();
+                json!({
+                    "id": m.id,
+                    "title": title,
+                    "scope": m.namespace,
+                    "falsified_reason": reason,
+                })
+            })
+            .collect();
+        falsified_items.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+
+        let local_embedding_providers = if probe_providers {
+            crate::rag::crosslingual::detect_local_embedding_providers(25)
+        } else {
+            Vec::new()
+        };
+
+        Ok::<Value, ApiError>(json!({
+            "health_score": report.health_score,
+            "health_grade": report.health_grade,
+            "total_memories": report.total_memories,
+            "active_memories": report.active_memories,
+            "kv_cache": kv_snapshot,
+            "stale_count": report.stale_count,
+            "stale_items": report.stale_repair_briefs,
+            "falsified_count": report.falsified_dead_ends_count,
+            "falsified_items": falsified_items,
+            "contradictions_count": report.contradictions.len(),
+            "duplicate_clusters_count": report.duplicate_clusters_found,
+            "expired_count": report.expired_found,
+            "local_embedding_providers": local_embedding_providers,
+            "recommendations": report.recommendations,
+        }))
+    })
+    .await?;
+
+    Ok(Json(payload))
+}
+
+async fn post_brain_heal(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    body: Bytes,
+) -> Result<Json<BrainHealthReport>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let mut cfg: BrainHealConfig = parse_optional_json(&body)?;
+    cfg.scope = validate_optional_namespace_field(cfg.scope.as_deref(), "scope")?;
+    if !cfg.duplicate_threshold.is_finite() {
+        return Err(ApiError::bad_request(
+            "duplicate_threshold must be a finite number",
+        ));
+    }
+
+    let report = run_blocking(move || {
+        run_brain_heal_scoped(&paths, &cfg, None).map_err(classify_scoped_error)
+    })
+    .await?;
+    Ok(Json(report))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct SyncDeltaHttpRequest {
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    since_cursor: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    namespace: Option<String>,
+    #[serde(default)]
+    include_skills: Option<bool>,
+    #[serde(default)]
+    include_superseded: Option<bool>,
+    #[serde(default)]
+    redact_secrets: Option<bool>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    dry_run: Option<bool>,
+    #[serde(default)]
+    bundle: Option<SyncDeltaBundle>,
+}
+
+async fn post_sync_delta(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let req: SyncDeltaHttpRequest = parse_optional_json(&body)?;
+    let action = req
+        .action
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "export".to_string());
+
+    match action.as_str() {
+        "export" => {
+            let raw_scope = req.scope.as_deref().or(req.namespace.as_deref());
+            let scope = validate_optional_namespace_field(raw_scope, "scope")?;
+            let since_cursor =
+                validate_optional_timestamp(req.since_cursor.as_deref(), "since_cursor")?;
+            require_guest_scope_access(auth.as_ref(), scope.as_deref())?;
+            let delta_req = SyncDeltaRequest {
+                since_cursor,
+                scope,
+                include_skills: req.include_skills.unwrap_or(true),
+                include_superseded: req.include_superseded.unwrap_or(false),
+                redact_secrets: req.redact_secrets.unwrap_or(true),
+                limit: req.limit.map(|n| n.clamp(1, MAX_SYNC_BUNDLE_MEMORIES)),
+            };
+            let bundle = run_blocking(move || {
+                export_sync_delta_scoped(&paths, &delta_req, allowed_scopes.as_deref())
+                    .map_err(classify_sync_bundle_error)
+            })
+            .await?;
+            Ok(Json(json!({
+                "ok": true,
+                "action": "export",
+                "bundle": bundle,
+            })))
+        }
+        "verify" => {
+            let bundle = req.bundle.ok_or_else(|| {
+                ApiError::bad_request("bundle is required for action='verify'")
+            })?;
+            if bundle.memories.len() > MAX_SYNC_BUNDLE_MEMORIES {
+                return Err(ApiError::bad_request(format!(
+                    "bundle.memories exceeds maximum of {MAX_SYNC_BUNDLE_MEMORIES} entries"
+                )));
+            }
+            if bundle.skills.len() > MAX_SYNC_BUNDLE_SKILLS {
+                return Err(ApiError::bad_request(format!(
+                    "bundle.skills exceeds maximum of {MAX_SYNC_BUNDLE_SKILLS} entries"
+                )));
+            }
+            let valid = verify_sync_delta_integrity(&bundle).map_err(classify_sync_bundle_error)?;
+            Ok(Json(json!({
+                "ok": true,
+                "action": "verify",
+                "valid": valid,
+                "next_cursor": bundle.next_cursor,
+                "total_exported": bundle.total_exported,
+                "sha256": bundle.sha256,
+            })))
+        }
+        "import" => {
+            require_write_auth(auth.as_ref())?;
+            let bundle = req.bundle.ok_or_else(|| {
+                ApiError::bad_request("bundle is required for action='import'")
+            })?;
+            if bundle.memories.len() > MAX_SYNC_BUNDLE_MEMORIES {
+                return Err(ApiError::bad_request(format!(
+                    "bundle.memories exceeds maximum of {MAX_SYNC_BUNDLE_MEMORIES} entries"
+                )));
+            }
+            if bundle.skills.len() > MAX_SYNC_BUNDLE_SKILLS {
+                return Err(ApiError::bad_request(format!(
+                    "bundle.skills exceeds maximum of {MAX_SYNC_BUNDLE_SKILLS} entries"
+                )));
+            }
+            let dry_run = req.dry_run.unwrap_or(false);
+            let report = run_blocking(move || {
+                import_sync_delta_scoped(&paths, &bundle, dry_run, allowed_scopes.as_deref())
+                    .map_err(classify_sync_bundle_error)
+            })
+            .await?;
+            Ok(Json(json!({
+                "ok": true,
+                "action": "import",
+                "dry_run": dry_run,
+                "report": report,
+            })))
+        }
+        other => Err(ApiError::bad_request(format!(
+            "unknown sync delta action '{}'; valid values: export, import, verify",
+            crate::redact::redact(other)
+        ))),
+    }
+}
+
 async fn post_rag_budget_pack(
     State(BrainState(paths)): State<BrainState>,
     auth: Option<Extension<AuthContext>>,
@@ -5437,6 +5689,7 @@ fn validate_recall_query(query: &RecallQuery) -> Result<(), ApiError> {
         validate_single_line_field(tag, MAX_SHORT_TEXT_LEN, "tags")?;
     }
     validate_top_k(query.top_k)?;
+    validate_optional_timestamp(query.as_of.as_deref(), "as_of")?;
     Ok(())
 }
 
@@ -8797,6 +9050,7 @@ mod tests {
                 pinned_only: false,
                 top_k: 5,
                 include_expired: false,
+                as_of: None,
             }),
         )
         .await
@@ -8815,6 +9069,7 @@ mod tests {
                 pinned_only: false,
                 top_k: 5,
                 include_expired: false,
+                as_of: None,
             }),
         )
         .await
@@ -12990,6 +13245,7 @@ mod tests {
                         pinned_only: false,
                         top_k: 5,
                         include_expired: false,
+                        as_of: None,
                     }),
                 )
                 .await

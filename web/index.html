@@ -323,6 +323,78 @@
 
       <div id="brain-readiness-strip" class="brain-readiness-strip" role="status" aria-live="polite" aria-label="Second Brain readiness status" data-ux-min="guided"></div>
 
+      <!-- v0.6 Live Telemetry & Self-Heal Panel (Pro Mode) -->
+      <article id="brain-telemetry-panel" class="card telemetry-panel" data-ux-min="pro" role="region" aria-labelledby="telemetry-panel-title">
+        <div class="card-head telemetry-head">
+          <div>
+            <h3 id="telemetry-panel-title" data-i18n="telemetry_title">Live Brain Telemetry &amp; Self-Heal</h3>
+            <p class="lead telemetry-subtitle" data-i18n="telemetry_subtitle">Real-time health grade, KV-cache prefix hit rate, MemShift stale repair queue, and falsified dead-end ledger.</p>
+          </div>
+          <div class="telemetry-actions" role="group" aria-label="Telemetry actions">
+            <button type="button" id="btn-telemetry-refresh" class="btn btn-secondary btn-sm telemetry-btn" data-live-only data-i18n="telemetry_btn_refresh">Refresh</button>
+            <button type="button" id="btn-telemetry-audit" class="btn btn-secondary btn-sm telemetry-btn" data-live-only data-i18n="telemetry_btn_audit">Dry-Run Audit</button>
+            <button type="button" id="btn-telemetry-heal" class="btn btn-primary btn-sm telemetry-btn" data-live-only data-i18n="telemetry_btn_heal">Run Self-Heal</button>
+          </div>
+        </div>
+
+        <div id="telemetry-status-banner" class="telemetry-status-banner" role="status" aria-live="polite" hidden></div>
+
+        <div id="telemetry-summary-grid" class="telemetry-grid" role="region" aria-label="Telemetry summary metrics">
+          <div class="telemetry-metric-card" id="telemetry-card-health">
+            <div class="telemetry-metric-top">
+              <span class="telemetry-metric-label" data-i18n="telemetry_metric_health">Health Score</span>
+              <span id="telemetry-health-grade" class="telemetry-grade-badge telemetry-grade-unknown">—</span>
+            </div>
+            <div class="telemetry-metric-value" id="telemetry-health-score">—</div>
+            <div class="telemetry-metric-meta" id="telemetry-memories-meta">—</div>
+          </div>
+
+          <div class="telemetry-metric-card" id="telemetry-card-kv">
+            <div class="telemetry-metric-top">
+              <span class="telemetry-metric-label" data-i18n="telemetry_metric_kv">KV-Cache Hit Rate</span>
+            </div>
+            <div class="telemetry-metric-value" id="telemetry-kv-hit">—</div>
+            <div class="telemetry-metric-meta" id="telemetry-kv-meta">—</div>
+          </div>
+
+          <div class="telemetry-metric-card" id="telemetry-card-stale">
+            <div class="telemetry-metric-top">
+              <span class="telemetry-metric-label" data-i18n="telemetry_metric_stale">Stale Memories</span>
+            </div>
+            <div class="telemetry-metric-value" id="telemetry-stale-count">0</div>
+            <div class="telemetry-metric-meta" id="telemetry-issues-meta">—</div>
+          </div>
+
+          <div class="telemetry-metric-card" id="telemetry-card-falsified">
+            <div class="telemetry-metric-top">
+              <span class="telemetry-metric-label" data-i18n="telemetry_metric_falsified">Falsified Dead-Ends</span>
+            </div>
+            <div class="telemetry-metric-value" id="telemetry-falsified-count">0</div>
+            <div class="telemetry-metric-meta" id="telemetry-providers-meta">—</div>
+          </div>
+        </div>
+
+        <div id="telemetry-heal-feedback" class="telemetry-heal-feedback" role="status" aria-live="polite" hidden></div>
+
+        <div class="telemetry-sections">
+          <section class="telemetry-section" aria-labelledby="telemetry-stale-heading">
+            <div class="telemetry-section-head">
+              <h4 id="telemetry-stale-heading" data-i18n="telemetry_stale_title">MemShift Stale Repair Queue</h4>
+              <span id="telemetry-stale-badge" class="badge">0</span>
+            </div>
+            <div id="telemetry-stale-list" class="telemetry-list" role="region" aria-live="polite"></div>
+          </section>
+
+          <details id="telemetry-falsified-details" class="telemetry-section telemetry-details" open>
+            <summary class="telemetry-section-head telemetry-summary-toggle">
+              <span id="telemetry-falsified-heading" class="telemetry-summary-title" data-i18n="telemetry_falsified_title">Falsified Dead-End Ledger</span>
+              <span id="telemetry-falsified-badge" class="badge">0</span>
+            </summary>
+            <div id="telemetry-falsified-list" class="telemetry-list" role="region" aria-live="polite"></div>
+          </details>
+        </div>
+      </article>
+
       <!-- Promoted Card: Evolving Skills & Video-to-Skill Studio -->
       <article id="brain-skills-panel" class="card pf-skills-panel" data-ux-min="guided">
         <div class="card-head pf-skill-card-head">
