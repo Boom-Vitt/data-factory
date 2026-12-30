@@ -74,10 +74,10 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/hf/download", post(start_download))
         .route("/api/hf/downloads", get(list_downloads))
         .route("/api/hf/downloads/stream", get(downloads_stream))
-        .route("/api/hf/downloads/:id", get(get_download_task))
-        .route("/api/hf/downloads/:id/cancel", post(cancel_download))
+        .route("/api/hf/downloads/{id}", get(get_download_task))
+        .route("/api/hf/downloads/{id}/cancel", post(cancel_download))
         .route("/api/hf/local", get(local_models))
-        .route("/api/hf/local/:name", delete(delete_local))
+        .route("/api/hf/local/{name}", delete(delete_local))
 }
 
 fn require_admin_auth(auth: Option<&Extension<AuthContext>>) -> Result<(), ApiError> {
