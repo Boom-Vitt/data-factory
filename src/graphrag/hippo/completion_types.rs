@@ -299,6 +299,175 @@ pub struct LinkPredictionResponse {
     pub elapsed_ms: u64,
 }
 
+// ============================================================================
+// v0.4 Analogical New-Idea Bridge Types (Verifiable Cross-Domain Synthesis)
+// ============================================================================
+
+/// Single verifiable directed/undirected hop inside a graph evidence path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphEvidenceStep {
+    pub from_id: String,
+    pub from_label: String,
+    pub relation: String,
+    pub edge_kind: String,
+    pub to_id: String,
+    pub to_label: String,
+}
+
+/// Explicit multi-hop graph evidence path grounding an analogical concept synthesis.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphEvidencePath {
+    pub hops: usize,
+    pub steps: Vec<GraphEvidenceStep>,
+    pub summary: String,
+}
+
+/// Verifiable cross-domain concept/algorithm synthesis bridging two high-salience
+/// unlinked concepts with explicit graph evidence paths.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnalogicalIdeaBridge {
+    /// Deterministic ID (`analogy:<16hex>`).
+    pub id: String,
+    pub concept_a_id: String,
+    pub concept_a: String,
+    pub domain_a: String,
+    pub concept_b_id: String,
+    pub concept_b: String,
+    pub domain_b: String,
+    pub cross_domain: bool,
+    /// Composite synthesis score in `(0.0, 1.0]`.
+    pub synthesis_score: f64,
+    pub salience_a: f64,
+    pub salience_b: f64,
+    pub structural_analogy_score: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_predicates: Vec<String>,
+    /// Explicit verifiable 2-hop / 3-hop graph evidence paths linking `concept_a` and `concept_b`.
+    pub evidence_paths: Vec<GraphEvidencePath>,
+    pub hypothesis_en: String,
+    pub hypothesis_th: String,
+    #[serde(default)]
+    pub namespaces: Vec<String>,
+}
+
+/// Configuration for Analogical New-Idea Bridge discovery.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnalogicalBridgeConfig {
+    #[serde(default = "default_analogy_max_bridges")]
+    pub max_bridges: usize,
+    #[serde(default = "default_analogy_min_score")]
+    pub min_score: f64,
+    #[serde(default = "default_max_witness_degree")]
+    pub max_witness_degree: usize,
+    #[serde(default = "default_true")]
+    pub prefer_cross_domain: bool,
+    /// Maximum hop length for explicit evidence paths (`2` or `3`, default `3`).
+    #[serde(default = "default_analogy_max_hops")]
+    pub max_hops: usize,
+}
+
+fn default_analogy_max_bridges() -> usize {
+    24
+}
+
+fn default_analogy_min_score() -> f64 {
+    0.15
+}
+
+fn default_analogy_max_hops() -> usize {
+    3
+}
+
+impl Default for AnalogicalBridgeConfig {
+    fn default() -> Self {
+        Self {
+            max_bridges: default_analogy_max_bridges(),
+            min_score: default_analogy_min_score(),
+            max_witness_degree: default_max_witness_degree(),
+            prefer_cross_domain: true,
+            max_hops: default_analogy_max_hops(),
+        }
+    }
+}
+
+impl AnalogicalBridgeConfig {
+    pub fn sanitized(&self) -> Self {
+        let min_score = if self.min_score.is_finite() {
+            self.min_score.clamp(0.05, 0.95)
+        } else {
+            default_analogy_min_score()
+        };
+        Self {
+            max_bridges: self.max_bridges.clamp(1, 128),
+            min_score,
+            max_witness_degree: self.max_witness_degree.clamp(2, 256),
+            prefer_cross_domain: self.prefer_cross_domain,
+            max_hops: self.max_hops.clamp(2, 3),
+        }
+    }
+}
+
+/// Request for scoped Analogical New-Idea Bridge discovery.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnalogicalBridgeRequest {
+    #[serde(default)]
+    pub target: Option<String>,
+    #[serde(default)]
+    pub namespace: Option<String>,
+    #[serde(default = "default_analogy_top_k")]
+    pub top_k: usize,
+    #[serde(default)]
+    pub min_score: Option<f64>,
+    #[serde(default)]
+    pub cross_domain_only: bool,
+}
+
+fn default_analogy_top_k() -> usize {
+    10
+}
+
+impl Default for AnalogicalBridgeRequest {
+    fn default() -> Self {
+        Self {
+            target: None,
+            namespace: None,
+            top_k: default_analogy_top_k(),
+            min_score: None,
+            cross_domain_only: false,
+        }
+    }
+}
+
+impl AnalogicalBridgeRequest {
+    pub fn sanitized(&self) -> anyhow::Result<Self> {
+        let target = sanitize_optional_text("target", self.target.as_deref())?;
+        let namespace = sanitize_optional_text("namespace", self.namespace.as_deref())?;
+        let min_score = self
+            .min_score
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0.05, 0.95));
+        Ok(Self {
+            target,
+            namespace,
+            top_k: self.top_k.clamp(1, 50),
+            min_score,
+            cross_domain_only: self.cross_domain_only,
+        })
+    }
+}
+
+/// Response returned by `propose_analogical_idea_bridges_scoped`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AnalogicalBridgeResponse {
+    pub target: Option<String>,
+    pub bridges: Vec<AnalogicalIdeaBridge>,
+    pub total_candidates_evaluated: usize,
+    pub supernode_count: usize,
+    pub trace_en: String,
+    pub trace_th: String,
+    pub elapsed_ms: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -287,26 +287,52 @@ fn collect_decision_warnings(
         }
     }
 
-    let warnings = explanation
-        .matched_decisions
-        .into_iter()
-        .take(MAX_DECISION_WARNINGS)
-        .map(|rec| ProspectiveDecisionWarning {
-            title: truncate_chars(&redact_clean(&rec.title), TITLE_MAX_CHARS),
-            status: redact_clean(&rec.status),
-            summary: truncate_chars(&redact_clean(&rec.summary), DETAIL_MAX_CHARS),
-            rejected_alternatives: rec
-                .rejected_alternatives
-                .into_iter()
-                .map(|alt| truncate_chars(&redact_clean(&alt), DETAIL_MAX_CHARS))
-                .collect(),
-            related_files: rec
-                .related_files
-                .into_iter()
-                .map(|file| redact_clean(&file))
-                .collect(),
-        })
-        .collect();
+    let mut warnings: Vec<ProspectiveDecisionWarning> = Vec::new();
+
+    // Dead-End Prevention Guard: surface matching Falsified ideas first with exact falsified_reason.
+    if let Ok(dead_ends) = crate::graphrag::concept_lineage::find_falsified_dead_ends_scoped(
+        paths,
+        &clean.query,
+        clean.namespace.as_deref(),
+        MAX_DECISION_WARNINGS,
+        effective_scopes,
+    ) {
+        for de in dead_ends {
+            warnings.push(ProspectiveDecisionWarning {
+                title: truncate_chars(&redact_clean(&de.title), TITLE_MAX_CHARS),
+                status: "falsified".to_string(),
+                summary: truncate_chars(&redact_clean(&de.warning_en), DETAIL_MAX_CHARS),
+                rejected_alternatives: vec![truncate_chars(
+                    &redact_clean(&de.falsified_reason),
+                    DETAIL_MAX_CHARS,
+                )],
+                related_files: Vec::new(),
+            });
+        }
+    }
+
+    let remaining = MAX_DECISION_WARNINGS.saturating_sub(warnings.len());
+    warnings.extend(
+        explanation
+            .matched_decisions
+            .into_iter()
+            .take(remaining)
+            .map(|rec| ProspectiveDecisionWarning {
+                title: truncate_chars(&redact_clean(&rec.title), TITLE_MAX_CHARS),
+                status: redact_clean(&rec.status),
+                summary: truncate_chars(&redact_clean(&rec.summary), DETAIL_MAX_CHARS),
+                rejected_alternatives: rec
+                    .rejected_alternatives
+                    .into_iter()
+                    .map(|alt| truncate_chars(&redact_clean(&alt), DETAIL_MAX_CHARS))
+                    .collect(),
+                related_files: rec
+                    .related_files
+                    .into_iter()
+                    .map(|file| redact_clean(&file))
+                    .collect(),
+            }),
+    );
 
     Ok(warnings)
 }

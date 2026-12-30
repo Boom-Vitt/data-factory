@@ -1235,6 +1235,7 @@ mod tests {
                 supersedes: None,
                 content_hash: format!("hash-{id}"),
                 metadata,
+                ..Default::default()
             }
         };
 
@@ -2100,6 +2101,7 @@ mod tests {
                 supersedes: None,
                 content_hash: "h-mem-cutoff".to_string(),
                 metadata: BTreeMap::new(),
+                ..Default::default()
             },
             MemoryItem {
                 id: "mem-pem".to_string(),
@@ -2120,6 +2122,7 @@ mod tests {
                 supersedes: None,
                 content_hash: "h-mem-pem".to_string(),
                 metadata: BTreeMap::new(),
+                ..Default::default()
             },
         ];
         let mut mem_jsonl = String::new();

@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "panyaforge": {
+      "command": "bash",
+      "args": [
+        "-lc",
+        "exec \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/scripts/panyaforge_mcp.sh\""
+      ],
+      "env": {
+        "PANYAFORGE_NO_OPEN": "1"
+      }
+    }
+  }
+}

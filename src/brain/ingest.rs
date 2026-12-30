@@ -1996,6 +1996,39 @@ fn build_memory_document(
             mem.source_agent.trim().to_string(),
         );
     }
+    if let Some(status) = mem.idea_status {
+        metadata.insert("idea_status".to_string(), status.as_str().to_string());
+    }
+    if !mem.derived_from.is_empty() {
+        metadata.insert("derived_from".to_string(), mem.derived_from.join(","));
+    }
+    if let Some(reason) = mem
+        .falsified_reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        metadata.insert("falsified_reason".to_string(), reason.to_string());
+    }
+    if let Some(delta) = mem
+        .benchmark_delta
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        metadata.insert("benchmark_delta".to_string(), delta.to_string());
+    }
+    if !mem.concept_edges.is_empty() {
+        let encoded: Vec<String> = mem
+            .concept_edges
+            .iter()
+            .filter(|e| !e.target_id.trim().is_empty())
+            .map(|e| format!("{}:{}", e.kind.as_str(), e.target_id.trim()))
+            .collect();
+        if !encoded.is_empty() {
+            metadata.insert("concept_edges".to_string(), encoded.join(","));
+        }
+    }
 
     let safe_source_path = mem
         .source_ref
@@ -5037,6 +5070,7 @@ mod tests {
             supersedes: None,
             content_hash: "hash1".to_string(),
             metadata: BTreeMap::new(),
+            ..Default::default()
         };
         fs::write(
             paths.brain.join("memories.jsonl"),
@@ -5616,6 +5650,7 @@ Alice,\"Senior, \"\"Lead\"\" Engineer\",Bangkok
             supersedes: None,
             content_hash: "h1".to_string(),
             metadata: BTreeMap::new(),
+            ..Default::default()
         };
         fs::write(
             paths.brain.join("memories.jsonl"),
@@ -5924,6 +5959,7 @@ Alice,\"Senior, \"\"Lead\"\" Engineer\",Bangkok
             supersedes: None,
             content_hash: "hash_v1".to_string(),
             metadata: BTreeMap::new(),
+            ..Default::default()
         };
 
         let chunk_v1 = sync_memory_to_corpus(&paths, &mem).unwrap();
@@ -6008,6 +6044,7 @@ Alice,\"Senior, \"\"Lead\"\" Engineer\",Bangkok
             supersedes: None,
             content_hash: hash.to_string(),
             metadata: BTreeMap::new(),
+            ..Default::default()
         };
 
         let mem_a = make_mem("mem_rm_01", "First memory to forget", "h_a");
@@ -6519,6 +6556,7 @@ tags:
             supersedes: None,
             content_hash: String::new(),
             metadata: BTreeMap::new(),
+            ..Default::default()
         };
         assert!(sync_memory_to_corpus(&paths, &bad_mem).is_err());
 
