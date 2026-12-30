@@ -2964,6 +2964,7 @@ mod tests {
                 supersedes,
                 content_hash: format!("hash-{id}"),
                 metadata: BTreeMap::new(),
+                ..Default::default()
             };
             lines.push(serde_json::to_string(&item).unwrap());
         }

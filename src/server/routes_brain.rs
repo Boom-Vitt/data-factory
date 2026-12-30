@@ -1228,10 +1228,25 @@ async fn post_pin_memory(
     Ok(Json(item))
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct PatchMemoryQuery {
+    #[serde(default)]
+    repair: bool,
+    #[serde(default)]
+    source_agent: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct DeleteMemoryQuery {
+    #[serde(default)]
+    cascade_quarantine: bool,
+}
+
 async fn patch_memory(
     State(BrainState(paths)): State<BrainState>,
     auth: Option<Extension<AuthContext>>,
     Path(id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<PatchMemoryQuery>,
     Json(patch): Json<UpdateMemoryRequest>,
 ) -> Result<Json<MemoryItem>, ApiError> {
     require_write_auth(auth.as_ref())?;
@@ -1254,10 +1269,31 @@ async fn patch_memory(
         }
     }
 
+    let do_repair = query.repair;
+    let repair_agent = query.source_agent;
+
     let item = run_blocking(move || {
         verify_existing_memory_scope(&paths, &clean_id, allowed_scopes.as_deref())?;
         let old_chunk_ids = collect_memory_chunk_ids(&paths, &clean_id);
-        let updated = crate::brain::memory::update_memory(&paths, &clean_id, patch)
+        let has_non_content_patch = patch.title.is_some()
+            || patch.kind.is_some()
+            || patch.namespace.is_some()
+            || patch.tags.is_some()
+            || patch.importance.is_some()
+            || patch.pinned.is_some()
+            || patch.idea_status.is_some()
+            || patch.derived_from.is_some()
+            || patch.falsified_reason.is_some()
+            || patch.benchmark_delta.is_some()
+            || patch.concept_edges.is_some();
+
+        let updated = if do_repair && !has_non_content_patch {
+            crate::brain::memory::repair_derived_memory(
+                &paths,
+                &clean_id,
+                patch.content.as_deref(),
+                repair_agent.as_deref(),
+            )
             .map_err(|err| {
                 let msg = sanitize_error_message(&err.to_string());
                 if msg.to_ascii_lowercase().contains("must not be empty") {
@@ -1266,7 +1302,30 @@ async fn patch_memory(
                     ApiError::internal(msg)
                 }
             })?
-            .ok_or_else(|| ApiError::not_found("memory not found"))?;
+        } else {
+            let patched = crate::brain::memory::update_memory(&paths, &clean_id, patch).map_err(
+                |err| {
+                    let msg = sanitize_error_message(&err.to_string());
+                    if msg.to_ascii_lowercase().contains("must not be empty") {
+                        ApiError::bad_request(msg)
+                    } else {
+                        ApiError::internal(msg)
+                    }
+                },
+            )?;
+            if do_repair && patched.is_some() {
+                crate::brain::memory::repair_derived_memory(
+                    &paths,
+                    &clean_id,
+                    None,
+                    repair_agent.as_deref(),
+                )
+                .map_err(internal_error)?
+            } else {
+                patched
+            }
+        }
+        .ok_or_else(|| ApiError::not_found("memory not found"))?;
 
         let synced_chunk = crate::brain::ingest::sync_memory_to_corpus(&paths, &updated).ok();
         let new_chunk =
@@ -1289,31 +1348,50 @@ async fn delete_memory(
     State(BrainState(paths)): State<BrainState>,
     auth: Option<Extension<AuthContext>>,
     Path(id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<DeleteMemoryQuery>,
 ) -> Result<Json<Value>, ApiError> {
     require_write_auth(auth.as_ref())?;
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
     ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
     let clean_id = validate_id(&id, "memory id")?;
     let id_for_resp = clean_id.clone();
+    let cascade_quarantine = query.cascade_quarantine;
 
-    run_blocking(move || {
+    let report = run_blocking(move || {
         verify_existing_memory_scope(&paths, &clean_id, allowed_scopes.as_deref())?;
         let chunk_ids = collect_memory_chunk_ids(&paths, &clean_id);
-        let deleted = crate::brain::forget(&paths, &clean_id).map_err(internal_error)?;
-        if !deleted {
+        let report =
+            crate::brain::forget_with_correlation_audit(&paths, &clean_id, cascade_quarantine)
+                .map_err(internal_error)?;
+        if !report.deleted {
             return Err(ApiError::not_found("memory not found"));
         }
         let _ = crate::brain::ingest::remove_memory_from_corpus(&paths, &clean_id);
         for chunk_id in chunk_ids {
             let _ = crate::rag::remove_chunk_from_indexes(&paths, &chunk_id);
         }
-        Ok(())
+        if cascade_quarantine {
+            for cand in &report.correlated_leak_candidates {
+                if !cand.quarantined {
+                    continue;
+                }
+                let q_chunks = collect_memory_chunk_ids(&paths, &cand.memory_id);
+                let _ = crate::brain::ingest::remove_memory_from_corpus(&paths, &cand.memory_id);
+                for chunk_id in q_chunks {
+                    let _ = crate::rag::remove_chunk_from_indexes(&paths, &chunk_id);
+                }
+            }
+        }
+        Ok(report)
     })
     .await?;
 
     Ok(Json(json!({
         "deleted": true,
         "id": id_for_resp,
+        "cascade_quarantine": report.cascade_quarantine,
+        "quarantined_count": report.quarantined_count,
+        "correlated_leak_candidates": report.correlated_leak_candidates,
     })))
 }
 
@@ -4858,7 +4936,7 @@ async fn post_v1_chat_completions(
     State(BrainState(paths)): State<BrainState>,
     auth: Option<Extension<AuthContext>>,
     Json(mut req): Json<BrainProxyChatRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<(axum::http::HeaderMap, Json<Value>), ApiError> {
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
     ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
     if req
@@ -4880,7 +4958,18 @@ async fn post_v1_chat_completions(
     )
     .await
     .map_err(classify_proxy_error)?;
-    Ok(Json(payload))
+
+    let mut headers = axum::http::HeaderMap::new();
+    for (name, val) in crate::bridge::proxy::extract_kv_cache_response_headers(&payload) {
+        if let (Ok(hname), Ok(hval)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(&val),
+        ) {
+            headers.insert(hname, hval);
+        }
+    }
+
+    Ok((headers, Json(payload)))
 }
 
 async fn post_v1_embeddings(
@@ -5877,6 +5966,9 @@ fn query_rag_in_memory_scoped(
             None => graph_resp.supporting_chunks,
         };
         let total_candidates = hits.len();
+        let calibration = Some(crate::rag::retriever::calibrate_retrieval_evidence(
+            &req.query, &hits,
+        ));
         return Ok(RagQueryResponse {
             query: req.query.clone(),
             mode: req.mode,
@@ -5884,6 +5976,7 @@ fn query_rag_in_memory_scoped(
             packed_context: graph_resp.packed_context,
             total_candidates,
             elapsed_ms: graph_resp.elapsed_ms,
+            calibration,
         });
     }
 
@@ -6796,6 +6889,7 @@ mod tests {
             top_k: 6,
             max_context_tokens: 2048,
             dry_run: true,
+            ..Default::default()
         };
         assert_eq!(
             validate_proxy_chat_request(&proxy_req).unwrap_err().status,
@@ -7050,15 +7144,25 @@ mod tests {
         .unwrap_err();
         assert_eq!(missing_pin.status, StatusCode::NOT_FOUND);
 
-        let Json(deleted) = delete_memory(State(state.clone()), None, Path(created.id.clone()))
-            .await
-            .unwrap();
+        let Json(deleted) = delete_memory(
+            State(state.clone()),
+            None,
+            Path(created.id.clone()),
+            axum::extract::Query(DeleteMemoryQuery::default()),
+        )
+        .await
+        .unwrap();
         assert_eq!(deleted["deleted"], true);
         assert_eq!(deleted["id"], created.id);
 
-        let missing_delete = delete_memory(State(state), None, Path(created.id))
-            .await
-            .unwrap_err();
+        let missing_delete = delete_memory(
+            State(state),
+            None,
+            Path(created.id),
+            axum::extract::Query(DeleteMemoryQuery::default()),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(missing_delete.status, StatusCode::NOT_FOUND);
     }
 
@@ -7538,8 +7642,10 @@ mod tests {
 
         // 2. PATCH /api/brain/memories/:id validation + 404 checks
         let empty_content_err = patch_memory(
-            State(state.clone()), None,
+            State(state.clone()),
+            None,
             Path(created.id.clone()),
+            axum::extract::Query(PatchMemoryQuery::default()),
             Json(UpdateMemoryRequest {
                 content: Some("   ".to_string()),
                 ..UpdateMemoryRequest::default()
@@ -7550,8 +7656,10 @@ mod tests {
         assert_eq!(empty_content_err.status, StatusCode::BAD_REQUEST);
 
         let missing_patch = patch_memory(
-            State(state.clone()), None,
+            State(state.clone()),
+            None,
             Path("mem-does-not-exist".to_string()),
+            axum::extract::Query(PatchMemoryQuery::default()),
             Json(UpdateMemoryRequest {
                 title: Some("Nope".to_string()),
                 ..UpdateMemoryRequest::default()
@@ -7563,8 +7671,10 @@ mod tests {
 
         // 3. PATCH /api/brain/memories/:id updates memory, corpus, and RAG indexes
         let Json(updated) = patch_memory(
-            State(state.clone()), None,
+            State(state.clone()),
+            None,
             Path(created.id.clone()),
+            axum::extract::Query(PatchMemoryQuery::default()),
             Json(UpdateMemoryRequest {
                 content: Some("Prefer obsidiannewtoken for production indexing.".to_string()),
                 title: Some("Production Index Rule".to_string()),
@@ -7590,9 +7700,14 @@ mod tests {
         assert!(!bm25_after_patch.search("obsidiannewtoken", 5).is_empty());
 
         // 4. DELETE /api/brain/memories/:id removes memory from corpus and RAG indexes
-        let Json(deleted) = delete_memory(State(state), None, Path(created.id))
-            .await
-            .unwrap();
+        let Json(deleted) = delete_memory(
+            State(state),
+            None,
+            Path(created.id),
+            axum::extract::Query(DeleteMemoryQuery::default()),
+        )
+        .await
+        .unwrap();
         assert_eq!(deleted["deleted"], true);
         assert!(crate::brain::load_documents(&paths).unwrap().is_empty());
         assert!(crate::brain::load_chunks(&paths).unwrap().is_empty());
@@ -8782,11 +8897,13 @@ mod tests {
                 top_k: 5,
                 max_context_tokens: 1024,
                 dry_run: true,
+                ..Default::default()
             }),
         )
         .await
         .unwrap();
-        assert!(proxy_ok.0.is_object());
+        assert!(proxy_ok.1 .0.is_object());
+        assert!(proxy_ok.0.contains_key("x-panyaforge-prefix-hash"));
 
         let proxy_forbidden = post_v1_chat_completions(
             State(state.clone()),
@@ -8805,6 +8922,7 @@ mod tests {
                 top_k: 5,
                 max_context_tokens: 1024,
                 dry_run: true,
+                ..Default::default()
             }),
         )
         .await
@@ -13285,6 +13403,7 @@ mod tests {
                 State(state.clone()),
                 alpha_rw.clone(),
                 Path(alpha_mem.id.clone()),
+                axum::extract::Query(PatchMemoryQuery::default()),
                 Json(UpdateMemoryRequest {
                     namespace: Some("beta".to_string()),
                     ..UpdateMemoryRequest::default()
@@ -13296,10 +13415,15 @@ mod tests {
             StatusCode::FORBIDDEN
         );
         assert_eq!(
-            delete_memory(State(state.clone()), alpha_rw.clone(), Path(beta_mem.id))
-                .await
-                .unwrap_err()
-                .status,
+            delete_memory(
+                State(state.clone()),
+                alpha_rw.clone(),
+                Path(beta_mem.id),
+                axum::extract::Query(DeleteMemoryQuery::default()),
+            )
+            .await
+            .unwrap_err()
+            .status,
             StatusCode::FORBIDDEN
         );
 
@@ -14632,6 +14756,7 @@ mod tests {
                 top_k: 5,
                 max_context_tokens: 1024,
                 dry_run: true,
+                ..Default::default()
             }),
         )
         .await
@@ -14655,6 +14780,7 @@ mod tests {
                 top_k: 5,
                 max_context_tokens: 1024,
                 dry_run: true,
+                ..Default::default()
             }),
         )
         .await
@@ -14678,11 +14804,13 @@ mod tests {
                 top_k: 5,
                 max_context_tokens: 1024,
                 dry_run: true,
+                ..Default::default()
             }),
         )
         .await
         .unwrap();
-        assert!(guest_ns_ok.0.is_object());
+        assert!(guest_ns_ok.1 .0.is_object());
+        assert!(guest_ns_ok.0.contains_key("x-panyaforge-prefix-hash"));
 
         // 3. classify_proxy_error aligns 403/400 and strips host paths on 500.
         assert_eq!(

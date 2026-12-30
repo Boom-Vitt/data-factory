@@ -109,6 +109,13 @@ fn collect_chunk_term_weights(chunk: &BrainChunk, term_weights: &mut HashMap<Str
         add_field_tokens(tag, WEIGHT_TAGS, term_weights);
     }
     add_field_tokens(&chunk.text, WEIGHT_TEXT, term_weights);
+    if !chunk.created_at.trim().is_empty() {
+        for (_, iso) in
+            crate::brain::chunker::annotate_relative_date_anchors(&chunk.text, &chunk.created_at)
+        {
+            add_field_tokens(&iso, WEIGHT_TAGS, term_weights);
+        }
+    }
 }
 
 fn is_combining_mark(ch: char) -> bool {

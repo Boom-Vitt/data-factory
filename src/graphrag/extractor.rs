@@ -2541,6 +2541,73 @@ fn extract_structured_metadata(
         }
     }
 
+    // v0.4 Typed Concept / Idea Lineage edges (`derived_from` -> `REFINES`, `concept_edges` -> typed relations).
+    let mut seen_concept_edges: HashSet<(String, String)> = HashSet::new();
+    for raw in metadata_values(doc, &["derived_from", "fm_derived_from"]) {
+        for item in split_metadata_items(raw) {
+            let target = item.trim();
+            if target.is_empty() {
+                continue;
+            }
+            let Some(target_key) = acc.add_entity(
+                target,
+                EntityType::Concept,
+                None,
+                format!("Ancestor concept `{target}`"),
+            ) else {
+                continue;
+            };
+            if !seen_concept_edges.insert(("REFINES".to_string(), target_key.clone())) {
+                continue;
+            }
+            if let Some(anchor) = doc_anchor {
+                acc.add_edge(
+                    anchor,
+                    &target_key,
+                    "REFINES",
+                    METADATA_DEPENDS_ON_WEIGHT,
+                    &format!("metadata.derived_from: {target}"),
+                );
+            }
+        }
+    }
+
+    for raw in metadata_values(doc, &["concept_edges", "fm_concept_edges"]) {
+        for entry in split_metadata_items(raw) {
+            let Some((raw_kind, raw_target)) = entry.split_once(':') else {
+                continue;
+            };
+            let target = raw_target.trim();
+            if target.is_empty() {
+                continue;
+            }
+            let Some(edge_kind) = crate::brain::types::ConceptEdgeKind::parse_loose(raw_kind) else {
+                continue;
+            };
+            let relation = edge_kind.relation_label();
+            let Some(target_key) = acc.add_entity(
+                target,
+                EntityType::Concept,
+                None,
+                format!("Linked concept `{target}`"),
+            ) else {
+                continue;
+            };
+            if !seen_concept_edges.insert((relation.to_string(), target_key.clone())) {
+                continue;
+            }
+            if let Some(anchor) = doc_anchor {
+                acc.add_edge(
+                    anchor,
+                    &target_key,
+                    relation,
+                    METADATA_DEPENDS_ON_WEIGHT,
+                    &format!("metadata.concept_edges: {relation} -> {target}"),
+                );
+            }
+        }
+    }
+
     let mut seen_projects: HashSet<String> = HashSet::new();
     for raw in metadata_values(doc, &["project", "fm_project"]) {
         for item in split_metadata_items(raw) {

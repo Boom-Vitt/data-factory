@@ -336,6 +336,7 @@ fn e2e_sync_bundle_rejects_tampering_redacts_secrets_and_enforces_guest_scoping(
             supersedes: None,
             content_hash: String::new(),
             metadata: BTreeMap::new(),
+            ..Default::default()
         },
         MemoryItem {
             id: "mem-personal-private-01".to_string(),
@@ -358,6 +359,7 @@ fn e2e_sync_bundle_rejects_tampering_redacts_secrets_and_enforces_guest_scoping(
             supersedes: None,
             content_hash: String::new(),
             metadata: BTreeMap::new(),
+            ..Default::default()
         },
     ];
     write_raw_memories_jsonl(&paths_a, &raw_memories);

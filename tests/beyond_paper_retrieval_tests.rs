@@ -652,6 +652,7 @@ This secret namespace document must never leak into work-scoped proxy responses.
             top_k: 6,
             max_context_tokens: 2048,
             dry_run: true,
+            ..Default::default()
         };
 
         let proxy_resp =
