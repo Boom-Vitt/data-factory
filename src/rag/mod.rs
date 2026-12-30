@@ -8,6 +8,7 @@
 
 pub mod bm25;
 pub mod budget;
+pub mod crosslingual;
 pub mod packer;
 pub mod planner;
 pub mod prospective;
@@ -27,6 +28,10 @@ pub use budget::{
     pack_stratified_budget_scoped, pack_stratified_budget_with_session_scoped,
     recommended_strata_weights, BudgetPackRequest, BudgetPackedResult, StratifiedBudgetRequest,
     StratifiedBudgetResult, StratumAllocation,
+};
+pub use crosslingual::{
+    concept_lexicon_count, crosslingual_overlap_score, detect_local_embedding_providers,
+    expand_bilingual_query_terms, extract_crosslingual_concept_tags, LocalEmbeddingProvider,
 };
 pub use packer::{
     common_prefix_bytes, format_anthropic_cached_system_blocks, pack_stratified_context,

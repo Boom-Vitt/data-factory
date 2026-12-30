@@ -100,6 +100,11 @@ fn add_field_tokens(text: &str, weight: f32, term_weights: &mut HashMap<String, 
         let next = *entry + weight;
         *entry = if next.is_finite() { next } else { f32::MAX };
     }
+    for concept_tag in crate::rag::crosslingual::extract_crosslingual_concept_tags(text) {
+        let entry = term_weights.entry(concept_tag).or_insert(0.0);
+        let next = *entry + weight;
+        *entry = if next.is_finite() { next } else { f32::MAX };
+    }
 }
 
 fn collect_chunk_term_weights(chunk: &BrainChunk, term_weights: &mut HashMap<String, f32>) {
@@ -499,7 +504,10 @@ impl Bm25Index {
             return Vec::new();
         }
 
-        let raw_terms = tokenize(query);
+        let mut raw_terms = tokenize(query);
+        for concept_tag in crate::rag::crosslingual::extract_crosslingual_concept_tags(query) {
+            raw_terms.push(concept_tag);
+        }
         if raw_terms.is_empty() {
             return Vec::new();
         }
@@ -646,7 +654,11 @@ impl Bm25Index {
         let mut terms: Vec<(&str, usize)> = self
             .postings
             .iter()
-            .filter_map(|(term, list)| (!list.is_empty()).then_some((term.as_str(), list.len())))
+            .filter_map(|(term, list)| {
+                (!list.is_empty()
+                    && !term.starts_with(crate::rag::crosslingual::CONCEPT_TAG_PREFIX))
+                .then_some((term.as_str(), list.len()))
+            })
             .collect();
 
         let cmp = |a: &(&str, usize), b: &(&str, usize)| {
@@ -697,10 +709,16 @@ impl Bm25Index {
             return Vec::new();
         }
 
+        let allow_xl = normalized.starts_with(crate::rag::crosslingual::CONCEPT_TAG_PREFIX);
         let mut matches: Vec<(&str, usize, usize)> = self
             .postings
             .iter()
-            .filter(|(term, list)| !list.is_empty() && term.starts_with(normalized))
+            .filter(|(term, list)| {
+                !list.is_empty()
+                    && (allow_xl
+                        || !term.starts_with(crate::rag::crosslingual::CONCEPT_TAG_PREFIX))
+                    && term.starts_with(normalized)
+            })
             .map(|(term, list)| (term.as_str(), list.len(), term.chars().count()))
             .collect();
 
