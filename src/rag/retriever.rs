@@ -32,6 +32,7 @@ const WEIGHT_QUOTED_PHRASE_BOOST: f64 = 0.12;
 const WEIGHT_IDENTIFIER_BOOST: f64 = 0.14;
 const IDENTIFIER_CASE_INSENSITIVE_FACTOR: f64 = 0.75;
 const WEIGHT_RECENCY: f64 = 0.08;
+const WEIGHT_CROSSLINGUAL_BONUS: f64 = 0.08;
 const MAX_STITCHED_TOKENS: usize = 900;
 const BM25_NORM_PIVOT: f64 = 3.0;
 const DOMINANT_SIGNAL_RATIO: f64 = 0.5;
@@ -783,6 +784,8 @@ where
         WEIGHT_RRF_NO_RECENCY
     };
 
+    let query_has_thai = crate::rag::crosslingual::has_thai_script(&req.query);
+
     let mut scored: Vec<ScoredCandidate<'a>> = Vec::with_capacity(fused.len());
     for entry in fused.into_values() {
         let bm25_rrf = entry
@@ -820,8 +823,30 @@ where
             0.0
         };
 
+        let chunk_has_thai = crate::rag::crosslingual::has_thai_script(&entry.chunk.doc_title)
+            || crate::rag::crosslingual::has_thai_script(&entry.chunk.text);
+        let crosslingual_bonus = if req.mode != RetrievalMode::Vector
+            && query_has_thai != chunk_has_thai
+            && exact_bonus == 0.0
+        {
+            let mut chunk_buf =
+                String::with_capacity(entry.chunk.doc_title.len() + entry.chunk.text.len() + 1);
+            chunk_buf.push_str(&entry.chunk.doc_title);
+            chunk_buf.push(' ');
+            chunk_buf.push_str(&entry.chunk.text);
+            let xl_overlap =
+                crate::rag::crosslingual::crosslingual_overlap_score(&req.query, &chunk_buf);
+            sanitize_unit_weight(WEIGHT_CROSSLINGUAL_BONUS * xl_overlap, 0.0)
+        } else {
+            0.0
+        };
+
         let base_score = sanitize_unit_weight(
-            rrf_weight * base_rrf + exact_bonus + phrase_ident_bonus + recency_bonus,
+            rrf_weight * base_rrf
+                + exact_bonus
+                + phrase_ident_bonus
+                + recency_bonus
+                + crosslingual_bonus,
             0.0,
         );
         let final_score = sanitize_unit_weight(base_score * skill_chunk_weight(entry.chunk), 0.0);
@@ -1870,7 +1895,7 @@ pub fn calibrate_retrieval_evidence(
         }
     }
 
-    let query_term_coverage = if query_terms.is_empty() {
+    let literal_coverage = if query_terms.is_empty() {
         if top_score >= 0.45 {
             0.5
         } else {
@@ -1883,6 +1908,47 @@ pub fn calibrate_retrieval_evidence(
             .count();
         (matched as f64 / query_terms.len() as f64).clamp(0.0, 1.0)
     };
+
+    let query_has_thai = crate::rag::crosslingual::has_thai_script(query);
+    let top_hit_has_thai = crate::rag::crosslingual::has_thai_script(&hits[0].chunk.doc_title)
+        || crate::rag::crosslingual::has_thai_script(&hits[0].chunk.text);
+    let xl_concept_coverage = if query_has_thai != top_hit_has_thai {
+        let xl_query_concepts = crate::rag::crosslingual::extract_crosslingual_concept_tags(query);
+        if xl_query_concepts.is_empty() {
+            0.0
+        } else {
+            let mut evidence_concepts: HashSet<String> = HashSet::new();
+            for hit in hits.iter().take(3) {
+                evidence_concepts.extend(
+                    crate::rag::crosslingual::extract_crosslingual_concept_tags(
+                        &hit.chunk.doc_title,
+                    ),
+                );
+                evidence_concepts.extend(
+                    crate::rag::crosslingual::extract_crosslingual_concept_tags(&hit.chunk.text),
+                );
+                for tag in &hit.chunk.tags {
+                    evidence_concepts.extend(
+                        crate::rag::crosslingual::extract_crosslingual_concept_tags(tag),
+                    );
+                }
+                for term in &hit.matched_terms {
+                    if term.starts_with(crate::rag::crosslingual::CONCEPT_TAG_PREFIX) {
+                        evidence_concepts.insert(term.to_ascii_lowercase());
+                    }
+                }
+            }
+            let matched_xl = xl_query_concepts
+                .iter()
+                .filter(|c| evidence_concepts.contains(*c))
+                .count();
+            (matched_xl as f64 / xl_query_concepts.len() as f64).clamp(0.0, 1.0)
+        }
+    } else {
+        0.0
+    };
+
+    let query_term_coverage = literal_coverage.max(xl_concept_coverage).clamp(0.0, 1.0);
 
     let effective_top = top_score * (0.25 + 0.75 * query_term_coverage);
     let raw_conf = (0.50 * query_term_coverage

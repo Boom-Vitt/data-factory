@@ -300,6 +300,7 @@ const GUEST_ADMIN_PATH_PREFIXES: &[&str] = &[
     "/api/brain/skills/drafts",
     "/api/brain/watch",
     "/api/brain/consolidate",
+    "/api/brain/heal",
     "/api/brain/backup",
     "/api/brain/ingest",
     "/api/brain/ingest-noseknows",
