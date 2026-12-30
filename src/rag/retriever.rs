@@ -825,7 +825,10 @@ where
 
         let chunk_has_thai = crate::rag::crosslingual::has_thai_script(&entry.chunk.doc_title)
             || crate::rag::crosslingual::has_thai_script(&entry.chunk.text);
-        let crosslingual_bonus = if query_has_thai != chunk_has_thai {
+        let crosslingual_bonus = if req.mode != RetrievalMode::Vector
+            && query_has_thai != chunk_has_thai
+            && exact_bonus == 0.0
+        {
             let mut chunk_buf =
                 String::with_capacity(entry.chunk.doc_title.len() + entry.chunk.text.len() + 1);
             chunk_buf.push_str(&entry.chunk.doc_title);

@@ -1272,7 +1272,7 @@ mod tests {
                 }),
             )
             .route(
-                "/download/:tag/:file",
+                "/download/{tag}/{file}",
                 get(move |AxumPath((tag, file)): AxumPath<(String, String)>| {
                     let archive = Arc::clone(&archive_clone);
                     let sums = Arc::clone(&sums_clone);

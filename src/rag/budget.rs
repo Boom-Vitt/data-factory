@@ -707,19 +707,114 @@ fn kv_session_store() -> &'static Mutex<HashMap<String, WorkingMemorySession>> {
     STORE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn kv_session_hit_ratios() -> &'static Mutex<HashMap<String, f64>> {
+    static RATIOS: OnceLock<Mutex<HashMap<String, f64>>> = OnceLock::new();
+    RATIOS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Live read-only summary of in-RAM stratified KV-cache sessions for telemetry endpoints.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct KvCacheSessionTelemetrySnapshot {
+    pub active_sessions: usize,
+    pub avg_hit_ratio: f64,
+    pub total_prefix_tokens: usize,
+}
+
+fn session_fingerprint_allowed(scope_fp: &str, allowed_scopes: Option<&[String]>) -> bool {
+    let Some(allowed) = allowed_scopes else {
+        return true;
+    };
+    let allowed_set: HashSet<String> = allowed
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if allowed_set.is_empty() {
+        return false;
+    }
+    let fp = scope_fp.trim().to_ascii_lowercase();
+    if fp.is_empty() || fp == "all" || fp == "empty" {
+        return false;
+    }
+    fp.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .all(|s| allowed_set.contains(s))
+}
+
+/// Returns a read-only, strictly scope-filtered snapshot of live stratified KV-cache sessions
+/// for `paths` (zero disk writes, zero cross-scope leakage).
+pub fn stratified_session_telemetry_snapshot(
+    paths: &StorePaths,
+    allowed_scopes: Option<&[String]>,
+) -> KvCacheSessionTelemetrySnapshot {
+    let root_prefix = format!("{}|", paths.root.display());
+    let sessions_guard = kv_session_store()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let ratios_guard = kv_session_hit_ratios()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let mut active_sessions = 0usize;
+    let mut total_prefix_tokens = 0usize;
+    let mut ratio_sum = 0.0f64;
+
+    for (key, session) in sessions_guard.iter() {
+        if !key.starts_with(&root_prefix) {
+            continue;
+        }
+        if !session_fingerprint_allowed(&session.scope_fingerprint, allowed_scopes) {
+            continue;
+        }
+        active_sessions += 1;
+        total_prefix_tokens = total_prefix_tokens.saturating_add(session.last_cacheable_tokens);
+        let hit_ratio = ratios_guard.get(key).copied().unwrap_or_else(|| {
+            if session.turn_count >= 2 && session.last_cacheable_tokens > 0 {
+                ((session.turn_count - 1) as f64 / session.turn_count as f64).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        });
+        ratio_sum += hit_ratio.clamp(0.0, 1.0);
+    }
+
+    let avg_hit_ratio = if active_sessions == 0 {
+        0.0
+    } else {
+        ((ratio_sum / active_sessions as f64).clamp(0.0, 1.0) * 10_000.0).round() / 10_000.0
+    };
+
+    KvCacheSessionTelemetrySnapshot {
+        active_sessions,
+        avg_hit_ratio,
+        total_prefix_tokens,
+    }
+}
+
 /// Clears any in-memory KV-cache session state associated with `paths` (primarily for tests/reset).
 pub fn clear_stratified_session_cache(paths: &StorePaths, session_id: Option<&str>) {
-    let Ok(mut map) = kv_session_store().lock() else {
-        return;
-    };
     let root_prefix = format!("{}|", paths.root.display());
-    match session_id.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(sid) => {
-            let suffix = format!("|{sid}");
-            map.retain(|k, _| !(k.starts_with(&root_prefix) && k.ends_with(&suffix)));
+    if let Ok(mut map) = kv_session_store().lock() {
+        match session_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(sid) => {
+                let suffix = format!("|{sid}");
+                map.retain(|k, _| !(k.starts_with(&root_prefix) && k.ends_with(&suffix)));
+            }
+            None => {
+                map.retain(|k, _| !k.starts_with(&root_prefix));
+            }
         }
-        None => {
-            map.retain(|k, _| !k.starts_with(&root_prefix));
+    }
+    if let Ok(mut ratios) = kv_session_hit_ratios().lock() {
+        match session_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(sid) => {
+                let suffix = format!("|{sid}");
+                ratios.retain(|k, _| !(k.starts_with(&root_prefix) && k.ends_with(&suffix)));
+            }
+            None => {
+                ratios.retain(|k, _| !k.starts_with(&root_prefix));
+            }
         }
     }
 }
@@ -739,6 +834,7 @@ pub fn evict_memory_ids_from_stratified_sessions(paths: &StorePaths, memory_ids:
     let Ok(mut map) = kv_session_store().lock() else {
         return;
     };
+    let mut evicted_keys: Vec<String> = Vec::new();
     let root_prefix = format!("{}|", paths.root.display());
     for (key, session) in map.iter_mut() {
         if !key.starts_with(&root_prefix) {
@@ -767,6 +863,14 @@ pub fn evict_memory_ids_from_stratified_sessions(paths: &StorePaths, memory_ids:
             session.last_stratum0_hash.clear();
             session.last_cacheable_prefix.clear();
             session.last_cacheable_tokens = 0;
+            evicted_keys.push(key.clone());
+        }
+    }
+    if !evicted_keys.is_empty() {
+        if let Ok(mut ratios) = kv_session_hit_ratios().lock() {
+            for k in evicted_keys {
+                ratios.insert(k, 0.0);
+            }
         }
     }
 }
@@ -1302,12 +1406,24 @@ pub fn pack_stratified_budget_scoped(
         let mut guard = kv_session_store()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut ratios = kv_session_hit_ratios()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if guard.len() >= MAX_CACHED_KV_SESSIONS && !guard.contains_key(&cache_key) {
             if let Some(evict_key) = guard.keys().next().cloned() {
                 guard.remove(&evict_key);
+                ratios.remove(&evict_key);
             }
         }
-        guard.insert(cache_key, session);
+        guard.insert(cache_key.clone(), session);
+        ratios.insert(
+            cache_key,
+            result
+                .packed
+                .telemetry
+                .estimated_kv_cache_hit_ratio
+                .clamp(0.0, 1.0),
+        );
     }
 
     Ok(result)

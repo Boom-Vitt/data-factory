@@ -21,6 +21,7 @@ const STUDIO_DATA_JS: &str = include_str!("../web/studio_data.js");
 const STUDIO_TRAIN_DEPLOY_JS: &str = include_str!("../web/studio_train_deploy.js");
 const STUDIO_GOVERNANCE_JS: &str = include_str!("../web/studio_governance.js");
 const STUDIO_BEYOND_PAPER_JS: &str = include_str!("../web/studio_beyond_paper.js");
+const STUDIO_TELEMETRY_JS: &str = include_str!("../web/studio_telemetry.js");
 
 const PAINTS: [&str; 8] = [
     "#2f7d6b", "#2b5fa8", "#a63f2b", "#6a5a9c", "#b07a1e", "#1f7f8c", "#8a3f6b", "#55626e",
@@ -1027,6 +1028,7 @@ fn combined_scripts(wrapped_in_script_tag: bool) -> String {
         STUDIO_TRAIN_DEPLOY_JS,
         STUDIO_GOVERNANCE_JS,
         STUDIO_BEYOND_PAPER_JS,
+        STUDIO_TELEMETRY_JS,
     ];
     if wrapped_in_script_tag {
         let mut out = String::new();
