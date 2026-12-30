@@ -1102,7 +1102,7 @@ pub fn pack_stratified_budget_with_session_scoped(
             paths,
             clean_query,
             req.code_target.as_deref(),
-            allowed_scopes,
+            effective_scopes.as_deref(),
         ) {
             hot_items.push(HotDeltaItem {
                 id: format!("prospective:{}", &sha256_hex(&brief)[..12]),

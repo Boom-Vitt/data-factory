@@ -1190,6 +1190,8 @@ pub fn extract_kv_cache_response_headers(response: &Value) -> Vec<(&'static str,
                 "x-panyaforge-stale-derived-count",
                 stale.len().to_string(),
             ));
+        } else if ctx.contains_key("calibration") {
+            headers.push(("x-panyaforge-stale-derived-count", "0".to_string()));
         }
     }
     headers

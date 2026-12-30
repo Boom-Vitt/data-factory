@@ -2053,3 +2053,176 @@ fn test_v05_extension_proxy_v05_headers_and_thai_buddhist_era_dates() {
         "[v0.5 EXTENSION: Proxy+Thai BE] พ.ศ. 2569->2026 & Extended Dates=5/5, Proxy Headers=(band=abstain, abstain=true, stale=1)"
     );
 }
+
+// ============================================================================
+// 12. REGRESSION (Session 2 Live Bugs): Pure Date-Only BM25/Recall + Prospective NS Isolation + Stale=0 Header
+// ============================================================================
+
+#[test]
+fn test_v05_session2_live_bug_regressions_date_indexing_prospective_isolation_and_zero_header() {
+    let dir = tempdir().unwrap();
+    let paths = StorePaths::from_root(dir.path().to_path_buf());
+    paths.ensure_dirs().unwrap();
+    clear_stratified_session_cache(&paths, None);
+
+    // 1. Seed a Thai Buddhist Era + relative date memory in "live_session2"
+    let thai_mem = remember(
+        &paths,
+        RememberRequest {
+            content: "โครงการอัปเกรดระบบคลาวด์ พ.ศ. 2569 และเมื่อวานซืนทดสอบระบบสำเร็จ".to_string(),
+            title: Some("บันทึกอัปเกรดคลาวด์".to_string()),
+            kind: Some(MemoryKind::Episodic),
+            namespace: Some("live_session2".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // 2. Seed a canary standing rule in a DIFFERENT namespace ("cloud_live")
+    let _other_ns = remember(
+        &paths,
+        RememberRequest {
+            content: "CLOUD_LIVE_ISOLATION_CANARY_9981: Never bleed into live_session2 prospective prefetch."
+                .to_string(),
+            title: Some("CLOUD_LIVE_ISOLATION_CANARY_9981".to_string()),
+            kind: Some(MemoryKind::Decision),
+            namespace: Some("cloud_live".to_string()),
+            tags: vec!["standing_rule".to_string()],
+            pinned: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Anchor created_at deterministically to 2026-12-28T10:00:00Z
+    {
+        let mut all = load_all_memories(&paths).unwrap();
+        for m in &mut all {
+            m.created_at = "2026-12-28T10:00:00Z".to_string();
+            m.updated_at = "2026-12-28T10:00:00Z".to_string();
+        }
+        let lines: Vec<String> = all
+            .iter()
+            .map(|m| serde_json::to_string(m).unwrap())
+            .collect();
+        std::fs::write(
+            paths.brain.join("memories.jsonl"),
+            format!("{}\n", lines.join("\n")),
+        )
+        .unwrap();
+    }
+
+    ingest_brain(
+        &paths,
+        &BrainIngestConfig {
+            include_sessions: false,
+            include_memories: true,
+            include_ocr_asr: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    index_brain(&paths).unwrap();
+
+    // Verify PURE date-only queries ("2026" from พ.ศ. 2569 and "2026-12-26" from เมื่อวานซืน) hit live BM25 AND brain_recall!
+    for pure_date_query in ["2026", "2026-12-26"] {
+        let rag = query_rag_scoped(
+            &paths,
+            &RagQueryRequest {
+                query: pure_date_query.to_string(),
+                top_k: 5,
+                mode: RetrievalMode::Hybrid,
+                namespace: Some("live_session2".to_string()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert!(
+            !rag.hits.is_empty() && rag.hits[0].bm25_score > 0.0,
+            "pure date query '{pure_date_query}' must hit BM25 via live calendar anchoring: {rag:#?}"
+        );
+        assert!(
+            rag.hits[0].chunk.text.contains("พ.ศ. 2569"),
+            "raw chunk text must remain non-destructively verbatim"
+        );
+
+        let recall_hits = panyaforge::brain::memory::recall_scoped(
+            &paths,
+            &panyaforge::brain::types::RecallQuery {
+                query: pure_date_query.to_string(),
+                namespace: Some("live_session2".to_string()),
+                top_k: 5,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert!(
+            recall_hits.iter().any(|h| h.item.id == thai_mem.id),
+            "brain_recall('{pure_date_query}') must find calendar-anchored Thai memory"
+        );
+    }
+
+    // Verify Owner budget_pack(namespace="live_session2", include_prospective=true) has ZERO cloud_live bleed!
+    let packed = pack_stratified_budget_scoped(
+        &paths,
+        StratifiedBudgetRequest {
+            query: "CLOUD_LIVE_ISOLATION_CANARY_9981 2026".to_string(),
+            token_budget: 4096,
+            namespace: Some("live_session2".to_string()),
+            include_prospective: true,
+            include_timeline: true,
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert!(
+        !packed
+            .packed
+            .full_text
+            .contains("CLOUD_LIVE_ISOLATION_CANARY_9981"),
+        "prospective prefetch MUST NOT leak other namespaces when request.namespace is set: {}",
+        packed.packed.full_text
+    );
+
+    // Verify Proxy emits x-panyaforge-stale-derived-count="0" even when stale count is 0
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let proxy_req = panyaforge::brain::types::BrainProxyChatRequest {
+        model: "panyaforge-kvcache".to_string(),
+        messages: vec![panyaforge::brain::types::BrainProxyMessage {
+            role: "user".to_string(),
+            content: "2026".to_string(),
+        }],
+        retrieval_mode: RetrievalMode::Hybrid,
+        namespace: Some("live_session2".to_string()),
+        session_id: Some("s2-reg-proxy".to_string()),
+        max_context_tokens: 2048,
+        dry_run: true,
+        enable_kv_cache_hints: true,
+        ..Default::default()
+    };
+    let resp = rt
+        .block_on(panyaforge::bridge::proxy::handle_chat_completions_scoped(
+            &paths,
+            proxy_req,
+            None,
+        ))
+        .unwrap();
+    let headers: std::collections::HashMap<&str, String> =
+        panyaforge::bridge::proxy::extract_kv_cache_response_headers(&resp)
+            .into_iter()
+            .collect();
+    assert_eq!(
+        headers
+            .get("x-panyaforge-stale-derived-count")
+            .map(String::as_str),
+        Some("0"),
+        "x-panyaforge-stale-derived-count must explicitly emit '0' when zero stale warnings exist: {headers:?}"
+    );
+
+    println!(
+        "[v0.5 SESSION-2 REGRESSION] Pure Date BM25+Recall ('2026', '2026-12-26')=PASS, Prospective NS Leak=0, Stale=0 Header=YES"
+    );
+}

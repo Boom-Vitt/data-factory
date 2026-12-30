@@ -1920,6 +1920,16 @@ pub(crate) fn chunk_embedding_text(chunk: &BrainChunk) -> String {
             out.push_str(t);
         }
     }
+    if !chunk.created_at.trim().is_empty() {
+        for (_, iso) in
+            crate::brain::chunker::annotate_relative_date_anchors(body, &chunk.created_at)
+        {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(&iso);
+        }
+    }
     out
 }
 

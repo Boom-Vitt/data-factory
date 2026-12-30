@@ -3099,6 +3099,15 @@ fn score_lexical(
     for tag in &tag_norms {
         doc_tokens.extend(tokenize_normalized(tag));
     }
+    if !item.created_at.trim().is_empty() {
+        for (_, iso) in
+            crate::brain::chunker::annotate_relative_date_anchors(&item.content, &item.created_at)
+        {
+            let iso_norm = normalize_for_match(&iso);
+            doc_tokens.extend(tokenize_normalized(&iso_norm));
+            doc_tokens.insert(iso_norm);
+        }
+    }
 
     let mut doc_thai_trigrams: Option<HashSet<String>> = None;
     let mut token_score_sum = 0.0_f64;
