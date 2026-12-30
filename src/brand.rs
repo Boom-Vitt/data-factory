@@ -4,9 +4,9 @@ pub const APP_NAME: &str = "PanyaForge";
 pub const APP_SLUG: &str = "panyaforge";
 pub const APP_NAME_TH: &str = "ปัญญาฟอร์จ · โรงงานปัญญา";
 pub const TAGLINE_EN: &str =
-    "Local AI Second Brain, Hybrid RAG, Fine-Tuning & Multi-Platform Serving Foundry";
+    "Local-First Living AI Second Brain & Model Foundry — Capture, Evolve via GraphRAG & MCP, Fine-Tune & Serve";
 pub const TAGLINE_TH: &str =
-    "สมองที่สอง AI ในเครื่อง Hybrid RAG โรงงานข้อมูล ปั้นโมเดล และรัน AI ครบวงจร";
+    "สมองที่สอง AI มีชีวิตและโรงงานปั้นโมเดลในเครื่อง — รวมความรู้ สั่งสอนผ่าน GraphRAG & MCP สู่ไฟน์จูนและเสิร์ฟครบวงจร";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const BEYOND_PAPER_EDITION: &str = "Beyond-Paper Studio v4 (Phases 1-40)";
 pub const BEYOND_PAPER_PILLARS: &[&str] = &[

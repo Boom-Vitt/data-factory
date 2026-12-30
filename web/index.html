@@ -40,10 +40,10 @@
           <div class="brand-title-row">
             <h1 class="brand-name">PanyaForge</h1>
             <span id="pf-version-badge" class="pf-version-badge" title="PanyaForge version">v__APP_VERSION__</span>
-            <span class="brand-badge" data-ux-min="pro" data-i18n="hero.badge_sub">ปัญญาฟอร์จ · สมอง AI</span>
+            <span class="brand-badge" data-ux-min="pro" data-i18n="hero.badge_sub">ปัญญาฟอร์จ · โรงงานปัญญา</span>
             <span id="conn-badge" class="conn-badge" role="status" aria-live="polite" data-i18n="header.mode_static">Static Snapshot</span>
           </div>
-          <p class="brand-tagline" data-i18n="header.tagline">Shared Local AI Second Brain, Neuro-Hippocampal RAG &amp; Model Foundry</p>
+          <p class="brand-tagline" data-i18n="header.tagline">Local-First Living AI Second Brain &amp; Model Foundry — GraphRAG, Skills, MCP &amp; Local Fine-Tuning</p>
         </div>
       </div>
 
@@ -72,8 +72,8 @@
   </div>
 
   <nav class="tabs" role="tablist" aria-label="PanyaForge Studio Sections">
-    <button type="button" class="tab-btn active" role="tab" id="tab-btn-factory" data-tab="tab-factory" aria-controls="tab-factory" aria-selected="true" data-i18n="tabs.factory">Factory Floor</button>
-    <button type="button" class="tab-btn" role="tab" id="tab-btn-brain" data-tab="tab-brain" aria-controls="tab-brain" aria-selected="false"><span data-i18n="tabs.brain">Second Brain &amp; GraphRAG</span><span class="tab-badge hidden" id="badge-brain-nodes">0</span></button>
+    <button type="button" class="tab-btn active" role="tab" id="tab-btn-factory" data-tab="tab-factory" aria-controls="tab-factory" aria-selected="true" data-i18n="tabs.factory">PanyaForge Studio</button>
+    <button type="button" class="tab-btn" role="tab" id="tab-btn-brain" data-tab="tab-brain" aria-controls="tab-brain" aria-selected="false"><span data-i18n="tabs.brain">Living Brain &amp; GraphRAG</span><span class="tab-badge hidden" id="badge-brain-nodes">0</span></button>
     <button type="button" class="tab-btn" role="tab" id="tab-btn-hf" data-tab="tab-hf" aria-controls="tab-hf" aria-selected="false" data-ux-min="guided"><span data-i18n="tabs.hf">HuggingFace Hub</span><span class="tab-badge hidden" id="badge-hf-active">0</span></button>
     <button type="button" class="tab-btn" role="tab" id="tab-btn-preprocess" data-tab="tab-preprocess" aria-controls="tab-preprocess" aria-selected="false" data-ux-min="guided" data-i18n="tabs.preprocess">Pre-Processing</button>
     <button type="button" class="tab-btn" role="tab" id="tab-btn-finetune" data-tab="tab-finetune" aria-controls="tab-finetune" aria-selected="false" data-ux-min="guided"><span data-i18n="tabs.finetune">Fine-Tuning</span><span class="tab-badge hidden" id="badge-ft-jobs">0</span></button>
@@ -85,14 +85,14 @@
 
   <main class="shell">
     <!-- =================================================================== -->
-    <!-- TAB 1: FACTORY × 3D NEURAL BRAIN HERO STAGE                         -->
+    <!-- TAB 1: PANYAFORGE LIVING AI BRAIN & FOUNDRY HERO STAGE              -->
     <!-- =================================================================== -->
     <section id="tab-factory" class="tab-panel active" role="tabpanel" aria-labelledby="tab-btn-factory">
       <div class="section-head hero-head">
         <div>
-          <h2 class="hero-title" data-i18n="factory.title">PanyaForge × AI Brain</h2>
+          <h2 class="hero-title" data-i18n="factory.title">PanyaForge Living AI Brain &amp; Foundry</h2>
           <p class="sub">
-            <span data-i18n="factory.kpi_prefix">Your factory holds</span>
+            <span data-i18n="factory.kpi_prefix">Your PanyaForge holds</span>
             <strong>__SESSIONS__</strong> <span data-i18n="factory.kpi_sessions">conversations</span>
             (<strong>__MESSAGES__</strong> <span data-i18n="factory.kpi_messages">messages</span>)
             <span data-i18n="factory.kpi_from">from</span> <strong>__NSOURCES__</strong>,
@@ -111,12 +111,12 @@
         <div class="hero-both-grid">
           <div class="hero-floor">
             <div class="hero-floor-room">
-              <div class="stage" tabindex="0" style="--sh: __SH__px; --gw: __GW__px; --gd: __GD__px;" data-fit="__FIT__" role="img" aria-label="3D factory floor: each AI agent is a machine sending crates of conversations into the factory, which ships training pairs. The same numbers are in the tables below." aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown 0 R">
+              <div class="stage" tabindex="0" style="--sh: __SH__px; --gw: __GW__px; --gd: __GD__px;" data-fit="__FIT__" role="img" aria-label="3D PanyaForge floor: each AI agent sends conversations into PanyaForge, evolving shared memory and training pairs. The same numbers are in the tables below." aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown 0 R">
                 <div class="world"><div class="ground"></div>__SCENE__</div>
               </div>
             </div>
             <div class="ctl hero-bar" data-ux-min="guided">
-              <a href="#factory-details" class="hero-link" data-i18n="hero.details_link">Factory details</a>
+              <a href="#factory-details" class="hero-link" data-i18n="hero.details_link">Training &amp; capture details</a>
               <span class="sr-only" data-i18n="factory.stage_hint">Each machine is one AI agent: taller means more messages, a faster belt means a busier agent. Drag the floor to look around.</span>
               <div class="ctl-buttons">
                 <button type="button" class="btn btn-sm btn-secondary" data-d="-30" data-i18n="factory.turn_left">Turn left</button>
@@ -246,7 +246,7 @@
 
       <div class="section-block" data-ux-min="guided">
         <h3 data-i18n="factory.more_title">Add more conversations</h3>
-        <p class="lead" data-i18n="factory.more_lead">More agents connected to the factory means richer training data above.</p>
+        <p class="lead" data-i18n="factory.more_lead">More agents connected to PanyaForge means richer shared memory and training data above.</p>
         <ul class="more">__MORE__</ul>
       </div>
 
@@ -289,7 +289,7 @@
     <!-- =================================================================== -->
     <section id="tab-brain" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-brain">
       <div class="section-head">
-        <h2 data-i18n="brain.title">Second Brain &amp; GraphRAG Studio</h2>
+        <h2 data-i18n="brain.title">PanyaForge Living Brain &amp; GraphRAG</h2>
         <p class="lead" data-i18n="brain.subtitle">Unified local knowledge graph, hybrid RAG &amp; GraphRAG playground, cross-AI memory vault, fine-tuning/RAGAS bridge, and 1-click MCP connect wizard.</p>
       </div>
 
@@ -608,7 +608,7 @@
       <!-- Card 5: Second Brain -> Fine-Tuning & RAGAS Eval Bridge -->
       <article class="card" data-ux-min="guided">
         <div class="card-head">
-          <h3 data-i18n="brain.bridge_title">Second Brain &rarr; Fine-Tuning &amp; RAGAS Eval Bridge</h3>
+          <h3 data-i18n="brain.bridge_title">Knowledge-to-Model Distillation &amp; RAG Evaluation</h3>
         </div>
         <fieldset class="fieldset">
           <legend data-i18n="brain.bridge_synth_legend">Dataset Synthesizer</legend>
@@ -757,12 +757,12 @@
         <button type="button" class="btn btn-sm btn-secondary" data-switch-ux-mode="pro" data-i18n="ux.unlock_pro">Show Advanced GraphRAG, HippoRAG v5 &amp; Governance Tools</button>
       </div>
 
-      <!-- Card 7: Second Brain Governance, Self-Learning & Scoped Auth -->
+      <!-- Card 7: PanyaForge Brain Governance, Self-Learning & Scoped Auth -->
       <article id="card-brain-governance" class="card" data-ux-min="guided">
         <div class="card-head">
-          <h3 data-i18n="gov.title">Second Brain Governance, Self-Learning &amp; Scoped Auth</h3>
+          <h3 data-i18n="gov.title">Brain Governance, Privacy &amp; Access Control</h3>
         </div>
-        <p class="lead" data-i18n="gov.subtitle">Preview session startup context, manage self-learning drafts, run quote-before-assert audits, exclude paths, issue scoped bearer tokens, and sync NoseKnows vaults.</p>
+        <p class="lead" data-i18n="gov.subtitle">Preview session startup context, manage self-learning drafts, run quote-before-assert audits, exclude paths, issue scoped bearer tokens, and sync Markdown vaults.</p>
 
         <fieldset class="fieldset">
           <legend data-i18n="gov.start_legend">Session Startup &amp; System Prompt</legend>
@@ -847,16 +847,16 @@
         </fieldset>
 
         <fieldset class="fieldset mt-sm">
-          <legend data-i18n="gov.nk_legend">NoseKnows Vault Sync</legend>
+          <legend data-i18n="gov.nk_legend">Markdown Vault Sync</legend>
           <div class="form-grid">
             <div class="field field-wide">
-              <label for="brain-noseknows-path" data-i18n="gov.nk_path_label">NoseKnows Vault Path</label>
-              <input type="text" id="brain-noseknows-path" placeholder="/path/to/noseknows-vault" autocomplete="off">
+              <label for="brain-noseknows-path" data-i18n="gov.nk_path_label">Markdown Vault Path (Obsidian / .md folder)</label>
+              <input type="text" id="brain-noseknows-path" placeholder="/path/to/markdown-vault" autocomplete="off">
             </div>
           </div>
           <div class="btn-row">
-            <button type="button" id="btn-brain-ingest-noseknows" class="btn btn-primary" data-live-only data-i18n="gov.btn_nk_ingest">Ingest from NoseKnows</button>
-            <button type="button" id="btn-brain-export-noseknows" class="btn btn-secondary" data-live-only data-i18n="gov.btn_nk_export">Export to NoseKnows</button>
+            <button type="button" id="btn-brain-ingest-noseknows" class="btn btn-primary" data-live-only data-i18n="gov.btn_nk_ingest">Ingest Markdown Vault</button>
+            <button type="button" id="btn-brain-export-noseknows" class="btn btn-secondary" data-live-only data-i18n="gov.btn_nk_export">Export Markdown Vault</button>
           </div>
           <div id="brain-noseknows-status" class="report-panel mt-sm" role="status" aria-live="polite"></div>
         </fieldset>
@@ -923,7 +923,7 @@
       <div id="bp-workbench" class="bp-workbench" role="region" aria-labelledby="bp-workbench-title" data-ux-min="pro">
         <div class="bp-workbench-head">
           <div class="card-head">
-            <h3 id="bp-workbench-title" data-i18n="bp.title">Beyond-Paper Second Brain Workbench</h3>
+            <h3 id="bp-workbench-title" data-i18n="bp.title">Beyond-Paper Visual Workbench</h3>
             <button type="button" id="bp-refresh-all-btn" class="btn btn-secondary" data-i18n="bp.refresh_all">Refresh Beyond-Paper</button>
           </div>
           <p class="lead" data-i18n="bp.subtitle">Bi-temporal time-travel, multi-agent blackboard, sleep consolidation, agentic GraphRAG, code impact, and benchmark flywheel.</p>
@@ -1969,7 +1969,7 @@
           <button type="button" id="btn-exp-search" class="btn btn-primary" data-live-only data-i18n="explore.btn_search">Search</button>
         </div>
         <div id="exp-search-results" class="search-results">
-          <p class="empty-state" data-i18n="explore.search_empty">Enter keywords to search across your local factory archive.</p>
+          <p class="empty-state" data-i18n="explore.search_empty">Enter keywords to search across your local PanyaForge archive.</p>
         </div>
       </article>
 

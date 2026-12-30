@@ -41,7 +41,7 @@ use panyaforge::updater::UpdateManager;
 #[command(
     name = "panyaforge",
     version,
-    about = "PanyaForge (ปัญญาฟอร์จ · โรงงานปัญญา) — Local AI Data, Fine-Tuning & Multi-Platform Serving Foundry"
+    about = "PanyaForge (ปัญญาฟอร์จ · โรงงานปัญญา) — Local-First Living AI Second Brain & Model Foundry (GraphRAG, MCP, Fine-Tuning & Serving)"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -379,7 +379,7 @@ enum Commands {
         no_open: bool,
     },
 
-    /// Universal Second Brain memory vault & multi-source knowledge ingestion
+    /// Living AI Second Brain memory vault, evolving skills & multi-source knowledge ingestion
     Brain {
         #[command(subcommand)]
         command: Box<BrainCommand>,
@@ -397,13 +397,13 @@ enum Commands {
         command: Box<GraphCommand>,
     },
 
-    /// Bridge Second Brain / RAG / GraphRAG into Fine-Tuning datasets & RAGAS-style evaluation
+    /// Distill PanyaForge Brain & GraphRAG knowledge into Fine-Tuning datasets, RAGAS eval & benchmarks
     Bridge {
         #[command(subcommand)]
         command: Box<BridgeCommand>,
     },
 
-    /// Inspect Thai/multilingual Corpus Factory catalog, zero-taint License Gate, and OCR Forge tools
+    /// Inspect PanyaForge Thai/multilingual corpus catalog, zero-taint License Gate, and OCR tools
     Corpus {
         #[command(subcommand)]
         command: Box<CorpusCommand>,
@@ -1817,6 +1817,7 @@ async fn cmd_serve(paths: StorePaths, host: &str, port: u16, no_open: bool) -> R
         brand::APP_NAME_TH,
         brand::VERSION
     );
+    println!("  {}", brand::TAGLINE_EN);
     println!("  Bound address:             {addr}");
     println!("  Local UI / หน้าควบคุมในเครื่อง: {browse_url}");
     println!("  Streamable HTTP MCP:       {browse_url}/mcp (discovery: {browse_url}/mcp/info)");
@@ -2023,11 +2024,11 @@ fn cmd_doctor(paths: &StorePaths, as_json: bool) -> Result<()> {
     println!("{}", "=".repeat(64));
     println!("Store:          {}", paths.root.display());
     println!(
-        "Legacy store:   {}",
+        "Store mode:     {}",
         if paths.using_legacy_store {
-            "ACTIVE (backward-compatible ~/.data-factory store in use)"
+            "compat (existing legacy store path in use)"
         } else {
-            "inactive (native ~/.panyaforge store)"
+            "native (~/.panyaforge)"
         }
     );
     if let Some(ref legacy_mlx) = paths.legacy_mlx_models {

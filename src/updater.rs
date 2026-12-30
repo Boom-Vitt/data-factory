@@ -721,7 +721,10 @@ pub fn extract_binary_from_zip(
             .by_index(idx)
             .with_context(|| format!("failed to read zip entry #{idx}"))?;
 
-        let raw_name = entry.name().to_string();
+        let raw_name = entry
+            .name()
+            .with_context(|| format!("invalid zip entry name #{idx}"))?
+            .into_owned();
         if entry.is_symlink() {
             bail!("refusing zip archive containing symlink entry: {raw_name:?}");
         }

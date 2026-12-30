@@ -119,6 +119,89 @@ impl IntoResponse for ApiError {
     }
 }
 
+/// Strictly validates that an HTTP `Host` header (or `:authority`) targets loopback
+/// (`127.0.0.1`, `localhost`, or `[::1]`) with an optional valid `:port` and no userinfo/path.
+pub fn is_allowed_localhost_host(host: &str) -> bool {
+    let trimmed = host.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    for prefix in ["127.0.0.1", "localhost", "[::1]"] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            if rest.is_empty() {
+                return true;
+            }
+            if let Some(port_str) = rest.strip_prefix(':') {
+                return !port_str.is_empty()
+                    && port_str.bytes().all(|b| b.is_ascii_digit())
+                    && matches!(port_str.parse::<u16>(), Ok(p) if p > 0);
+            }
+            return false;
+        }
+    }
+    false
+}
+
+/// Core validation logic for [`localhost_host_guard`].
+fn check_host_guard(
+    headers: &header::HeaderMap,
+    authority: Option<&str>,
+    allow_remote_host: bool,
+) -> std::result::Result<(), ApiError> {
+    let mut hosts = headers.get_all(header::HOST).iter();
+    let first_host = hosts.next();
+    if hosts.next().is_some() {
+        return Err(ApiError::forbidden(
+            "Forbidden request: duplicate Host headers",
+        ));
+    }
+
+    if !allow_remote_host {
+        if let Some(host_val) = first_host {
+            let allowed = host_val
+                .to_str()
+                .map(is_allowed_localhost_host)
+                .unwrap_or(false);
+            if !allowed {
+                return Err(ApiError::forbidden(
+                    "Forbidden Host header; only localhost hosts are permitted",
+                ));
+            }
+        }
+        if let Some(auth) = authority {
+            if !is_allowed_localhost_host(auth) {
+                return Err(ApiError::forbidden(
+                    "Forbidden request authority; only localhost hosts are permitted",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// DNS rebinding & Host header smuggling guard.
+///
+/// Always rejects duplicate `Host` headers. Unless both `PANYAFORGE_ALLOW_REMOTE_BIND=1`
+/// and a master bearer token are configured, rejects any non-loopback `Host` header or
+/// HTTP/2 `:authority` across all HTTP methods (including `GET` and `/mcp`).
+pub async fn localhost_host_guard(req: Request, next: Next) -> Response {
+    let allow_remote_host = is_remote_bind_allowed_env()
+        && crate::brain::tokens::master_token_from_env().is_some();
+    if let Err(err) = check_host_guard(
+        req.headers(),
+        req.uri().authority().map(|a| a.as_str()),
+        allow_remote_host,
+    ) {
+        return err.into_response();
+    }
+    next.run(req).await
+}
+
 /// Strictly validates that an HTTP `Origin` header targets loopback (`127.0.0.1`,
 /// `localhost`, or `[::1]`) with a clean host boundary (`:` + valid port or end of string).
 pub fn is_allowed_localhost_origin(origin: &str) -> bool {
@@ -246,6 +329,20 @@ const GUEST_ADMIN_PATH_PREFIXES: &[&str] = &[
     "/api/bridge/compare-modes",
     "/api/bridge/flywheel/run",
     "/api/system/update",
+    "/api/overview",
+    "/api/collect",
+    "/api/import",
+    "/api/ocr",
+    "/api/asr",
+    "/api/media/attachments",
+    "/api/preprocess",
+    "/api/postprocess",
+    "/api/brain/api-settings",
+    "/api/brain/learn",
+    "/api/corpus/plan",
+    "/api/corpus/import-ocr",
+    "/api/mcp/clients",
+    "/api/mcp/install",
 ];
 
 fn normalize_route_path(path: &str) -> String {
@@ -469,14 +566,25 @@ pub async fn security_headers_middleware(req: Request, next: Next) -> Response {
     response
 }
 
-async fn health_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
-    Json(json!({
+fn build_health_payload(paths: &StorePaths, has_master_token: bool) -> serde_json::Value {
+    let mut payload = json!({
         "ok": true,
         "app": brand::APP_NAME,
         "app_th": brand::APP_NAME_TH,
         "version": brand::VERSION,
-        "store": state.paths.root.display().to_string(),
-    }))
+    });
+    // Omit local filesystem path when master-token auth is enabled (remote/protected mode).
+    if !has_master_token {
+        payload["store"] = json!(paths.root.display().to_string());
+    }
+    payload
+}
+
+async fn health_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    Json(build_health_payload(
+        &state.paths,
+        crate::brain::tokens::master_token_from_env().is_some(),
+    ))
 }
 
 /// Reports live server capabilities, dynamically reflecting the registered MCP catalog
@@ -635,6 +743,7 @@ pub fn build_router(state: Arc<AppState>, html_renderer: HtmlRenderer) -> Router
         ))
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
         .layer(middleware::from_fn(localhost_origin_guard))
+        .layer(middleware::from_fn(localhost_host_guard))
         .layer(middleware::from_fn(security_headers_middleware))
 }
 
@@ -871,6 +980,80 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+        server.abort();
+    }
+
+    #[test]
+    fn test_is_allowed_localhost_host() {
+        for valid in [
+            "127.0.0.1",
+            "127.0.0.1:7860",
+            "localhost",
+            "LOCALHOST:80",
+            "[::1]",
+            "[::1]:7860",
+        ] {
+            assert!(
+                is_allowed_localhost_host(valid),
+                "expected loopback host {valid:?} to be allowed"
+            );
+        }
+        for invalid in [
+            "",
+            "evil.com",
+            "evil.com:7860",
+            "localhost.evil.com",
+            "127.0.0.1.evil.com:7860",
+            "127.0.0.1:0",
+            "127.0.0.1:70000",
+            "127.0.0.1/path",
+            "user@localhost:7860",
+            "[::1]evil",
+        ] {
+            assert!(
+                !is_allowed_localhost_host(invalid),
+                "expected non-loopback/malformed host {invalid:?} to be rejected"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_localhost_host_guard_blocks_dns_rebinding_and_duplicate_host() {
+        let app = Router::new()
+            .route("/read", get(|| async { Json(json!({ "ok": true })) }))
+            .layer(axum::middleware::from_fn(localhost_host_guard));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // Valid loopback Host header passes
+        let resp = client.get(format!("{base}/read")).send().await.unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+        // DNS rebinding Host header on GET is blocked with 403 Forbidden
+        let resp = client
+            .get(format!("{base}/read"))
+            .header("Host", "rebind.evil.com:7860")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // Subdomain-spoofed localhost Host is blocked with 403 Forbidden
+        let resp = client
+            .get(format!("{base}/read"))
+            .header("Host", "localhost.evil.com:7860")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
 
         server.abort();
     }
@@ -1323,9 +1506,15 @@ mod tests {
             );
         }
 
-        // Both ReadOnly and ReadWrite guests are blocked on admin token/exclude/drafts/watch/graph-patch/consolidate/raptor-build/code-impact-build/flywheel-run endpoints
+        // Both ReadOnly and ReadWrite guests are blocked on admin token/exclude/drafts/watch/graph-patch/consolidate/raptor-build/code-impact-build/flywheel-run/data/mcp endpoints
         for auth in [ro_auth.as_str(), rw_auth.as_str()] {
-            for admin_get_path in ["/api/brain/tokens", "/api/brain/watch"] {
+            for admin_get_path in [
+                "/api/brain/tokens",
+                "/api/brain/watch",
+                "/api/mcp/clients",
+                "/api/preprocess/report",
+                "/api/postprocess/report",
+            ] {
                 let resp = client
                     .get(format!("{base}{admin_get_path}"))
                     .header("Authorization", auth)
@@ -1353,6 +1542,16 @@ mod tests {
                 "/api/code/impact/build",
                 "/api/bridge/flywheel/run",
                 "/api/bridge/benchmark",
+                "/api/collect",
+                "/api/import",
+                "/api/ocr",
+                "/api/asr",
+                "/api/preprocess",
+                "/api/postprocess",
+                "/api/postprocess/eval",
+                "/api/postprocess/model-card",
+                "/api/postprocess/inspect-checkpoint",
+                "/api/mcp/install",
             ] {
                 let resp = client
                     .post(format!("{base}{admin_path}"))
@@ -2610,6 +2809,239 @@ mod tests {
                 resp.status(),
                 reqwest::StatusCode::FORBIDDEN,
                 "{role} must receive 403 on POST /api/system/update"
+            );
+        }
+
+        server.abort();
+    }
+
+    #[test]
+    fn test_check_host_guard_and_health_store_omission() {
+        // Duplicate Host headers are ALWAYS rejected, even in authenticated remote-bind mode
+        let mut dup_headers = header::HeaderMap::new();
+        dup_headers.append(header::HOST, header::HeaderValue::from_static("127.0.0.1:7860"));
+        dup_headers.append(header::HOST, header::HeaderValue::from_static("localhost:7860"));
+        assert_eq!(
+            check_host_guard(&dup_headers, None, false).unwrap_err().status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            check_host_guard(&dup_headers, None, true).unwrap_err().status,
+            StatusCode::FORBIDDEN
+        );
+
+        // Non-loopback Host header and HTTP/2 :authority are rejected when remote bind is disabled
+        let mut evil_headers = header::HeaderMap::new();
+        evil_headers.insert(header::HOST, header::HeaderValue::from_static("rebind.evil.com:7860"));
+        assert_eq!(
+            check_host_guard(&evil_headers, None, false).unwrap_err().status,
+            StatusCode::FORBIDDEN
+        );
+        let empty_headers = header::HeaderMap::new();
+        assert_eq!(
+            check_host_guard(&empty_headers, Some("rebind.evil.com:7860"), false)
+                .unwrap_err()
+                .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            check_host_guard(&empty_headers, Some("localhost.evil.com"), false)
+                .unwrap_err()
+                .status,
+            StatusCode::FORBIDDEN
+        );
+
+        // Authenticated remote bind mode allows a single non-loopback Host / :authority
+        assert!(check_host_guard(&evil_headers, Some("rebind.evil.com:7860"), true).is_ok());
+
+        // Loopback Host / :authority is always allowed
+        let mut local_headers = header::HeaderMap::new();
+        local_headers.insert(header::HOST, header::HeaderValue::from_static("[::1]:7860"));
+        assert!(check_host_guard(&local_headers, Some("localhost:7860"), false).is_ok());
+
+        // /api/health omits local store path when master token auth is enabled
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = StorePaths::from_root(tmp.path().to_path_buf());
+        let open_health = build_health_payload(&paths, false);
+        assert!(open_health.get("store").and_then(|v| v.as_str()).is_some());
+        let protected_health = build_health_payload(&paths, true);
+        assert!(protected_health.get("store").is_none());
+        assert_eq!(protected_health["ok"], true);
+    }
+
+    #[tokio::test]
+    async fn test_dns_rebinding_host_guard_on_brain_memories_and_mcp() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = StorePaths::from_root(tmp.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let renderer: HtmlRenderer = Arc::new(|_| String::new());
+        let (addr, listener, app) = bind_server(paths, 0, renderer).await.unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+        let mcp_init = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": { "name": "sec-test", "version": "1.0" }
+            }
+        });
+
+        // Loopback requests succeed on GET /api/brain/memories, GET /mcp/info, and POST /mcp
+        assert_eq!(
+            client
+                .get(format!("{base}/api/brain/memories"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            reqwest::StatusCode::OK
+        );
+        assert_eq!(
+            client
+                .get(format!("{base}/mcp/info"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            reqwest::StatusCode::OK
+        );
+        assert_eq!(
+            client
+                .post(format!("{base}/mcp"))
+                .json(&mcp_init)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            reqwest::StatusCode::OK
+        );
+
+        // DNS rebinding Host headers are blocked with 403 on GET /api/brain/memories, GET /mcp/info, and POST /mcp
+        for evil_host in ["rebind.evil.com:7860", "localhost.evil.com:7860", "127.0.0.1.evil.com"] {
+            let resp = client
+                .get(format!("{base}/api/brain/memories"))
+                .header("Host", evil_host)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::FORBIDDEN,
+                "expected 403 on GET /api/brain/memories for Host {evil_host}"
+            );
+
+            let resp = client
+                .get(format!("{base}/mcp/info"))
+                .header("Host", evil_host)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::FORBIDDEN,
+                "expected 403 on GET /mcp/info for Host {evil_host}"
+            );
+
+            let resp = client
+                .post(format!("{base}/mcp"))
+                .header("Host", evil_host)
+                .json(&mcp_init)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::FORBIDDEN,
+                "expected 403 on POST /mcp for Host {evil_host}"
+            );
+        }
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_guest_readwrite_rejected_on_routes_data_and_mcp_admin_endpoints() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = StorePaths::from_root(tmp.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let rw_created = crate::brain::tokens::create_guest_token(
+            &paths,
+            "rw-data-sec",
+            vec!["work".to_string()],
+            TokenPermission::ReadWrite,
+            Some(7),
+        )
+        .unwrap();
+        let rw_auth = format!("Bearer {}", rw_created.plaintext_token);
+
+        let renderer: HtmlRenderer = Arc::new(|_| String::new());
+        let (addr, listener, app) = bind_server(paths, 0, renderer).await.unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        for get_path in [
+            "/api/overview",
+            "/api/media/attachments",
+            "/api/preprocess/report",
+            "/api/preprocess/turn-kinds",
+            "/api/postprocess/report",
+            "/api/mcp/clients",
+            "/api/brain/api-settings",
+        ] {
+            let resp = client
+                .get(format!("{base}{get_path}"))
+                .header("Authorization", rw_auth.as_str())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::FORBIDDEN,
+                "ReadWrite guest must be rejected with 403 on GET {get_path}"
+            );
+        }
+
+        for post_path in [
+            "/api/collect",
+            "/api/import",
+            "/api/ocr",
+            "/api/asr",
+            "/api/media/attachments",
+            "/api/preprocess",
+            "/api/postprocess",
+            "/api/postprocess/preview-template",
+            "/api/postprocess/eval",
+            "/api/postprocess/model-card",
+            "/api/postprocess/inspect-checkpoint",
+            "/api/mcp/install",
+            "/api/brain/api-settings",
+            "/api/brain/learn",
+            "/api/corpus/plan",
+            "/api/corpus/import-ocr",
+        ] {
+            let resp = client
+                .post(format!("{base}{post_path}"))
+                .header("Authorization", rw_auth.as_str())
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::FORBIDDEN,
+                "ReadWrite guest must be rejected with 403 on POST {post_path}"
             );
         }
 

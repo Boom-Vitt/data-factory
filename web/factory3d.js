@@ -1690,7 +1690,7 @@
       { id: 'n8', title: 'Codex', type: 'agent', desc: 'Connected AI engineering agent recalling standing rules and code impact.' },
       { id: 'n9', title: 'Gemini CLI', type: 'agent', desc: 'Connected multimodal AI agent querying Neuro-Hippocampal RAG via MCP.' },
       { id: 'n10', title: 'Standing Rules', type: 'decision', desc: 'Pinned cross-client preferences and architecture decisions enforced automatically.' },
-      { id: 'n11', title: 'Fine-Tuning Foundry', type: 'training', desc: '15 paradigms x 9 backends transforming Second Brain data into local specialized models.' },
+      { id: 'n11', title: 'Fine-Tuning Foundry', type: 'training', desc: '15 paradigms x 9 backends distilling PanyaForge knowledge and skills into local specialized models.' },
     ];
     const STARTER_LINKS = [
       [0, 1], [0, 2], [0, 4], [0, 5], [1, 3], [1, 4], [2, 10], [3, 6],
