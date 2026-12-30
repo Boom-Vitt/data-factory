@@ -1624,3 +1624,51 @@ fn ui_contract_v03_living_cortex_home_quickstart_and_paxa_skills() {
         "v0.3 / placeholder i18n keys missing from DICT.th: {missing_th:#?}"
     );
 }
+
+#[test]
+fn ui_contract_minimal_ui_and_self_updater_controls() {
+    let dir = tempdir().expect("create isolated tempdir");
+    let paths = StorePaths::from_root(dir.path().to_path_buf());
+    paths.ensure_dirs().expect("ensure store directories");
+
+    let html = render_live_app(&paths);
+
+    // 1. Quiet version badge + hidden-by-default 1-click update button + restart banner
+    for needle in [
+        "id=\"pf-version-badge\"",
+        "id=\"btn-system-update\"",
+        "id=\"pf-update-status\"",
+        "id=\"pf-update-banner\"",
+        "id=\"home-more-tools\"",
+        "id=\"btn-nav-pro-tools\"",
+        "data-ux-mode=\"easy\"",
+    ] {
+        assert!(
+            html.contains(needle),
+            "rendered UI missing minimal UI / self-updater element: {needle}"
+        );
+    }
+
+    // Update button must stay hidden until /api/system/version reports update_available === true
+    assert!(
+        html.contains("id=\"btn-system-update\" class=\"btn btn-sm pf-update-btn\" hidden"),
+        "update button must be hidden by default when up-to-date"
+    );
+
+    // 2. factory3d.js wires /api/system/version and /api/system/update safely
+    let web_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("web");
+    let factory3d_js =
+        fs::read_to_string(web_dir.join("factory3d.js")).expect("read web/factory3d.js");
+    for needle in [
+        "/api/system/version",
+        "/api/system/update",
+        "isSafeGithubReleaseUrl",
+        "checkSystemVersion",
+        "triggerSystemUpdate",
+    ] {
+        assert!(
+            factory3d_js.contains(needle),
+            "web/factory3d.js missing self-updater contract: {needle}"
+        );
+    }
+}
