@@ -8797,6 +8797,7 @@ mod tests {
                 pinned_only: false,
                 top_k: 5,
                 include_expired: false,
+                as_of: None,
             }),
         )
         .await
@@ -8815,6 +8816,7 @@ mod tests {
                 pinned_only: false,
                 top_k: 5,
                 include_expired: false,
+                as_of: None,
             }),
         )
         .await
@@ -12990,6 +12992,7 @@ mod tests {
                         pinned_only: false,
                         top_k: 5,
                         include_expired: false,
+                        as_of: None,
                     }),
                 )
                 .await
