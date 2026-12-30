@@ -1,0 +1,118 @@
+name: Sync READMEs from Code
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'package.json'
+      - 'pyproject.toml'
+      - 'src/**'
+      - 'web/**'
+      - 'scripts/**'
+      - 'bridges/**'
+      - 'docs/**'
+      - 'tests/*.rs'
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      commit_mode:
+        description: 'How to apply README updates (direct_push works out of the box; pull_request requires Actions PR creation enabled in repo settings)'
+        required: false
+        default: 'direct_push'
+        type: choice
+        options:
+          - direct_push
+          - pull_request
+
+concurrency:
+  group: readme-sync-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync-readme:
+    name: Auto-sync README.md & README.en.md
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      - name: Regenerate README.md and README.en.md from live codebase
+        id: sync
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/sync_readme.py
+          version="$(python3 -c 'import json, subprocess; print(json.loads(subprocess.check_output(["python3", "scripts/sync_readme.py", "--json"]))["version"])')"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          if git diff --quiet -- README.md README.en.md; then
+            echo "changed=false" >> "${GITHUB_OUTPUT}"
+            echo "README.md and README.en.md are already up to date with v${version}."
+          else
+            echo "changed=true" >> "${GITHUB_OUTPUT}"
+            git diff --stat -- README.md README.en.md
+          fi
+
+      - name: Verify synced READMEs and all Markdown links/anchors
+        if: steps.sync.outputs.changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/sync_readme.py --check
+          python3 tests/test_sync_readme.py
+          python3 test_factory.py
+
+      - name: Commit and push updated READMEs to main
+        if: steps.sync.outputs.changed == 'true' && (inputs.commit_mode != 'pull_request')
+        env:
+          SYNC_VERSION: ${{ steps.sync.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "Vittawat (BoomBigNose)"
+          git config user.email "169876956+Boom-Vitt@users.noreply.github.com"
+          git add README.md README.en.md
+          git commit -m "docs(readme): auto-sync README.md & README.en.md to v${SYNC_VERSION} [skip ci]"
+          git pull --rebase origin main
+          git push origin HEAD:main
+
+      - name: Open or update Pull Request with synced READMEs
+        if: steps.sync.outputs.changed == 'true' && inputs.commit_mode == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SYNC_VERSION: ${{ steps.sync.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          branch="chore/auto-sync-readme"
+          git config user.name "Vittawat (BoomBigNose)"
+          git config user.email "169876956+Boom-Vitt@users.noreply.github.com"
+          git checkout -B "${branch}"
+          git add README.md README.en.md
+          git commit -m "docs(readme): auto-sync README.md & README.en.md to v${SYNC_VERSION}"
+          git fetch origin "${branch}" >/dev/null 2>&1 || true
+          git push --force-with-lease origin "${branch}"
+          if gh pr view "${branch}" >/dev/null 2>&1; then
+            gh pr edit "${branch}" \
+              --title "docs(readme): auto-sync README.md & README.en.md to v${SYNC_VERSION}" \
+              --body "Automated README sync generated from live codebase introspection (\`scripts/sync_readme.py\`)."
+          else
+            gh pr create \
+              --base main \
+              --head "${branch}" \
+              --title "docs(readme): auto-sync README.md & README.en.md to v${SYNC_VERSION}" \
+              --body "Automated README sync generated from live codebase introspection (\`scripts/sync_readme.py\`)."
+          fi

@@ -46,6 +46,7 @@ jobs:
       - run: python test_mega_factory.py
       - run: python eval_brain.py
       - run: python tests/test_paxa_bridge.py
+      - run: python tests/test_sync_readme.py
       - run: pip install . && noseknows brain graph && noseknows brain learn
 
   rust-linux:
@@ -112,6 +113,7 @@ jobs:
       - run: python test_mega_factory.py
       - run: python eval_brain.py
       - run: python tests/test_paxa_bridge.py
+      - run: python tests/test_sync_readme.py
       - run: pip install . && noseknows brain graph && noseknows brain learn
 
   cross-os-rust-macos:
