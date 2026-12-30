@@ -380,22 +380,58 @@ fn discover_gemini(home: &Path) -> Vec<PathBuf> {
     files
 }
 
-fn discover_antigravity(home: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let brain_dir = home.join(".gemini").join("antigravity").join("brain");
-    let Ok(entries) = fs::read_dir(&brain_dir) else {
-        return files;
-    };
-    for entry in entries.flatten() {
-        let p = entry
-            .path()
-            .join(".system_generated")
-            .join("logs")
-            .join("transcript_full.jsonl");
-        if p.is_file() {
-            files.push(p);
+fn discover_antigravity_brain_root(root: &Path, prefer_compact: bool, out: &mut Vec<PathBuf>) {
+    if !root.is_dir() {
+        return;
+    }
+    for entry in WalkDir::new(root).into_iter().filter_map(Result::ok) {
+        if !entry.file_type().is_dir() {
+            continue;
+        }
+        if entry.file_name().to_str() != Some("logs") {
+            continue;
+        }
+        let logs_dir = entry.path();
+        let parent_is_sysgen = logs_dir
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|s| s.to_str())
+            == Some(".system_generated");
+        if !parent_is_sysgen {
+            continue;
+        }
+
+        let (primary, fallback) = if prefer_compact {
+            ("transcript.jsonl", "transcript_full.jsonl")
+        } else {
+            ("transcript_full.jsonl", "transcript.jsonl")
+        };
+
+        let primary_path = logs_dir.join(primary);
+        if primary_path.is_file() {
+            out.push(primary_path);
+        } else {
+            let fallback_path = logs_dir.join(fallback);
+            if fallback_path.is_file() {
+                out.push(fallback_path);
+            }
         }
     }
+}
+
+/// Discover Antigravity IDE (`~/.gemini/antigravity/brain/...`) and Antigravity Cloud / Jetski
+/// (`~/.gemini/jetski/brain/**/.system_generated/logs/transcript.jsonl`, falling back to
+/// `transcript_full.jsonl` only when `transcript.jsonl` is absent in the same log directory).
+pub fn discover_antigravity(home: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let legacy_brain = home.join(".gemini").join("antigravity").join("brain");
+    discover_antigravity_brain_root(&legacy_brain, false, &mut files);
+
+    let jetski_brain = home.join(".gemini").join("jetski").join("brain");
+    discover_antigravity_brain_root(&jetski_brain, true, &mut files);
+
+    files.sort();
+    files.dedup();
     files
 }
 
@@ -420,15 +456,385 @@ fn session_id_from_stem(path: &Path) -> String {
         .to_string()
 }
 
-fn session_id_antigravity(path: &Path) -> String {
-    // .../<brain>/<conversation-id>/.system_generated/logs/transcript_full.jsonl -> parent[2]
+fn is_valid_antigravity_conv_id(candidate: &str) -> bool {
+    let trimmed = candidate.trim();
+    !trimmed.is_empty()
+        && !matches!(
+            trimmed,
+            "logs" | ".system_generated" | "brain" | "jetski" | "antigravity" | ".gemini"
+        )
+}
+
+/// Extract the clean conversation ID (`<conv_id>`, parent of `.system_generated`) from either
+/// legacy Antigravity (`.../.gemini/antigravity/brain/<conv_id>/.system_generated/logs/...`)
+/// or nested Jetski Cloud (`.../.gemini/jetski/brain/v1/default/<env>/<conv_id>/.system_generated/logs/...`)
+/// transcript paths without colliding with `"logs"` or `".system_generated"`.
+pub fn session_id_antigravity(path: &Path) -> String {
+    for ancestor in path.ancestors() {
+        if ancestor.file_name().and_then(|s| s.to_str()) == Some(".system_generated") {
+            if let Some(conv_id) = ancestor
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|s| s.to_str())
+                .filter(|s| is_valid_antigravity_conv_id(s))
+            {
+                return conv_id.trim().to_string();
+            }
+            return "unknown".to_string();
+        }
+    }
+
     path.ancestors()
         .nth(3)
-        .and_then(|p| p.file_name())
+        .and_then(Path::file_name)
         .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("unknown")
-        .to_string()
+        .filter(|s| is_valid_antigravity_conv_id(s))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+fn classify_antigravity_role(raw: &str) -> Option<&'static str> {
+    let upper = raw.trim().to_ascii_uppercase();
+    if upper == "USER" || upper == "HUMAN" || upper.starts_with("USER_") {
+        Some("user")
+    } else if upper == "MODEL"
+        || upper == "ASSISTANT"
+        || upper.starts_with("MODEL_")
+        || upper.starts_with("ASSISTANT_")
+    {
+        Some("assistant")
+    } else {
+        None
+    }
+}
+
+fn extract_ag_role(obj: &serde_json::Map<String, serde_json::Value>) -> Option<&'static str> {
+    for key in ["source", "role", "author", "sender", "type"] {
+        if let Some(raw) = obj.get(key).and_then(serde_json::Value::as_str) {
+            if let Some(role) = classify_antigravity_role(raw) {
+                return Some(role);
+            }
+        }
+    }
+    None
+}
+
+fn extract_ag_ts(obj: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    for key in ["created_at", "timestamp", "createdAt", "ts"] {
+        if let Some(val) = obj.get(key) {
+            match val {
+                serde_json::Value::String(s) if !s.trim().is_empty() => return Some(s.clone()),
+                serde_json::Value::Number(n) => return Some(n.to_string()),
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+fn extract_ag_model(obj: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    if let Some(val) = obj.get("model") {
+        if let Some(s) = val
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+        {
+            return Some(s.to_string());
+        }
+        if let Some(map) = val.as_object() {
+            for k in ["id", "modelID", "model_id", "name", "modelName"] {
+                if let Some(s) = map.get(k).and_then(serde_json::Value::as_str) {
+                    if !s.trim().is_empty() {
+                        return Some(s.to_string());
+                    }
+                }
+            }
+        }
+    }
+    for k in ["modelID", "model_id", "modelType"] {
+        if let Some(s) = obj.get(k).and_then(serde_json::Value::as_str) {
+            if !s.trim().is_empty() {
+                return Some(s.to_string());
+            }
+        }
+    }
+    obj.get("modelInfo")
+        .and_then(serde_json::Value::as_object)
+        .and_then(|info| info.get("modelName"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn extract_ag_cwd(obj: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    const KEYS: &[&str] = &[
+        "cwd",
+        "projectRoot",
+        "project_root",
+        "workspacePath",
+        "workspace_path",
+        "workingDirectory",
+        "working_directory",
+        "workspaceDirectory",
+        "workspace_directory",
+        "workspaceFolder",
+        "workspace_folder",
+    ];
+    for key in KEYS {
+        if let Some(s) = non_empty_opt(obj.get(*key).and_then(serde_json::Value::as_str)) {
+            return Some(s);
+        }
+    }
+    for container in ["metadata", "context", "session", "workspace"] {
+        if let Some(nested) = obj.get(container).and_then(serde_json::Value::as_object) {
+            for key in KEYS {
+                if let Some(s) = non_empty_opt(nested.get(*key).and_then(serde_json::Value::as_str))
+                {
+                    return Some(s);
+                }
+            }
+            if container == "workspace" {
+                for key in ["path", "root", "folder"] {
+                    if let Some(s) =
+                        non_empty_opt(nested.get(key).and_then(serde_json::Value::as_str))
+                    {
+                        return Some(s);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn serialize_json_arg(val: &serde_json::Value) -> String {
+    match val {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Null => String::new(),
+        other => serde_json::to_string(other).unwrap_or_default(),
+    }
+}
+
+fn extract_ag_tool_call_from_obj(
+    item: &serde_json::Map<String, serde_json::Value>,
+) -> Option<ToolCallRecord> {
+    if let Some(fc) = item
+        .get("functionCall")
+        .or_else(|| item.get("function_call"))
+        .or_else(|| item.get("function"))
+        .and_then(serde_json::Value::as_object)
+    {
+        let name = fc
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        let arguments = fc
+            .get("args")
+            .or_else(|| fc.get("arguments"))
+            .or_else(|| fc.get("input"))
+            .map(serialize_json_arg)
+            .unwrap_or_default();
+        return Some(ToolCallRecord {
+            name: name.to_string(),
+            arguments,
+            result: None,
+        });
+    }
+
+    let name = item
+        .get("name")
+        .or_else(|| item.get("tool_name"))
+        .or_else(|| item.get("toolName"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let arguments = item
+        .get("arguments")
+        .or_else(|| item.get("args"))
+        .or_else(|| item.get("input"))
+        .or_else(|| item.get("parameters"))
+        .map(serialize_json_arg)
+        .unwrap_or_default();
+    let result = item
+        .get("result")
+        .or_else(|| item.get("output"))
+        .map(serialize_json_arg)
+        .filter(|s| !s.trim().is_empty());
+
+    Some(ToolCallRecord {
+        name: name.to_string(),
+        arguments,
+        result,
+    })
+}
+
+fn collect_ag_tool_calls(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    out: &mut Vec<ToolCallRecord>,
+) {
+    for key in ["tool_calls", "toolCalls"] {
+        if let Some(arr) = obj.get(key).and_then(serde_json::Value::as_array) {
+            for item in arr.iter().filter_map(serde_json::Value::as_object) {
+                if let Some(tc) = extract_ag_tool_call_from_obj(item) {
+                    out.push(tc);
+                }
+            }
+        }
+    }
+    for key in ["content", "parts", "blocks"] {
+        if let Some(arr) = obj.get(key).and_then(serde_json::Value::as_array) {
+            for item in arr.iter().filter_map(serde_json::Value::as_object) {
+                let block_type = item
+                    .get("type")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase());
+                let is_call = matches!(
+                    block_type.as_deref(),
+                    Some("tool_use" | "tool_call" | "function_call")
+                ) || item.contains_key("functionCall")
+                    || item.contains_key("function_call");
+                if is_call {
+                    if let Some(tc) = extract_ag_tool_call_from_obj(item) {
+                        out.push(tc);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn extract_ag_text(obj: &serde_json::Map<String, serde_json::Value>) -> String {
+    for key in ["content", "parts", "blocks", "text", "body"] {
+        if let Some(val) = obj.get(key) {
+            let candidate = agents::extract_plain_text(val);
+            if !candidate.trim().is_empty() {
+                return candidate;
+            }
+        }
+    }
+    String::new()
+}
+
+/// Parse Antigravity IDE and Antigravity Cloud / Jetski transcript JSONL files cleanly,
+/// supporting both legacy `{"source": "USER_EXPLICIT"|"MODEL", "content": ...}` lines and
+/// Jetski `{"role": ..., "content": ...}`, nested `{"message": {...}}`, and tool-call entries.
+pub fn parse_antigravity_transcript(path: &Path, session_id: &str) -> Vec<MessageRecord> {
+    let Ok(file) = File::open(path) else {
+        return Vec::new();
+    };
+    let mut reader = BufReader::new(file);
+    let mut buf = Vec::new();
+    let mut records = Vec::new();
+    let mut active_cwd: Option<String> = None;
+    let mut first_cwd: Option<String> = None;
+
+    loop {
+        match read_bounded_line(&mut reader, &mut buf, MAX_JSONL_LINE_BYTES) {
+            Ok(BoundedLineRead::Eof) | Err(_) => break,
+            Ok(BoundedLineRead::TooLong) => continue,
+            Ok(BoundedLineRead::Line) => {
+                let line = String::from_utf8_lossy(&buf);
+                let trimmed = line.trim().trim_start_matches('\u{feff}').trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let Ok(serde_json::Value::Object(obj)) = serde_json::from_str(trimmed) else {
+                    continue;
+                };
+
+                if let Some(cwd) = extract_ag_cwd(&obj) {
+                    if first_cwd.is_none() {
+                        first_cwd = Some(cwd.clone());
+                    }
+                    active_cwd = Some(cwd);
+                }
+
+                let inner = obj.get("message").and_then(serde_json::Value::as_object);
+                if let Some(msg_obj) = inner {
+                    if let Some(cwd) = extract_ag_cwd(msg_obj) {
+                        if first_cwd.is_none() {
+                            first_cwd = Some(cwd.clone());
+                        }
+                        active_cwd = Some(cwd);
+                    }
+                }
+
+                let target = inner.unwrap_or(&obj);
+                let role = extract_ag_role(target).or_else(|| extract_ag_role(&obj));
+
+                let Some(role) = role else {
+                    // Handle standalone Jetski tool-call events without an explicit role wrapper.
+                    let event_type = obj
+                        .get("type")
+                        .and_then(serde_json::Value::as_str)
+                        .map(|s| s.trim().to_ascii_lowercase());
+                    if matches!(
+                        event_type.as_deref(),
+                        Some("tool_use" | "tool_call" | "function_call")
+                    ) {
+                        if let Some(tc) = extract_ag_tool_call_from_obj(&obj) {
+                            records.push(MessageRecord {
+                                source: "antigravity".to_string(),
+                                session: session_id.to_string(),
+                                role: "assistant".to_string(),
+                                text: String::new(),
+                                ts: extract_ag_ts(&obj),
+                                model: extract_ag_model(&obj),
+                                cwd: active_cwd.clone(),
+                                tool_calls: vec![tc],
+                            });
+                        }
+                    }
+                    continue;
+                };
+
+                let mut text = extract_ag_text(target);
+                if text.trim().is_empty() && inner.is_some() {
+                    text = extract_ag_text(&obj);
+                }
+
+                let mut tool_calls = Vec::new();
+                if role == "assistant" {
+                    collect_ag_tool_calls(target, &mut tool_calls);
+                    if tool_calls.is_empty() && inner.is_some() {
+                        collect_ag_tool_calls(&obj, &mut tool_calls);
+                    }
+                }
+
+                if text.trim().is_empty() && tool_calls.is_empty() {
+                    continue;
+                }
+
+                records.push(MessageRecord {
+                    source: "antigravity".to_string(),
+                    session: session_id.to_string(),
+                    role: role.to_string(),
+                    text,
+                    ts: extract_ag_ts(target).or_else(|| extract_ag_ts(&obj)),
+                    model: extract_ag_model(target).or_else(|| extract_ag_model(&obj)),
+                    cwd: active_cwd.clone(),
+                    tool_calls,
+                });
+            }
+        }
+    }
+
+    // Propagate session CWD to leading records that preceded the first observed CWD.
+    let mut propagated = first_cwd.or_else(|| {
+        records
+            .iter()
+            .find_map(|r| non_empty_opt(r.cwd.as_deref()))
+    });
+    for rec in &mut records {
+        if let Some(cwd) = non_empty_opt(rec.cwd.as_deref()) {
+            rec.cwd = Some(cwd.clone());
+            propagated = Some(cwd);
+        } else {
+            rec.cwd.clone_from(&propagated);
+        }
+    }
+
+    records
 }
 
 type ParserFn = fn(&Path, &str) -> Vec<MessageRecord>;
@@ -727,7 +1133,7 @@ pub fn collect_all(paths: &StorePaths, home_override: Option<&Path>) -> Result<V
         SourceSpec {
             name: "antigravity",
             files: discover_antigravity(&home),
-            parser: agents::parse_antigravity_file,
+            parser: parse_antigravity_transcript,
             session_id: session_id_antigravity,
         },
         SourceSpec {

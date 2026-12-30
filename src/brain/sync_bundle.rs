@@ -482,6 +482,14 @@ pub fn import_sync_bundle(
                 existing.supersedes = preserved_supersedes;
                 existing.content_hash = inc.content_hash;
                 existing.metadata = inc.metadata;
+                existing.idea_status = inc.idea_status;
+                existing.derived_from = inc.derived_from;
+                existing.falsified_reason = inc.falsified_reason;
+                existing.benchmark_delta = inc.benchmark_delta;
+                existing.concept_edges = inc.concept_edges;
+                existing.dependency_key = inc.dependency_key;
+                existing.repair_state = inc.repair_state;
+                existing.stale_reasons = inc.stale_reasons;
 
                 report.memories_updated_lww += 1;
                 memories_dirty = true;
@@ -1069,6 +1077,25 @@ fn redact_memory_item(mut item: MemoryItem) -> (MemoryItem, usize) {
         redacted_meta.insert(rk, rv);
     }
     item.metadata = redacted_meta;
+    item.falsified_reason = item
+        .falsified_reason
+        .as_deref()
+        .map(|s| redact_string_counted(s, &mut count));
+    item.benchmark_delta = item
+        .benchmark_delta
+        .as_deref()
+        .map(|s| redact_string_counted(s, &mut count));
+    item.stale_reasons = item
+        .stale_reasons
+        .iter()
+        .map(|r| redact_string_counted(r, &mut count))
+        .collect();
+    for edge in &mut item.concept_edges {
+        edge.note = edge
+            .note
+            .as_deref()
+            .map(|s| redact_string_counted(s, &mut count));
+    }
 
     if item.content != orig_content || item.content_hash.trim().is_empty() {
         item.content_hash = sha256_hex(&item.content);
@@ -1310,6 +1337,662 @@ fn enforce_blackboard_cap(entries: &mut Vec<BlackboardEntry>, now: DateTime<Utc>
         idx += 1;
         keep
     });
+}
+
+/// Schema version for cursor-based incremental delta sync bundles (`v0.6+`).
+pub const SYNC_DELTA_SCHEMA_VERSION: u32 = 1;
+
+/// Request parameters for cursor-based incremental delta sync export.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncDeltaRequest {
+    /// Optional RFC-3339 timestamp cursor; only items strictly newer than this cursor are exported.
+    #[serde(default)]
+    pub since_cursor: Option<String>,
+    /// Optional namespace/scope filter (further constrained by `allowed_scopes`).
+    #[serde(default)]
+    pub scope: Option<String>,
+    /// Include non-quarantined mined skill playbooks in the delta (default: `true`).
+    #[serde(default = "default_true_sync")]
+    pub include_skills: bool,
+    /// Include memories superseded by newer memories (default: `false`).
+    #[serde(default)]
+    pub include_superseded: bool,
+    /// Redact detected secrets before exporting (default: `true`).
+    #[serde(default = "default_true_sync")]
+    pub redact_secrets: bool,
+    /// Optional maximum total items (`memories + skills`) to return in this page.
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+impl Default for SyncDeltaRequest {
+    fn default() -> Self {
+        Self {
+            since_cursor: None,
+            scope: None,
+            include_skills: true,
+            include_superseded: false,
+            redact_secrets: true,
+            limit: None,
+        }
+    }
+}
+
+/// Canonical payload of an incremental cursor delta sync bundle (excluding envelope metadata).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncDeltaPayload {
+    pub schema_version: u32,
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub since_cursor: Option<String>,
+    pub next_cursor: String,
+    #[serde(default)]
+    pub memories: Vec<MemoryItem>,
+    #[serde(default)]
+    pub skills: Vec<SkillPlaybook>,
+    pub total_exported: usize,
+    pub has_more: bool,
+}
+
+/// Signed, SHA-256-verified cursor-based incremental delta sync bundle.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncDeltaBundle {
+    pub schema_version: u32,
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub since_cursor: Option<String>,
+    pub next_cursor: String,
+    pub exported_at: String,
+    pub source_node: String,
+    pub total_exported: usize,
+    pub has_more: bool,
+    pub sha256: String,
+    #[serde(default)]
+    pub memories: Vec<MemoryItem>,
+    #[serde(default)]
+    pub skills: Vec<SkillPlaybook>,
+}
+
+impl SyncDeltaBundle {
+    /// Extract the canonical payload view covered by [`Self::sha256`].
+    pub fn to_payload(&self) -> SyncDeltaPayload {
+        SyncDeltaPayload {
+            schema_version: self.schema_version,
+            scope: self.scope.clone(),
+            since_cursor: self.since_cursor.clone(),
+            next_cursor: self.next_cursor.clone(),
+            memories: self.memories.clone(),
+            skills: self.skills.clone(),
+            total_exported: self.total_exported,
+            has_more: self.has_more,
+        }
+    }
+}
+
+/// Summary report produced by [`import_sync_delta_scoped`].
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct SyncDeltaImportReport {
+    pub imported_memories: usize,
+    pub updated_memories: usize,
+    pub skipped_unchanged: usize,
+    pub imported_skills: usize,
+    pub next_cursor: String,
+    pub dry_run: bool,
+    pub verified_sha256: bool,
+    pub secrets_redacted: usize,
+}
+
+#[derive(Serialize)]
+struct CanonicalSyncDeltaPayload<'a> {
+    schema_version: u32,
+    scope: &'a Option<String>,
+    since_cursor: &'a Option<String>,
+    next_cursor: &'a str,
+    total_exported: usize,
+    has_more: bool,
+    memories: &'a [MemoryItem],
+    skills: &'a [SkillPlaybook],
+}
+
+fn compute_delta_bundle_sha256(payload: &CanonicalSyncDeltaPayload<'_>) -> Result<String> {
+    let canonical = serde_json::to_vec(payload)
+        .context("failed to serialize canonical sync delta payload")?;
+    let mut hasher = Sha256::new();
+    hasher.update(&canonical);
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn passes_strict_cursor(ts: Option<DateTime<Utc>>, since: Option<DateTime<Utc>>) -> bool {
+    since.is_none_or(|cutoff| ts.is_some_and(|item_ts| item_ts > cutoff))
+}
+
+fn validate_delta_bundle_item_counts(bundle: &SyncDeltaBundle) -> Result<()> {
+    if bundle.memories.len() > MAX_BUNDLE_MEMORIES {
+        bail!(
+            "sync delta bundle memories count {} exceeds maximum allowed limit of {MAX_BUNDLE_MEMORIES}",
+            bundle.memories.len()
+        );
+    }
+    if bundle.skills.len() > MAX_BUNDLE_SKILLS {
+        bail!(
+            "sync delta bundle skills count {} exceeds maximum allowed limit of {MAX_BUNDLE_SKILLS}",
+            bundle.skills.len()
+        );
+    }
+    Ok(())
+}
+
+/// Verify a [`SyncDeltaBundle`]'s `schema_version` (`== 1`) and canonical SHA-256 digest.
+///
+/// Returns `Err` if `bundle.schema_version != 1`, and `Ok(true)` / `Ok(false)` depending on
+/// whether the recomputed canonical SHA-256 matches `bundle.sha256` in constant time.
+pub fn verify_sync_delta_integrity(bundle: &SyncDeltaBundle) -> Result<bool> {
+    if bundle.schema_version != SYNC_DELTA_SCHEMA_VERSION {
+        bail!(
+            "unsupported sync delta schema_version {} (expected {SYNC_DELTA_SCHEMA_VERSION})",
+            bundle.schema_version
+        );
+    }
+
+    let computed = compute_delta_bundle_sha256(&CanonicalSyncDeltaPayload {
+        schema_version: bundle.schema_version,
+        scope: &bundle.scope,
+        since_cursor: &bundle.since_cursor,
+        next_cursor: &bundle.next_cursor,
+        total_exported: bundle.total_exported,
+        has_more: bundle.has_more,
+        memories: &bundle.memories,
+        skills: &bundle.skills,
+    })?;
+
+    Ok(constant_time_eq(
+        computed.as_bytes(),
+        bundle.sha256.as_bytes(),
+    ))
+}
+
+/// Export an incremental, cursor-paginated, SHA-256-verified delta sync bundle without any disk writes.
+///
+/// - Enforces fail-closed scope isolation via [`narrow_scopes`].
+/// - Exports only memories and skills strictly newer than `req.since_cursor` (using `updated_at`
+///   with fallback to `created_at` when empty).
+/// - Excludes superseded memories unless `req.include_superseded` is `true`.
+/// - Preserves all v0.4/v0.5 fields (`dependency_key`, `repair_state`, `stale_reasons`,
+///   `supersedes`, `idea_status`, `derived_from`, `falsified_reason`, `benchmark_delta`,
+///   `concept_edges`) and redacts secrets when `req.redact_secrets` is `true`.
+/// - Computes `next_cursor` as the maximum RFC-3339 timestamp among exported items (or
+///   `req.since_cursor` if 0 items were exported, or `exported_at` when no cursor was supplied).
+pub fn export_sync_delta_scoped(
+    paths: &StorePaths,
+    req: &SyncDeltaRequest,
+    allowed_scopes: Option<&[String]>,
+) -> Result<SyncDeltaBundle> {
+    let effective_scopes = narrow_scopes(req.scope.as_deref(), allowed_scopes)?;
+    let (since_canonical, since_dt) = parse_optional_since(req.since_cursor.as_deref())?;
+    let excluded = crate::brain::exclude::list_excluded_folders(paths)?;
+
+    let scope_filter = if req
+        .scope
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        effective_scopes
+            .as_ref()
+            .and_then(|scopes| scopes.first())
+            .cloned()
+    } else {
+        None
+    };
+
+    let all_memories = load_all_memories(paths)?;
+    let superseded_ids: HashSet<String> = all_memories
+        .iter()
+        .filter_map(|m| normalize_opt_nonempty(m.supersedes.as_deref()))
+        .collect();
+
+    let mut excluded_memory_ids: HashSet<String> = HashSet::new();
+    let mut memories = Vec::new();
+    for item in all_memories {
+        if memory_matches_excluded(&item, &excluded) {
+            excluded_memory_ids.insert(item.id.trim().to_string());
+            continue;
+        }
+        if !req.include_superseded && superseded_ids.contains(item.id.trim()) {
+            continue;
+        }
+        let norm_ns = normalize_namespace(&item.namespace);
+        if !scope_matches(&norm_ns, effective_scopes.as_deref()) {
+            continue;
+        }
+        if !passes_strict_cursor(effective_memory_ts(&item), since_dt) {
+            continue;
+        }
+        let mut prepared = if req.redact_secrets {
+            redact_memory_item(item).0
+        } else {
+            item
+        };
+        prepared.id = prepared.id.trim().to_string();
+        prepared.namespace = normalize_namespace(&prepared.namespace);
+        prepared.supersedes = normalize_opt_nonempty(prepared.supersedes.as_deref());
+        prepared.importance = if prepared.importance.is_finite() {
+            prepared.importance.clamp(0.0, 1.0)
+        } else {
+            0.7
+        };
+        memories.push(prepared);
+    }
+
+    memories.sort_by(|a, b| {
+        effective_memory_ts(a)
+            .cmp(&effective_memory_ts(b))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    let mut skills = if req.include_skills {
+        let mut loaded = Vec::new();
+        for skill in load_mined_skills(paths, effective_scopes.as_deref())? {
+            if skill.level == SkillLevel::Lv0Quarantined
+                || skill.status == SkillStatus::Quarantined
+            {
+                continue;
+            }
+            if skill_matches_excluded(&skill, &excluded, &excluded_memory_ids) {
+                continue;
+            }
+            if !passes_strict_cursor(parse_timestamp(&skill.updated_at), since_dt) {
+                continue;
+            }
+            let mut prepared = if req.redact_secrets {
+                redact_skill_playbook(skill).0
+            } else {
+                skill
+            };
+            prepared.id = prepared.id.trim().to_string();
+            prepared.scope = normalize_namespace(&prepared.scope);
+            prepared.confidence = if prepared.confidence.is_finite() {
+                prepared.confidence.clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            prepared.domain_lobe = prepared.domain_lobe.min(4);
+            prepared.exec_stats.plasticity = if prepared.exec_stats.plasticity.is_finite() {
+                prepared.exec_stats.plasticity.clamp(0.25, 2.0)
+            } else {
+                1.0
+            };
+            loaded.push(prepared);
+        }
+        loaded.sort_by(|a, b| {
+            parse_timestamp(&a.updated_at)
+                .cmp(&parse_timestamp(&b.updated_at))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        loaded
+    } else {
+        Vec::new()
+    };
+
+    let mut has_more = false;
+    if memories.len() > MAX_BUNDLE_MEMORIES {
+        memories.truncate(MAX_BUNDLE_MEMORIES);
+        has_more = true;
+    }
+    if skills.len() > MAX_BUNDLE_SKILLS {
+        skills.truncate(MAX_BUNDLE_SKILLS);
+        has_more = true;
+    }
+
+    if let Some(limit) = req.limit {
+        if memories.len() > limit {
+            memories.truncate(limit);
+            skills.clear();
+            has_more = true;
+        } else {
+            let remaining = limit.saturating_sub(memories.len());
+            if skills.len() > remaining {
+                skills.truncate(remaining);
+                has_more = true;
+            }
+        }
+    }
+
+    let exported_at = Utc::now().to_rfc3339();
+    let total_exported = memories.len() + skills.len();
+
+    let max_ts = memories
+        .iter()
+        .filter_map(effective_memory_ts)
+        .chain(skills.iter().filter_map(|s| parse_timestamp(&s.updated_at)))
+        .max();
+
+    let next_cursor = match max_ts {
+        Some(dt) => dt.to_rfc3339(),
+        None => since_canonical
+            .clone()
+            .unwrap_or_else(|| exported_at.clone()),
+    };
+
+    let sha256 = compute_delta_bundle_sha256(&CanonicalSyncDeltaPayload {
+        schema_version: SYNC_DELTA_SCHEMA_VERSION,
+        scope: &scope_filter,
+        since_cursor: &since_canonical,
+        next_cursor: &next_cursor,
+        total_exported,
+        has_more,
+        memories: &memories,
+        skills: &skills,
+    })?;
+
+    Ok(SyncDeltaBundle {
+        schema_version: SYNC_DELTA_SCHEMA_VERSION,
+        scope: scope_filter,
+        since_cursor: since_canonical,
+        next_cursor,
+        exported_at,
+        source_node: detect_source_node(),
+        total_exported,
+        has_more,
+        sha256,
+        memories,
+        skills,
+    })
+}
+
+/// Verify and idempotently import a [`SyncDeltaBundle`] into `paths`.
+///
+/// - Verifies item-count bounds and canonical SHA-256 digest FIRST (fail-closed on tamper).
+/// - Strictly enforces `allowed_scopes` isolation before any mutation.
+/// - Redacts detected secrets on import.
+/// - Performs idempotent conflict resolution: skips memories whose existing timestamp is equal
+///   or newer (`skipped_unchanged`), updates existing memories when incoming is strictly newer
+///   (preserving all v0.4/v0.5 fields and monotonic `pinned`/`supersedes`), and inserts new ones.
+/// - Performs ZERO disk writes when `dry_run` is `true`.
+pub fn import_sync_delta_scoped(
+    paths: &StorePaths,
+    bundle: &SyncDeltaBundle,
+    dry_run: bool,
+    allowed_scopes: Option<&[String]>,
+) -> Result<SyncDeltaImportReport> {
+    validate_delta_bundle_item_counts(bundle)?;
+
+    if !verify_sync_delta_integrity(bundle)? {
+        bail!("sync delta bundle integrity check failed: sha256 mismatch");
+    }
+
+    if let Some(scopes) = allowed_scopes {
+        narrow_scopes(None, Some(scopes))?;
+    }
+    if let Some(bundle_scope) = bundle
+        .scope
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let validated_scope = validate_scope_name(bundle_scope, "delta bundle scope")?;
+        ensure_scope_allowed(&validated_scope, "delta bundle scope", allowed_scopes)?;
+    }
+
+    let mut secrets_redacted = 0usize;
+
+    // Phase 1: Validate and redact all incoming records before any disk writes.
+    let mut incoming_memories = Vec::with_capacity(bundle.memories.len());
+    for raw_mem in &bundle.memories {
+        validate_id_field(&raw_mem.id, "memory id")?;
+        let raw_ns = validate_scope_name(&raw_mem.namespace, "memory namespace")?;
+        ensure_scope_allowed(&raw_ns, "memory namespace", allowed_scopes)?;
+
+        let (mut mem, redacted_n) = redact_memory_item(raw_mem.clone());
+        secrets_redacted += redacted_n;
+        mem.id = mem.id.trim().to_string();
+        mem.namespace = validate_scope_name(&mem.namespace, "memory namespace")?;
+        ensure_scope_allowed(&mem.namespace, "memory namespace", allowed_scopes)?;
+        incoming_memories.push(mem);
+    }
+
+    let mut incoming_skills = Vec::with_capacity(bundle.skills.len());
+    for raw_skill in &bundle.skills {
+        validate_id_field(&raw_skill.id, "skill id")?;
+        let raw_scope = validate_scope_name(&raw_skill.scope, "skill scope")?;
+        ensure_scope_allowed(&raw_scope, "skill scope", allowed_scopes)?;
+
+        let (mut skill, redacted_n) = redact_skill_playbook(raw_skill.clone());
+        secrets_redacted += redacted_n;
+        skill.id = skill.id.trim().to_string();
+        skill.scope = validate_scope_name(&skill.scope, "skill scope")?;
+        ensure_scope_allowed(&skill.scope, "skill scope", allowed_scopes)?;
+        incoming_skills.push(skill);
+    }
+
+    let now_str = Utc::now().to_rfc3339();
+    let mut report = SyncDeltaImportReport {
+        next_cursor: bundle.next_cursor.clone(),
+        dry_run,
+        verified_sha256: true,
+        secrets_redacted,
+        ..SyncDeltaImportReport::default()
+    };
+
+    // Phase 2: Idempotent memory merge preserving v0.4/v0.5 fields.
+    let mut existing_memories = load_all_memories(paths)?;
+    let mut memories_dirty = false;
+
+    for mut inc in incoming_memories {
+        if inc.content.trim().is_empty() {
+            report.skipped_unchanged += 1;
+            continue;
+        }
+        if inc.content_hash.trim().is_empty() {
+            inc.content_hash = sha256_hex(&inc.content);
+        }
+        inc.supersedes = normalize_opt_nonempty(inc.supersedes.as_deref());
+
+        let matched_idx = (!inc.id.is_empty())
+            .then(|| existing_memories.iter().position(|ex| ex.id == inc.id))
+            .flatten()
+            .or_else(|| {
+                existing_memories.iter().position(|ex| {
+                    normalize_namespace(&ex.namespace).eq_ignore_ascii_case(&inc.namespace)
+                        && ex.kind == inc.kind
+                        && ex.title == inc.title
+                        && ex.content == inc.content
+                })
+            });
+
+        if let Some(idx) = matched_idx {
+            let existing = &mut existing_memories[idx];
+            ensure_scope_allowed(
+                &normalize_namespace(&existing.namespace),
+                "existing memory namespace",
+                allowed_scopes,
+            )?;
+
+            if incoming_is_newer(existing, &inc) {
+                let preserved_id = existing.id.clone();
+                let preserved_pinned = existing.pinned || inc.pinned;
+                let preserved_supersedes = normalize_opt_nonempty(inc.supersedes.as_deref())
+                    .or_else(|| normalize_opt_nonempty(existing.supersedes.as_deref()));
+                let preserved_created_at = if existing.created_at.trim().is_empty() {
+                    if inc.created_at.trim().is_empty() {
+                        now_str.clone()
+                    } else {
+                        inc.created_at.clone()
+                    }
+                } else {
+                    existing.created_at.clone()
+                };
+                let preserved_access_count = existing.access_count.max(inc.access_count);
+                let preserved_last_accessed_at = newest_opt_timestamp(
+                    existing.last_accessed_at.as_deref(),
+                    inc.last_accessed_at.as_deref(),
+                );
+
+                existing.id = preserved_id;
+                existing.content = inc.content;
+                existing.title = inc.title;
+                existing.kind = inc.kind;
+                existing.namespace = inc.namespace;
+                existing.tags = inc.tags;
+                existing.source_agent = inc.source_agent;
+                existing.source_ref = inc.source_ref;
+                existing.importance = if inc.importance.is_finite() {
+                    inc.importance.clamp(0.0, 1.0)
+                } else {
+                    existing.importance
+                };
+                existing.pinned = preserved_pinned;
+                existing.created_at = preserved_created_at;
+                existing.updated_at = if inc.updated_at.trim().is_empty() {
+                    if inc.created_at.trim().is_empty() {
+                        now_str.clone()
+                    } else {
+                        inc.created_at
+                    }
+                } else {
+                    inc.updated_at
+                };
+                existing.last_accessed_at = preserved_last_accessed_at;
+                existing.access_count = preserved_access_count;
+                existing.expires_at = inc.expires_at;
+                existing.supersedes = preserved_supersedes;
+                existing.content_hash = inc.content_hash;
+                existing.metadata = inc.metadata;
+                existing.idea_status = inc.idea_status;
+                existing.derived_from = inc.derived_from;
+                existing.falsified_reason = inc.falsified_reason;
+                existing.benchmark_delta = inc.benchmark_delta;
+                existing.concept_edges = inc.concept_edges;
+                existing.dependency_key = inc.dependency_key;
+                existing.repair_state = inc.repair_state;
+                existing.stale_reasons = inc.stale_reasons;
+
+                report.updated_memories += 1;
+                memories_dirty = true;
+            } else {
+                if inc.pinned && !existing.pinned {
+                    existing.pinned = true;
+                    memories_dirty = true;
+                }
+                if normalize_opt_nonempty(existing.supersedes.as_deref()).is_none()
+                    && inc.supersedes.is_some()
+                {
+                    existing.supersedes = inc.supersedes.clone();
+                    memories_dirty = true;
+                }
+                report.skipped_unchanged += 1;
+            }
+        } else {
+            if inc.id.is_empty() {
+                inc.id = generate_unique_memory_id(&existing_memories);
+            }
+            if inc.created_at.trim().is_empty() {
+                inc.created_at = if inc.updated_at.trim().is_empty() {
+                    now_str.clone()
+                } else {
+                    inc.updated_at.clone()
+                };
+            }
+            if inc.updated_at.trim().is_empty() {
+                inc.updated_at = inc.created_at.clone();
+            }
+            inc.importance = if inc.importance.is_finite() {
+                inc.importance.clamp(0.0, 1.0)
+            } else {
+                0.7
+            };
+            existing_memories.push(inc);
+            report.imported_memories += 1;
+            memories_dirty = true;
+        }
+    }
+
+    // Phase 3: Idempotent skill merge.
+    let mut existing_skills = load_mined_skills(paths, None)?;
+    let mut skills_dirty = false;
+    let mut skills_to_sync: Vec<SkillPlaybook> = Vec::new();
+
+    for mut inc in incoming_skills {
+        if inc.title.trim().is_empty()
+            || inc.level == SkillLevel::Lv0Quarantined
+            || inc.status == SkillStatus::Quarantined
+        {
+            report.skipped_unchanged += 1;
+            continue;
+        }
+
+        inc.confidence = if inc.confidence.is_finite() {
+            inc.confidence.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        inc.domain_lobe = inc.domain_lobe.min(4);
+        inc.exec_stats.plasticity = if inc.exec_stats.plasticity.is_finite() {
+            inc.exec_stats.plasticity.clamp(0.25, 2.0)
+        } else {
+            1.0
+        };
+
+        let matched_idx = existing_skills.iter().position(|ex| {
+            (!inc.id.is_empty() && ex.id == inc.id)
+                || (normalize_namespace(&ex.scope).eq_ignore_ascii_case(&inc.scope)
+                    && ex.title == inc.title)
+        });
+
+        if let Some(idx) = matched_idx {
+            let existing = &mut existing_skills[idx];
+            ensure_scope_allowed(
+                &normalize_namespace(&existing.scope),
+                "existing skill scope",
+                allowed_scopes,
+            )?;
+            let is_newer = match (
+                parse_timestamp(&inc.updated_at),
+                parse_timestamp(&existing.updated_at),
+            ) {
+                (Some(inc_ts), Some(ex_ts)) => inc_ts > ex_ts,
+                (Some(_), None) => true,
+                _ => false,
+            };
+            if is_newer {
+                inc.id = existing.id.clone();
+                *existing = inc.clone();
+                skills_to_sync.push(inc);
+                report.imported_skills += 1;
+                skills_dirty = true;
+            } else {
+                report.skipped_unchanged += 1;
+            }
+        } else {
+            if inc.id.is_empty() {
+                inc.id = generate_unique_skill_id(&existing_skills);
+            }
+            skills_to_sync.push(inc.clone());
+            existing_skills.push(inc);
+            report.imported_skills += 1;
+            skills_dirty = true;
+        }
+    }
+
+    // Phase 4: Atomic persistence (strictly skipped on dry_run).
+    if !dry_run {
+        if memories_dirty {
+            save_memories_jsonl(paths, &existing_memories)?;
+            let hippo_path = crate::graphrag::hippo::hippo_dual_graph_path(paths);
+            if hippo_path.exists() {
+                let _ = std::fs::remove_file(&hippo_path);
+            }
+        }
+        if skills_dirty {
+            save_mined_skills(paths, &existing_skills)?;
+            for skill in &skills_to_sync {
+                let _ = sync_skill_to_corpus(paths, skill)?;
+            }
+        }
+    }
+
+    Ok(report)
 }
 
 #[cfg(test)]
