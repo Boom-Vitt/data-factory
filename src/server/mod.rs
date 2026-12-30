@@ -1244,7 +1244,7 @@ mod tests {
                 get(echo_auth_handler).post(echo_auth_handler),
             )
             .route(
-                "/api/brain/blackboard/:id/resolve",
+                "/api/brain/blackboard/{id}/resolve",
                 post(echo_auth_handler),
             )
             .route(

@@ -1383,7 +1383,7 @@ mod tests {
                 }),
             )
             .route(
-                "/org/tricky/resolve/main/*path",
+                "/org/tricky/resolve/main/{*path}",
                 get(move |uri: AxumUri| {
                     let captured = Arc::clone(&captured_clone);
                     async move {
@@ -1562,7 +1562,7 @@ mod tests {
                 }),
             )
             .route(
-                "/org/empty-files/resolve/main/*path",
+                "/org/empty-files/resolve/main/{*path}",
                 get(|| async { (AxumStatus::OK, "") }),
             );
 

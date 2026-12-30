@@ -69,9 +69,9 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/finetune/export-all", post(export_all_paradigms))
         .route("/api/finetune/jobs", post(start_job).get(list_jobs))
         .route("/api/finetune/jobs/stream", get(stream_jobs))
-        .route("/api/finetune/jobs/:id", get(get_job))
-        .route("/api/finetune/jobs/:id/logs", get(get_job_logs))
-        .route("/api/finetune/jobs/:id/cancel", post(cancel_job))
+        .route("/api/finetune/jobs/{id}", get(get_job))
+        .route("/api/finetune/jobs/{id}/logs", get(get_job_logs))
+        .route("/api/finetune/jobs/{id}/cancel", post(cancel_job))
 }
 
 fn require_admin_auth(auth: Option<&Extension<AuthContext>>) -> Result<(), ApiError> {

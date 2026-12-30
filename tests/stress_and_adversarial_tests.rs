@@ -788,9 +788,9 @@ async fn test_concurrent_four_repo_hf_downloads_no_deadlock() {
 
     let state = Arc::new(MockHfState { repos });
     let app = Router::new()
-        .route("/api/models/:owner/:repo/tree/:revision", get(mock_hf_tree))
+        .route("/api/models/{owner}/{repo}/tree/{revision}", get(mock_hf_tree))
         .route(
-            "/:owner/:repo/resolve/:revision/*file_path",
+            "/{owner}/{repo}/resolve/{revision}/{*file_path}",
             get(mock_hf_resolve),
         )
         .with_state(Arc::clone(&state));

@@ -167,9 +167,9 @@ where
         .route("/api/brain/backup", post(post_brain_backup))
         .route("/api/brain/remember", post(post_remember))
         .route("/api/brain/recall", post(post_recall))
-        .route("/api/brain/memories/:id/pin", post(post_pin_memory))
+        .route("/api/brain/memories/{id}/pin", post(post_pin_memory))
         .route(
-            "/api/brain/memories/:id",
+            "/api/brain/memories/{id}",
             patch(patch_memory).delete(delete_memory),
         )
         .route("/api/brain/ingest", post(post_ingest))
@@ -179,8 +179,8 @@ where
         .route("/api/brain/start", post(post_brain_start))
         .route("/api/brain/learn", post(post_brain_learn))
         .route("/api/brain/drafts", get(get_brain_drafts))
-        .route("/api/brain/drafts/:id/approve", post(post_approve_draft))
-        .route("/api/brain/drafts/:id/reject", post(post_reject_draft))
+        .route("/api/brain/drafts/{id}/approve", post(post_approve_draft))
+        .route("/api/brain/drafts/{id}/reject", post(post_reject_draft))
         .route("/api/brain/verify-quote", post(post_verify_quote))
         .route("/api/brain/quote-audit", get(get_quote_audit))
         .route(
@@ -195,8 +195,8 @@ where
             "/api/brain/tokens",
             get(get_guest_tokens).post(post_create_guest_token),
         )
-        .route("/api/brain/tokens/:id/revoke", post(post_revoke_guest_token))
-        .route("/api/brain/tokens/:id/rotate", post(post_rotate_guest_token))
+        .route("/api/brain/tokens/{id}/revoke", post(post_revoke_guest_token))
+        .route("/api/brain/tokens/{id}/rotate", post(post_rotate_guest_token))
         // Phase 25: Live Vault Watcher & Multi-Agent Blackboard
         .route("/api/brain/watch", get(get_watch_config))
         .route("/api/brain/watch/sync", post(post_watch_sync))
@@ -205,7 +205,7 @@ where
             get(get_blackboard).post(post_blackboard_entry),
         )
         .route(
-            "/api/brain/blackboard/:id/resolve",
+            "/api/brain/blackboard/{id}/resolve",
             post(post_resolve_blackboard),
         )
         // Phase 26: Sleep Consolidation & Procedural Skill Mining + v0.3 Evolving Brain & Video-to-Skill
@@ -214,25 +214,25 @@ where
         .route("/api/brain/skills/video", post(post_brain_skills_video))
         .route("/api/brain/skills/drafts", get(get_brain_skill_drafts))
         .route(
-            "/api/brain/skills/drafts/:id/approve",
+            "/api/brain/skills/drafts/{id}/approve",
             post(post_approve_brain_skill_draft),
         )
         .route(
-            "/api/brain/skills/drafts/:id/reject",
+            "/api/brain/skills/drafts/{id}/reject",
             post(post_reject_brain_skill_draft),
         )
         .route(
-            "/api/brain/skills/:id/outcome",
+            "/api/brain/skills/{id}/outcome",
             post(post_brain_skill_outcome),
         )
         .route(
-            "/api/brain/skills/:id/export-md",
+            "/api/brain/skills/{id}/export-md",
             get(get_brain_skill_export_md),
         )
         // Hybrid RAG
         .route("/api/rag/index", post(post_rag_index))
         .route("/api/rag/query", post(post_rag_query))
-        .route("/api/rag/similar/:chunk_id", get(get_rag_similar))
+        .route("/api/rag/similar/{chunk_id}", get(get_rag_similar))
         .route("/api/rag/health", get(get_rag_health))
         .route("/api/rag/suggest", get(get_rag_suggest))
         // Phase 27: Agentic RAG, ColBERT MaxSim Reranker & RAPTOR Trees
