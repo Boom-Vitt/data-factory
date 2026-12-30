@@ -861,6 +861,7 @@ where
 
     let hits = stitch_adjacent_hits(hits, chunks);
     let packed_context = pack_hits(&hits, req.max_context_tokens);
+    let calibration = Some(calibrate_retrieval_evidence(&req.query, &hits));
     RagQueryResponse {
         query: req.query.clone(),
         mode: req.mode,
@@ -868,6 +869,7 @@ where
         packed_context,
         total_candidates,
         elapsed_ms: elapsed_ms(started),
+        calibration,
     }
 }
 
@@ -1821,6 +1823,137 @@ fn elapsed_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
+/// LongMemEval-inspired deterministic evidence calibration and Abstention Gate.
+///
+/// Computes bounded confidence (`0.0..=1.0`) from bilingual EN+TH query-term coverage,
+/// top hit score, rank margin, and BM25/vector agreement so agents can abstain cleanly
+/// instead of hallucinating when retrieved hits are just background noise.
+pub fn calibrate_retrieval_evidence(
+    query: &str,
+    hits: &[RagHit],
+) -> crate::brain::types::EvidenceCalibration {
+    if hits.is_empty() {
+        return crate::brain::types::EvidenceCalibration {
+            confidence_score: 0.0,
+            confidence_band: "abstain".to_string(),
+            abstention_recommended: true,
+            abstention_reason: Some(
+                "insufficient_evidence: no candidate chunks matched this query in allowed scopes"
+                    .to_string(),
+            ),
+            top_score: 0.0,
+            score_margin: 0.0,
+            query_term_coverage: 0.0,
+        };
+    }
+
+    let query_terms = extract_calibration_terms(query);
+    let top_score = sanitize_score(hits[0].score).clamp(0.0, 1.0);
+    let second_score = hits
+        .get(1)
+        .map(|h| sanitize_score(h.score).clamp(0.0, 1.0))
+        .unwrap_or(0.0);
+    let score_margin = (top_score - second_score).max(0.0);
+    let best_bm25 = sanitize_score(hits[0].bm25_score);
+    let best_vec = sanitize_score(hits[0].vector_score).clamp(0.0, 1.0);
+
+    let mut evidence_terms: HashSet<String> = HashSet::new();
+    for hit in hits.iter().take(3) {
+        for term in extract_calibration_terms(&hit.chunk.doc_title) {
+            evidence_terms.insert(term);
+        }
+        for term in extract_calibration_terms(&hit.chunk.text) {
+            evidence_terms.insert(term);
+        }
+        for term in &hit.matched_terms {
+            evidence_terms.insert(term.to_ascii_lowercase());
+        }
+    }
+
+    let query_term_coverage = if query_terms.is_empty() {
+        if top_score >= 0.45 {
+            0.5
+        } else {
+            0.0
+        }
+    } else {
+        let matched = query_terms
+            .iter()
+            .filter(|t| evidence_terms.contains(*t))
+            .count();
+        (matched as f64 / query_terms.len() as f64).clamp(0.0, 1.0)
+    };
+
+    let effective_top = top_score * (0.25 + 0.75 * query_term_coverage);
+    let raw_conf = (0.50 * query_term_coverage
+        + 0.32 * effective_top
+        + 0.10 * best_vec
+        + 0.08 * (score_margin * 2.0).min(1.0) * query_term_coverage)
+        .clamp(0.0, 1.0);
+    let confidence_score = (raw_conf * 1000.0).round() / 1000.0;
+
+    let lexical_noise = (query_term_coverage < 0.15 && best_bm25 <= 0.01 && best_vec < 0.60)
+        || (query_term_coverage < 0.12 && best_vec < 0.72);
+    let abstention_recommended = lexical_noise || confidence_score < 0.24;
+    let confidence_band = if abstention_recommended {
+        "abstain"
+    } else if confidence_score >= 0.65 {
+        "high"
+    } else if confidence_score >= 0.38 {
+        "medium"
+    } else {
+        "low"
+    }
+    .to_string();
+
+    let abstention_reason = if abstention_recommended {
+        Some(format!(
+            "insufficient_evidence: calibrated confidence {:.2} (term_coverage={:.2}, top_score={:.2}) is below abstention threshold",
+            confidence_score, query_term_coverage, top_score
+        ))
+    } else {
+        None
+    };
+
+    crate::brain::types::EvidenceCalibration {
+        confidence_score,
+        confidence_band,
+        abstention_recommended,
+        abstention_reason,
+        top_score: (top_score * 1000.0).round() / 1000.0,
+        score_margin: (score_margin * 1000.0).round() / 1000.0,
+        query_term_coverage: (query_term_coverage * 1000.0).round() / 1000.0,
+    }
+}
+
+fn extract_calibration_terms(text: &str) -> HashSet<String> {
+    let mut terms = HashSet::new();
+    for tok in super::tokenizer::tokenize(text) {
+        let len = tok.chars().count();
+        if tok.is_ascii() {
+            if len >= 2
+                && !matches!(
+                    tok.as_str(),
+                    "the" | "and" | "for" | "with" | "from" | "that" | "this" | "what" | "how"
+                        | "why" | "when" | "where" | "are" | "was" | "were" | "is" | "in" | "on"
+                        | "of" | "to" | "do" | "does" | "did" | "can" | "our" | "your" | "about"
+                )
+            {
+                terms.insert(tok);
+            }
+        } else if len >= 2 {
+            let chars: Vec<char> = tok.chars().collect();
+            if chars.iter().any(|c| ('\u{0E00}'..='\u{0E7F}').contains(c)) && chars.len() >= 3 {
+                for w in chars.windows(3) {
+                    terms.insert(w.iter().collect());
+                }
+            }
+            terms.insert(tok);
+        }
+    }
+    terms
+}
+
 fn empty_response(req: &RagQueryRequest, started: Instant) -> RagQueryResponse {
     RagQueryResponse {
         query: req.query.clone(),
@@ -1829,6 +1962,7 @@ fn empty_response(req: &RagQueryRequest, started: Instant) -> RagQueryResponse {
         packed_context: pack_hits(&[], req.max_context_tokens),
         total_candidates: 0,
         elapsed_ms: elapsed_ms(started),
+        calibration: Some(calibrate_retrieval_evidence(&req.query, &[])),
     }
 }
 

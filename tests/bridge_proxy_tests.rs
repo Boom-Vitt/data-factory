@@ -1374,6 +1374,7 @@ async fn e2e_phase49_proxy_lists_6_beyond_paper_models_and_blocks_ssrf_for_hippo
             top_k: 4,
             max_context_tokens: 1_024,
             dry_run: false,
+            ..Default::default()
         };
 
         let err = handle_chat_completions(&paths, req)

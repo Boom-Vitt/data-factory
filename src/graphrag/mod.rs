@@ -7,6 +7,7 @@
 
 pub mod code_impact;
 pub mod community;
+pub mod concept_lineage;
 pub mod extractor;
 pub mod graph;
 pub mod hippo;
@@ -22,6 +23,10 @@ pub use code_impact::{
     BlastRadiusReport, CallChainReport, CodeEdge, CodeImpactIndex, CodeLanguage, CodeSymbol,
     DependencyCycle, FileHotspot, RecommendedTest, RepoHotspotsReport, TestSelectionReport,
 };
+pub use concept_lineage::{
+    build_concept_lineage_graph_scoped, find_falsified_dead_ends_scoped,
+    format_dead_end_warnings_block, ConceptLineageEdge, ConceptLineageGraph, ConceptLineageNode,
+};
 pub use hippo::{
     apply_homeostatic_decay, apply_plasticity_signals, attach_multiresolution_overlay,
     build_and_save_hippo_dual_graph, build_community_supernodes, build_hippo_dual_graph,
@@ -35,14 +40,17 @@ pub use hippo::{
     load_or_build_hippo_dual_graph_with_persist, load_synaptic_store,
     normalize_plasticity_namespace, orthogonalize_ranked_hits, parse_as_of_timestamp,
     patch_hippo_dual_graph_for_docs, predict_latent_bridges, predict_links_for_phrase,
-    predict_links_scoped, purge_synaptic_edges_for_passages, query_hippo_conductance_scoped,
+    predict_links_scoped, propose_analogical_idea_bridges, propose_analogical_idea_bridges_scoped,
+    purge_synaptic_edges_for_passages, query_hippo_conductance_scoped,
     query_hippo_dual_graph, query_hippo_multiresolution, query_hippo_multiresolution_scoped,
     query_hippo_multiresolution_with_plasticity, query_hippo_scoped, query_hippo_with_conductance,
     query_hippo_with_conductance_and_plasticity, reset_synaptic_store, run_dual_seeded_ppr,
     run_dual_seeded_ppr_with_edge_weight, save_hippo_dual_graph, save_synaptic_store,
     score_passages_for_query, score_triples_for_query, synaptic_edge_multiplier,
     synaptic_weights_path, train_plasticity_from_store, verify_overlay_scope_isolation,
-    CommunitySupernode, ConductanceProfile, ConductanceQueryRequest, ConductanceQueryResponse,
+    AnalogicalBridgeConfig, AnalogicalBridgeRequest, AnalogicalBridgeResponse,
+    AnalogicalIdeaBridge, CommunitySupernode, ConductanceProfile, ConductanceQueryRequest,
+    ConductanceQueryResponse, GraphEvidencePath, GraphEvidenceStep,
     HippoAdjEntry, HippoAdjacency, HippoContainmentEdge, HippoDualGraph, HippoDualGraphStats,
     HippoEdgeKind, HippoNodeKind, HippoPassageNode, HippoPatchReport, HippoPhraseNode,
     HippoPprConfig, HippoPprResult, HippoQueryIntent, HippoQueryRequest, HippoQueryResponse,

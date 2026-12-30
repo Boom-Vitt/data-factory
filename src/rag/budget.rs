@@ -11,26 +11,37 @@
 //! `evidence_chunks` so zero prompt capacity is wasted.
 
 use crate::brain::blackboard::list_blackboard_scoped;
-use crate::brain::memory::list_active_memories_scoped;
+use crate::brain::consolidate::{load_mined_skills, SkillLevel, SkillStatus};
+use crate::brain::memory::{detect_stale_derived_memories_scoped, list_active_memories_scoped};
 use crate::brain::tokens::narrow_scopes;
-use crate::brain::types::MemoryItem;
+use crate::brain::types::{
+    EvidenceCalibration, FalsifiedIdeaWarning, KvCacheTelemetry, MemoryItem, StaleDerivedWarning,
+    TimelineNoteEntry,
+};
 use crate::config::StorePaths;
 use crate::graphrag::code_impact::{
     compute_blast_radius, load_code_impact, recommend_tests_for_changed_files,
 };
+use crate::graphrag::concept_lineage::find_falsified_dead_ends_scoped;
 use crate::graphrag::lineage::explain_why_scoped;
-use crate::rag::packer::estimate_bilingual_tokens;
+use crate::rag::packer::{
+    estimate_bilingual_tokens, pack_stratified_context, sha256_hex, HotDeltaItem,
+    StratifiedPackConfig, StratifiedPackedContext, Stratum0Item, WorkingMemoryEntry,
+    WorkingMemorySession,
+};
 use crate::rag::planner::{retrieve_agentic_multihop, AgenticRagRequest};
 use crate::rag::raptor::{load_raptor_tree, query_raptor_tree_scoped, RaptorLevel};
 use crate::redact::redact_secrets;
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
 
 const DEFAULT_BUDGET_TOKENS: usize = 8_192;
 const MIN_BUDGET_TOKENS: usize = 256;
 const MAX_BUDGET_TOKENS: usize = 262_144;
 const TIGHT_BUDGET_THRESHOLD: usize = 4_096;
+const MAX_CACHED_KV_SESSIONS: usize = 256;
 
 const STRATUM_STANDING_RULES: &str = "standing_rules";
 const STRATUM_BLACKBOARD: &str = "blackboard";
@@ -96,6 +107,78 @@ pub struct BudgetPackedResult {
     pub strata: Vec<StratumAllocation>,
     pub packed_prompt: String,
     pub citations: Vec<String>,
+    /// Optional KV-cache prefix stability telemetry (v0.4, backward-compatible).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kv_cache: Option<KvCacheTelemetry>,
+    /// Dead-End Prevention warnings for matching `Falsified` ideas (v0.4, backward-compatible).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dead_end_warnings: Vec<FalsifiedIdeaWarning>,
+}
+
+/// Request payload for 3-stratum KV-cache-stable context packing.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StratifiedBudgetRequest {
+    pub query: String,
+    #[serde(default = "default_budget_tokens")]
+    pub token_budget: usize,
+    #[serde(default)]
+    pub namespace: Option<String>,
+    #[serde(default)]
+    pub code_target: Option<String>,
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// Optional multi-turn session identifier for append-only Stratum 1 working memory.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// Include prospective next-hop prefetch summary in Stratum 2 (default `true`).
+    #[serde(default = "default_true")]
+    pub include_prospective: bool,
+    /// Include FlexA-Mem-style compact 1-line Timeline-of-Notes index in Stratum 1 (default `false`).
+    #[serde(default)]
+    pub include_timeline: bool,
+    /// Specific memory IDs to expand in-place into verbatim raw content in Stratum 2 (fail-closed scoped).
+    #[serde(default)]
+    pub expand_ids: Vec<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for StratifiedBudgetRequest {
+    fn default() -> Self {
+        Self {
+            query: String::new(),
+            token_budget: DEFAULT_BUDGET_TOKENS,
+            namespace: None,
+            code_target: None,
+            profile: None,
+            session_id: None,
+            include_prospective: true,
+            include_timeline: false,
+            expand_ids: Vec::new(),
+        }
+    }
+}
+
+/// Result of 3-stratum KV-cache-stable context packing with full telemetry, timeline index,
+/// evidence calibration, stale derived warnings, and dead-end warnings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StratifiedBudgetResult {
+    pub query: String,
+    pub profile: String,
+    pub token_budget: usize,
+    pub packed: StratifiedPackedContext,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dead_end_warnings: Vec<FalsifiedIdeaWarning>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timeline_index: Vec<TimelineNoteEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expanded_note_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calibration: Option<EvidenceCalibration>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale_derived_warnings: Vec<StaleDerivedWarning>,
 }
 
 struct PackItem {
@@ -512,6 +595,37 @@ pub fn pack_adaptive_budget_scoped(
     let evidence_stats =
         packer.pack_stratum("## Retrieved Evidence", evidence_items, evidence_alloc);
 
+    let dead_end_warnings = find_falsified_dead_ends_scoped(
+        paths,
+        clean_query,
+        req.namespace.as_deref(),
+        4,
+        allowed_scopes,
+    )
+    .unwrap_or_default();
+
+    if !dead_end_warnings.is_empty() {
+        let dead_end_items: Vec<PackItem> = dead_end_warnings
+            .iter()
+            .map(|w| PackItem {
+                citation_key: format!("falsified_idea:{}", w.memory_id),
+                citation_label: format!(
+                    "falsified_idea:{} — {} ({})",
+                    w.memory_id, w.title, w.namespace
+                ),
+                body: w.warning_en.clone(),
+            })
+            .collect();
+        let remaining_for_warnings = token_budget.saturating_sub(packer.current_tokens());
+        if remaining_for_warnings > 0 {
+            let _ = packer.pack_stratum(
+                "## Dead-End Prevention Warnings",
+                dead_end_items,
+                remaining_for_warnings,
+            );
+        }
+    }
+
     // Final secret redaction pass + hard token-cap enforcement.
     let (mut packed_prompt, _) = redact_secrets(&packer.prompt);
     let mut total_tokens_used = estimate_bilingual_tokens(&packed_prompt);
@@ -531,6 +645,49 @@ pub fn pack_adaptive_budget_scoped(
         build_stratum_allocation(STRATUM_CODE_IMPACT, code_impact_alloc, &code_impact_stats),
     ];
 
+    let scope_fp = build_scope_fingerprint(effective_scopes.as_deref());
+    let s0_items = collect_stratum0_items(paths, effective_scopes.as_deref()).unwrap_or_default();
+    let s0_preview = pack_stratified_context(
+        &s0_items,
+        &[],
+        &[],
+        None,
+        &StratifiedPackConfig {
+            total_budget_tokens: token_budget,
+            scope_fingerprint: scope_fp.clone(),
+            ..StratifiedPackConfig::default()
+        },
+    );
+    let kv_s0_tokens = rules_stats.used_tokens;
+    let kv_s1_tokens = blackboard_stats.used_tokens;
+    let kv_s2_tokens = total_tokens_used.saturating_sub(kv_s0_tokens.saturating_add(kv_s1_tokens));
+    let cacheable_ratio = if total_tokens_used == 0 {
+        0.0
+    } else {
+        (((kv_s0_tokens + kv_s1_tokens) as f64 / total_tokens_used as f64).clamp(0.0, 1.0)
+            * 10_000.0)
+            .round()
+            / 10_000.0
+    };
+    let kv_cache = Some(KvCacheTelemetry {
+        prefix_hash: s0_preview.telemetry.prefix_hash.clone(),
+        cache_prefix_hash: sha256_hex(&format!(
+            "{}|{}",
+            s0_preview.telemetry.prefix_hash, kv_s1_tokens
+        )),
+        session_id: None,
+        session_epoch: 1,
+        stratum0_tokens: kv_s0_tokens,
+        stratum1_tokens: kv_s1_tokens,
+        stratum2_tokens: kv_s2_tokens,
+        total_tokens: total_tokens_used,
+        shared_prefix_bytes: s0_preview.stratum0_text.len(),
+        cacheable_prefix_ratio: cacheable_ratio,
+        estimated_kv_cache_hit_ratio: cacheable_ratio,
+        cache_break_reason: None,
+        prompt_cache_key: s0_preview.telemetry.prompt_cache_key,
+    });
+
     Ok(BudgetPackedResult {
         query: crate::redact::redact_secrets(&sanitize_inline(clean_query)).0,
         profile: profile.to_string(),
@@ -540,7 +697,620 @@ pub fn pack_adaptive_budget_scoped(
         strata,
         packed_prompt,
         citations: packer.citations,
+        kv_cache,
+        dead_end_warnings,
     })
+}
+
+fn kv_session_store() -> &'static Mutex<HashMap<String, WorkingMemorySession>> {
+    static STORE: OnceLock<Mutex<HashMap<String, WorkingMemorySession>>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Clears any in-memory KV-cache session state associated with `paths` (primarily for tests/reset).
+pub fn clear_stratified_session_cache(paths: &StorePaths, session_id: Option<&str>) {
+    let Ok(mut map) = kv_session_store().lock() else {
+        return;
+    };
+    let root_prefix = format!("{}|", paths.root.display());
+    match session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sid) => {
+            let suffix = format!("|{sid}");
+            map.retain(|k, _| !(k.starts_with(&root_prefix) && k.ends_with(&suffix)));
+        }
+        None => {
+            map.retain(|k, _| !k.starts_with(&root_prefix));
+        }
+    }
+}
+
+/// Evicts forgotten, quarantined, or mutated memory IDs from all in-RAM Stratum 1
+/// `WorkingMemorySession` caches for `paths`, bumping `epoch` on any affected session so
+/// deleted secrets can NEVER ghost-leak across turns in the same process.
+pub fn evict_memory_ids_from_stratified_sessions(paths: &StorePaths, memory_ids: &[String]) {
+    let targets: HashSet<String> = memory_ids
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let Ok(mut map) = kv_session_store().lock() else {
+        return;
+    };
+    let root_prefix = format!("{}|", paths.root.display());
+    for (key, session) in map.iter_mut() {
+        if !key.starts_with(&root_prefix) {
+            continue;
+        }
+        let before = session.entries.len();
+        session.entries.retain(|entry| {
+            let eid = entry.id.trim();
+            let stripped = eid
+                .strip_prefix("timeline:")
+                .or_else(|| eid.strip_prefix("memory:"))
+                .or_else(|| eid.strip_prefix("expanded:"))
+                .unwrap_or(eid);
+            if targets.contains(eid) || targets.contains(stripped) {
+                return false;
+            }
+            !targets
+                .iter()
+                .any(|t| entry.body.contains(t.as_str()) || entry.rendered_line.contains(t.as_str()))
+        });
+        let prefix_hit = targets
+            .iter()
+            .any(|t| session.last_cacheable_prefix.contains(t.as_str()));
+        if session.entries.len() != before || prefix_hit {
+            session.epoch = session.epoch.saturating_add(1);
+            session.last_stratum0_hash.clear();
+            session.last_cacheable_prefix.clear();
+            session.last_cacheable_tokens = 0;
+        }
+    }
+}
+
+fn build_scope_fingerprint(effective_scopes: Option<&[String]>) -> String {
+    match effective_scopes {
+        None => "all".to_string(),
+        Some(scopes) => {
+            let mut normalized: Vec<String> = scopes
+                .iter()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect();
+            normalized.sort();
+            normalized.dedup();
+            if normalized.is_empty() {
+                "empty".to_string()
+            } else {
+                normalized.join(",")
+            }
+        }
+    }
+}
+
+/// Collects deterministic Stratum 0 (Frozen System Prefix) items:
+/// standing rules, pinned memories, and Lv.2+/Lv.3+ verified active skills.
+/// Strictly zero volatile fields (no timestamps, float scores, or access counts).
+pub fn collect_stratum0_items(
+    paths: &StorePaths,
+    effective_scopes: Option<&[String]>,
+) -> Result<Vec<Stratum0Item>> {
+    let active = list_active_memories_scoped(paths, effective_scopes)?;
+    let mut out: Vec<Stratum0Item> = Vec::new();
+
+    for item in active {
+        let is_rule = has_standing_rule_tag(&item.tags);
+        if !is_rule && !item.pinned {
+            continue;
+        }
+        let body = sanitize_inline(&item.content);
+        if body.is_empty() {
+            continue;
+        }
+        let title = {
+            let clean = sanitize_inline(&item.title);
+            if clean.is_empty() {
+                item.id.clone()
+            } else {
+                clean
+            }
+        };
+        let kind = if is_rule {
+            "standing_rule".to_string()
+        } else {
+            "pinned_memory".to_string()
+        };
+        out.push(Stratum0Item {
+            kind,
+            id: item.id,
+            title,
+            namespace: item.namespace,
+            body,
+        });
+    }
+
+    if let Ok(skills) = load_mined_skills(paths, effective_scopes) {
+        for skill in skills {
+            if skill.status != SkillStatus::Active
+                || !matches!(skill.level, SkillLevel::Lv2Trusted | SkillLevel::Lv3Verified)
+            {
+                continue;
+            }
+            let mut body_parts = Vec::new();
+            if !skill.steps.is_empty() {
+                let steps: Vec<String> = skill
+                    .steps
+                    .iter()
+                    .take(6)
+                    .map(|s| sanitize_inline(s))
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if !steps.is_empty() {
+                    body_parts.push(format!("Steps: {}", steps.join("; ")));
+                }
+            }
+            if !skill.pitfalls.is_empty() {
+                let pitfalls: Vec<String> = skill
+                    .pitfalls
+                    .iter()
+                    .take(4)
+                    .map(|p| sanitize_inline(p))
+                    .filter(|p| !p.is_empty())
+                    .collect();
+                if !pitfalls.is_empty() {
+                    body_parts.push(format!("Pitfalls: {}", pitfalls.join("; ")));
+                }
+            }
+            let body = body_parts.join(" | ");
+            if body.is_empty() {
+                continue;
+            }
+            let title = {
+                let clean = sanitize_inline(&skill.title);
+                if clean.is_empty() {
+                    skill.id.clone()
+                } else {
+                    clean
+                }
+            };
+            out.push(Stratum0Item {
+                kind: "verified_skill".to_string(),
+                id: skill.id,
+                title,
+                namespace: skill.scope,
+                body,
+            });
+        }
+    }
+
+    Ok(out)
+}
+
+fn collect_working_memory_candidates(
+    paths: &StorePaths,
+    query: &str,
+    namespace: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Vec<WorkingMemoryEntry>> {
+    let mut entries: Vec<WorkingMemoryEntry> = Vec::new();
+
+    // Blackboard entries ordered chronologically oldest-first so arrival order is strictly append-only.
+    let mut bb = list_blackboard_scoped(paths, namespace, false, MAX_BLACKBOARD_ITEMS, allowed_scopes)?;
+    bb.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+    for entry in bb {
+        let body = sanitize_inline(&entry.content);
+        let title = sanitize_inline(&entry.title);
+        if body.is_empty() && title.is_empty() {
+            continue;
+        }
+        entries.push(WorkingMemoryEntry {
+            id: format!("bb:{}", entry.id),
+            kind: entry.kind.as_str().to_string(),
+            title: if title.is_empty() {
+                entry.id.clone()
+            } else {
+                title
+            },
+            namespace: entry.scope,
+            body: if body.is_empty() {
+                entry.title.clone()
+            } else {
+                body
+            },
+            rendered_line: String::new(),
+            token_estimate: 0,
+        });
+    }
+
+    // Active causal decisions relevant to the query admitted in stable ID order.
+    if let Ok(explanation) = explain_why_scoped(paths, query, namespace, allowed_scopes) {
+        for decision in explanation.matched_decisions.into_iter().take(4) {
+            if decision.status.eq_ignore_ascii_case("falsified") {
+                continue;
+            }
+            let summary = sanitize_inline(&decision.summary);
+            if summary.is_empty() {
+                continue;
+            }
+            entries.push(WorkingMemoryEntry {
+                id: format!("dec:{}", decision.id),
+                kind: "decision".to_string(),
+                title: sanitize_inline(&decision.title),
+                namespace: decision.scope,
+                body: summary,
+                rendered_line: String::new(),
+                token_estimate: 0,
+            });
+        }
+    }
+
+    Ok(entries)
+}
+
+/// Packs Second Brain context into 3 deterministic KV-cache-aligned strata
+/// (Stratum 0 Frozen Prefix + Stratum 1 Warm Append-Only Working Memory + Stratum 2 Hot Turn Delta)
+/// using an explicit caller-owned [`WorkingMemorySession`] (zero disk writes).
+pub fn pack_stratified_budget_with_session_scoped(
+    paths: &StorePaths,
+    req: StratifiedBudgetRequest,
+    session: Option<&mut WorkingMemorySession>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<StratifiedBudgetResult> {
+    if req.query.contains('\0') {
+        bail!("query must not contain NUL bytes");
+    }
+    let clean_query = req.query.trim();
+    if clean_query.is_empty() {
+        bail!("query must not be empty");
+    }
+
+    let effective_scopes = narrow_scopes(req.namespace.as_deref(), allowed_scopes)?;
+    if let Some(target) = req.code_target.as_deref() {
+        if target.contains('\0') || target.chars().any(char::is_control) || target.contains("..") {
+            bail!("code_target contains forbidden characters or path traversal");
+        }
+    }
+
+    let token_budget = req.token_budget.clamp(MIN_BUDGET_TOKENS, MAX_BUDGET_TOKENS);
+    let profile = normalize_profile(req.profile.as_deref());
+    let scope_fp = build_scope_fingerprint(effective_scopes.as_deref());
+
+    let stratum0_items = collect_stratum0_items(paths, effective_scopes.as_deref())?;
+    let mut working_candidates = collect_working_memory_candidates(
+        paths,
+        clean_query,
+        req.namespace.as_deref(),
+        allowed_scopes,
+    )?;
+
+    // FlexA-Mem-style Two-Level Timeline-of-Notes + In-Place Raw Expansion (fail-closed scoped, 0 disk writes).
+    let (timeline_index, timeline_working_entries, expanded_hot_items, expanded_note_ids) =
+        if req.include_timeline || !req.expand_ids.is_empty() {
+            collect_timeline_and_expanded_notes_scoped(
+                paths,
+                effective_scopes.as_deref(),
+                &req.expand_ids,
+                req.include_timeline,
+                40,
+            )?
+        } else {
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new())
+        };
+    if req.include_timeline {
+        working_candidates.extend(timeline_working_entries);
+    }
+
+    let dead_end_warnings = find_falsified_dead_ends_scoped(
+        paths,
+        clean_query,
+        req.namespace.as_deref(),
+        4,
+        allowed_scopes,
+    )
+    .unwrap_or_default();
+
+    let stale_derived_warnings = detect_stale_derived_memories_scoped(
+        paths,
+        req.namespace.as_deref(),
+        allowed_scopes,
+    )
+    .unwrap_or_default();
+
+    // Build Stratum 2 (Hot Turn Delta): Dead-End warnings -> explicitly expanded raw notes -> query-specific RAG hits -> prospective -> code impact.
+    let mut hot_items: Vec<HotDeltaItem> = Vec::new();
+    for w in &dead_end_warnings {
+        hot_items.push(HotDeltaItem {
+            id: format!("dead_end:{}", w.memory_id),
+            category: "dead_end_warning".to_string(),
+            title: w.title.clone(),
+            source: w.namespace.clone(),
+            body: w.warning_en.clone(),
+            score: w.relevance_score,
+        });
+    }
+    for w in stale_derived_warnings.iter().take(2) {
+        hot_items.push(HotDeltaItem {
+            id: format!("stale_derived:{}", w.memory_id),
+            category: "stale_derived_warning".to_string(),
+            title: w.title.clone(),
+            source: w.namespace.clone(),
+            body: w.warning_en.clone(),
+            score: 0.96,
+        });
+    }
+    hot_items.extend(expanded_hot_items);
+
+    let stratum0_ids: HashSet<&str> = stratum0_items.iter().map(|i| i.id.as_str()).collect();
+    let hot_evidence_budget = (token_budget / 3).max(256);
+    let (ev_items, calibration) = collect_evidence_chunks_with_calibration(
+        paths,
+        clean_query,
+        req.namespace.as_deref(),
+        allowed_scopes,
+        hot_evidence_budget,
+    )
+    .unwrap_or_else(|_| {
+        (
+            Vec::new(),
+            crate::rag::retriever::calibrate_retrieval_evidence(clean_query, &[]),
+        )
+    });
+
+    for ev in ev_items {
+        if stratum0_ids
+            .iter()
+            .any(|id| !id.is_empty() && ev.citation_key.contains(id))
+        {
+            continue;
+        }
+        hot_items.push(HotDeltaItem {
+            id: ev.citation_key,
+            category: "evidence".to_string(),
+            title: ev.citation_label,
+            source: req.namespace.clone().unwrap_or_else(|| "brain".to_string()),
+            body: ev.body,
+            score: 1.0,
+        });
+    }
+
+    if calibration.abstention_recommended
+        && dead_end_warnings.is_empty()
+        && expanded_note_ids.is_empty()
+    {
+        let reason = calibration.abstention_reason.clone().unwrap_or_else(|| {
+            "Insufficient grounded evidence in allowed scopes — do not guess unverified facts."
+                .to_string()
+        });
+        hot_items.insert(
+            0,
+            HotDeltaItem {
+                id: format!("abstain:{}", &sha256_hex(clean_query)[..12]),
+                category: "abstention_guard".to_string(),
+                title: "Abstention Guard".to_string(),
+                source: "calibration".to_string(),
+                body: format!("[ABSTAIN_GUARD] {reason}"),
+                score: 1.0,
+            },
+        );
+    }
+
+    if req.include_prospective {
+        if let Ok(Some(brief)) = prospective_prefetch_summary_line(
+            paths,
+            clean_query,
+            req.code_target.as_deref(),
+            effective_scopes.as_deref(),
+        ) {
+            hot_items.push(HotDeltaItem {
+                id: format!("prospective:{}", &sha256_hex(&brief)[..12]),
+                category: "prospective".to_string(),
+                title: "Next-Hop Prefetch".to_string(),
+                source: "prospective".to_string(),
+                body: brief,
+                score: 0.9,
+            });
+        }
+    }
+
+    if let Ok(code_items) = collect_code_impact(paths, req.code_target.as_deref(), allowed_scopes) {
+        for ci in code_items {
+            hot_items.push(HotDeltaItem {
+                id: ci.citation_key,
+                category: "code_impact".to_string(),
+                title: ci.citation_label,
+                source: "code_impact".to_string(),
+                body: ci.body,
+                score: 0.95,
+            });
+        }
+    }
+
+    let pack_cfg = StratifiedPackConfig {
+        total_budget_tokens: token_budget,
+        scope_fingerprint: scope_fp,
+        ..StratifiedPackConfig::default()
+    };
+
+    let packed = pack_stratified_context(
+        &stratum0_items,
+        &working_candidates,
+        &hot_items,
+        session,
+        &pack_cfg,
+    );
+
+    Ok(StratifiedBudgetResult {
+        query: crate::redact::redact_secrets(&sanitize_inline(clean_query)).0,
+        profile: profile.to_string(),
+        token_budget,
+        packed,
+        dead_end_warnings,
+        timeline_index,
+        expanded_note_ids,
+        calibration: Some(calibration),
+        stale_derived_warnings,
+    })
+}
+
+/// FlexA-Mem-style compact Timeline-of-Notes builder + fail-closed In-Place Raw Expansion.
+///
+/// Always strictly scoped to `effective_scopes`, secret-redacted, and performs ZERO disk writes.
+#[allow(clippy::type_complexity)]
+fn collect_timeline_and_expanded_notes_scoped(
+    paths: &StorePaths,
+    effective_scopes: Option<&[String]>,
+    expand_ids: &[String],
+    include_timeline: bool,
+    max_timeline_entries: usize,
+) -> Result<(
+    Vec<TimelineNoteEntry>,
+    Vec<WorkingMemoryEntry>,
+    Vec<HotDeltaItem>,
+    Vec<String>,
+)> {
+    let mut active = list_active_memories_scoped(paths, effective_scopes)?;
+    // Sort strictly chronologically oldest-first so timeline append order is KV-cache-stable.
+    active.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+
+    let expand_set: HashSet<String> = expand_ids
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut timeline_entries: Vec<TimelineNoteEntry> = Vec::new();
+    let mut working_entries: Vec<WorkingMemoryEntry> = Vec::new();
+    let mut expanded_hot: Vec<HotDeltaItem> = Vec::new();
+    let mut expanded_ids: Vec<String> = Vec::new();
+
+    for item in active {
+        let is_expanded = expand_set.contains(&item.id);
+        let safe_title = {
+            let clean = redact_secrets(&sanitize_inline(&item.title)).0;
+            if clean.is_empty() {
+                item.id.clone()
+            } else {
+                clean
+            }
+        };
+        let safe_content = redact_secrets(&sanitize_multiline(&item.content)).0;
+        let raw_tokens = estimate_bilingual_tokens(&safe_content);
+        let date = item
+            .created_at
+            .get(..10)
+            .filter(|d| d.len() == 10 && d.as_bytes()[4] == b'-')
+            .unwrap_or("unknown")
+            .to_string();
+
+        if include_timeline && timeline_entries.len() < max_timeline_entries {
+            let tag_str = if item.tags.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", item.tags.iter().take(3).cloned().collect::<Vec<_>>().join(","))
+            };
+            working_entries.push(WorkingMemoryEntry {
+                id: format!("timeline:{}", item.id),
+                kind: "timeline_note".to_string(),
+                title: format!("{} · {}", date, safe_title),
+                namespace: item.namespace.clone(),
+                body: format!(
+                    "id={} | kind={} | raw={}t{} (call expand_ids=[\"{}\"] for verbatim raw text)",
+                    item.id,
+                    item.kind.as_str(),
+                    raw_tokens,
+                    tag_str,
+                    item.id
+                ),
+                rendered_line: String::new(),
+                token_estimate: 0,
+            });
+            timeline_entries.push(TimelineNoteEntry {
+                id: item.id.clone(),
+                date,
+                kind: item.kind.as_str().to_string(),
+                title: safe_title.clone(),
+                namespace: item.namespace.clone(),
+                tags: item.tags.clone(),
+                raw_tokens,
+                expanded: is_expanded,
+            });
+        }
+
+        if is_expanded && !safe_content.is_empty() {
+            expanded_ids.push(item.id.clone());
+            expanded_hot.push(HotDeltaItem {
+                id: format!("expanded:{}", item.id),
+                category: "expanded_raw_note".to_string(),
+                title: format!("RAW NOTE: {} ({})", safe_title, item.id),
+                source: item.namespace.clone(),
+                body: safe_content,
+                score: 1.0,
+            });
+        }
+    }
+
+    Ok((timeline_entries, working_entries, expanded_hot, expanded_ids))
+}
+
+/// Packs Second Brain context into 3 deterministic KV-cache-aligned strata,
+/// automatically managing bounded in-memory multi-turn session state when `req.session_id`
+/// is supplied (strictly scoped by `(store_root, scope_fingerprint, session_id)` with
+/// ZERO disk writes).
+pub fn pack_stratified_budget_scoped(
+    paths: &StorePaths,
+    req: StratifiedBudgetRequest,
+    allowed_scopes: Option<&[String]>,
+) -> Result<StratifiedBudgetResult> {
+    let clean_sid = req
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let Some(sid) = clean_sid else {
+        return pack_stratified_budget_with_session_scoped(paths, req, None, allowed_scopes);
+    };
+    if sid.contains('\0') || sid.chars().any(char::is_control) || sid.len() > 128 {
+        bail!("session_id must be <= 128 non-control characters");
+    }
+
+    let effective_scopes = narrow_scopes(req.namespace.as_deref(), allowed_scopes)?;
+    let scope_fp = build_scope_fingerprint(effective_scopes.as_deref());
+    let cache_key = format!("{}|{}|{sid}", paths.root.display(), scope_fp);
+
+    let mut session = {
+        let mut guard = kv_session_store()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .remove(&cache_key)
+            .unwrap_or_else(|| WorkingMemorySession::new(sid.clone(), scope_fp.clone()))
+    };
+
+    let result = pack_stratified_budget_with_session_scoped(
+        paths,
+        req,
+        Some(&mut session),
+        allowed_scopes,
+    )?;
+
+    {
+        let mut guard = kv_session_store()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.len() >= MAX_CACHED_KV_SESSIONS && !guard.contains_key(&cache_key) {
+            if let Some(evict_key) = guard.keys().next().cloned() {
+                guard.remove(&evict_key);
+            }
+        }
+        guard.insert(cache_key, session);
+    }
+
+    Ok(result)
 }
 
 fn compute_base_allocations(
@@ -865,8 +1635,28 @@ fn collect_evidence_chunks(
     allowed_scopes: Option<&[String]>,
     evidence_budget: usize,
 ) -> Result<Vec<PackItem>> {
+    Ok(collect_evidence_chunks_with_calibration(
+        paths,
+        query,
+        namespace,
+        allowed_scopes,
+        evidence_budget,
+    )?
+    .0)
+}
+
+fn collect_evidence_chunks_with_calibration(
+    paths: &StorePaths,
+    query: &str,
+    namespace: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+    evidence_budget: usize,
+) -> Result<(Vec<PackItem>, EvidenceCalibration)> {
     if evidence_budget == 0 {
-        return Ok(Vec::new());
+        return Ok((
+            Vec::new(),
+            crate::rag::retriever::calibrate_retrieval_evidence(query, &[]),
+        ));
     }
     let top_k = (evidence_budget / 100).clamp(10, 64);
     let agentic_req = AgenticRagRequest {
@@ -880,6 +1670,7 @@ fn collect_evidence_chunks(
     };
 
     let response = retrieve_agentic_multihop(paths, &agentic_req, allowed_scopes)?;
+    let calibration = crate::rag::retriever::calibrate_retrieval_evidence(query, &response.hits);
     let mut seen_hashes: HashSet<String> = HashSet::new();
     let mut seen_texts: HashSet<String> = HashSet::new();
     let mut out = Vec::with_capacity(response.hits.len());
@@ -926,7 +1717,7 @@ fn collect_evidence_chunks(
             body,
         });
     }
-    Ok(out)
+    Ok((out, calibration))
 }
 
 fn has_standing_rule_tag(tags: &[String]) -> bool {

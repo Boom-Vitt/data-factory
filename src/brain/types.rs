@@ -78,6 +78,124 @@ impl BrainDocKind {
     }
 }
 
+/// Lifecycle state of an evolving concept, new idea, or algorithm stored in the Second Brain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdeaStatus {
+    Hypothesis,
+    Exploring,
+    Benchmarked,
+    Proven,
+    Falsified,
+    Evolved,
+}
+
+impl IdeaStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Hypothesis => "hypothesis",
+            Self::Exploring => "exploring",
+            Self::Benchmarked => "benchmarked",
+            Self::Proven => "proven",
+            Self::Falsified => "falsified",
+            Self::Evolved => "evolved",
+        }
+    }
+
+    pub fn parse_loose(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "hypothesis" | "draft" | "idea" | "proposed" => Some(Self::Hypothesis),
+            "exploring" | "experiment" | "experimenting" | "wip" => Some(Self::Exploring),
+            "benchmarked" | "evaluated" | "tested" => Some(Self::Benchmarked),
+            "proven" | "verified" | "validated" | "accepted" => Some(Self::Proven),
+            "falsified" | "disproven" | "dead_end" | "rejected" | "failed" => {
+                Some(Self::Falsified)
+            }
+            "evolved" | "refined" | "superseded_evolved" => Some(Self::Evolved),
+            _ => None,
+        }
+    }
+}
+
+/// Typed directional relationship connecting evolving concepts, ideas, and algorithms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConceptEdgeKind {
+    Refines,
+    Falsifies,
+    AnalogousTo,
+    BenchmarkedAgainst,
+}
+
+impl ConceptEdgeKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Refines => "refines",
+            Self::Falsifies => "falsifies",
+            Self::AnalogousTo => "analogous_to",
+            Self::BenchmarkedAgainst => "benchmarked_against",
+        }
+    }
+
+    pub fn relation_label(&self) -> &'static str {
+        match self {
+            Self::Refines => "REFINES",
+            Self::Falsifies => "FALSIFIES",
+            Self::AnalogousTo => "ANALOGOUS_TO",
+            Self::BenchmarkedAgainst => "BENCHMARKED_AGAINST",
+        }
+    }
+
+    pub fn parse_loose(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "refines" | "refine" | "improves" | "derived_from" | "evolves" => Some(Self::Refines),
+            "falsifies" | "falsify" | "disproves" | "refutes" => Some(Self::Falsifies),
+            "analogous_to" | "analogous" | "analogy" | "bridges" => Some(Self::AnalogousTo),
+            "benchmarked_against" | "benchmark_against" | "compared_to" | "vs" => {
+                Some(Self::BenchmarkedAgainst)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Typed concept-lineage edge linking one idea/concept memory to another target ID or concept key.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ConceptEdge {
+    pub target_id: String,
+    pub kind: ConceptEdgeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// MemShift-inspired freshness/invalidation state separating change detection from repair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RepairState {
+    #[default]
+    Fresh,
+    StaleUpstreamChanged,
+    StaleDefinitionChanged,
+    StaleUpstreamDeleted,
+    StaleWriterSwitch,
+}
+
+impl RepairState {
+    pub fn is_fresh(&self) -> bool {
+        matches!(self, Self::Fresh)
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Fresh => "fresh",
+            Self::StaleUpstreamChanged => "stale_upstream_changed",
+            Self::StaleDefinitionChanged => "stale_definition_changed",
+            Self::StaleUpstreamDeleted => "stale_upstream_deleted",
+            Self::StaleWriterSwitch => "stale_writer_switch",
+        }
+    }
+}
+
 /// An explicit memory written by a user or any connected AI agent via MCP/CLI/API.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryItem {
@@ -116,6 +234,63 @@ pub struct MemoryItem {
     pub content_hash: String,
     #[serde(default)]
     pub metadata: BTreeMap<String, String>,
+    /// v0.4 Concept / Idea / Algorithm lifecycle status (100% backward-compatible).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idea_status: Option<IdeaStatus>,
+    /// Ancestor memory/concept IDs from which this idea or algorithm was derived.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub derived_from: Vec<String>,
+    /// Exact explanation of why this idea/algorithm was falsified (powers Dead-End Prevention Guard).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub falsified_reason: Option<String>,
+    /// Quantitative benchmark delta observed when evaluating this concept/algorithm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub benchmark_delta: Option<String>,
+    /// Typed concept lineage edges (`Refines`, `Falsifies`, `AnalogousTo`, `BenchmarkedAgainst`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub concept_edges: Vec<ConceptEdge>,
+    /// v0.5 MemShift dependency digest over upstream sources, definitions, and writer agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependency_key: Option<String>,
+    /// v0.5 Detection-vs-Repair invalidation state (omitted when `Fresh` for backward compatibility).
+    #[serde(default, skip_serializing_if = "RepairState::is_fresh")]
+    pub repair_state: RepairState,
+    /// Deterministic invalidation reasons recorded when upstream inputs or definitions shift.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale_reasons: Vec<String>,
+}
+
+impl Default for MemoryItem {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            content: String::new(),
+            title: String::new(),
+            kind: MemoryKind::default(),
+            namespace: default_namespace(),
+            tags: Vec::new(),
+            source_agent: String::new(),
+            source_ref: None,
+            importance: default_importance(),
+            pinned: false,
+            created_at: String::new(),
+            updated_at: String::new(),
+            last_accessed_at: None,
+            access_count: 0,
+            expires_at: None,
+            supersedes: None,
+            content_hash: String::new(),
+            metadata: BTreeMap::new(),
+            idea_status: None,
+            derived_from: Vec::new(),
+            falsified_reason: None,
+            benchmark_delta: None,
+            concept_edges: Vec::new(),
+            dependency_key: None,
+            repair_state: RepairState::Fresh,
+            stale_reasons: Vec::new(),
+        }
+    }
 }
 
 fn default_namespace() -> String {
@@ -151,6 +326,24 @@ pub struct RememberRequest {
     pub supersedes: Option<String>,
     #[serde(default)]
     pub metadata: BTreeMap<String, String>,
+    /// Optional concept/idea lifecycle status.
+    #[serde(default)]
+    pub idea_status: Option<IdeaStatus>,
+    /// Optional ancestor idea/memory IDs this entry derives from.
+    #[serde(default)]
+    pub derived_from: Vec<String>,
+    /// Optional falsification reason (automatically implies/validates `IdeaStatus::Falsified` workflows).
+    #[serde(default)]
+    pub falsified_reason: Option<String>,
+    /// Optional measured benchmark delta (e.g. "+18.4% recall@5, -42% p95 latency").
+    #[serde(default)]
+    pub benchmark_delta: Option<String>,
+    /// Optional typed concept lineage edges.
+    #[serde(default)]
+    pub concept_edges: Vec<ConceptEdge>,
+    /// When `true`, enables surprise-gated write deduplication & salience elevation.
+    #[serde(default)]
+    pub surprise_gate: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -531,6 +724,9 @@ pub struct RagQueryResponse {
     pub packed_context: PackedContext,
     pub total_candidates: usize,
     pub elapsed_ms: u64,
+    /// v0.5 Calibrated Abstention Gate telemetry (LongMemEval-grade evidence confidence).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calibration: Option<EvidenceCalibration>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -878,6 +1074,151 @@ pub struct RagEvalReport {
     pub evaluated_at: String,
 }
 
+/// Measurable KV-cache prefix stability telemetry emitted by the Stratified
+/// Context Packer and `/v1/chat/completions` proxy.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct KvCacheTelemetry {
+    /// Deterministic SHA-256 hex digest of Stratum 0 (Frozen System Prefix).
+    #[serde(default)]
+    pub prefix_hash: String,
+    /// Deterministic SHA-256 hex digest of Stratum 0 + Stratum 1 (full cacheable prefix).
+    #[serde(default)]
+    pub cache_prefix_hash: String,
+    /// Optional multi-turn session identifier used for append-only Stratum 1 tracking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// Monotonic compaction epoch for Stratum 1 working memory (starts at 1).
+    #[serde(default)]
+    pub session_epoch: u64,
+    /// Bilingual token estimate of Stratum 0 (Frozen System Prefix).
+    #[serde(default)]
+    pub stratum0_tokens: usize,
+    /// Bilingual token estimate of Stratum 1 (Warm Append-Only Working Memory).
+    #[serde(default)]
+    pub stratum1_tokens: usize,
+    /// Bilingual token estimate of Stratum 2 (Hot Turn Delta / Uncached Tail).
+    #[serde(default)]
+    pub stratum2_tokens: usize,
+    /// Total tokens across all three strata.
+    #[serde(default)]
+    pub total_tokens: usize,
+    /// Exact shared byte prefix length matching the previous turn in the same session.
+    #[serde(default)]
+    pub shared_prefix_bytes: usize,
+    /// Fraction of total packed context residing in cacheable Stratum 0 + Stratum 1 (`0.0..=1.0`).
+    #[serde(default)]
+    pub cacheable_prefix_ratio: f64,
+    /// Estimated KV-cache prefix hit ratio (`0.0..=1.0`) for this turn.
+    #[serde(default)]
+    pub estimated_kv_cache_hit_ratio: f64,
+    /// Explicit reason when a KV-cache prefix miss or break occurred (`None` on a clean hit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_break_reason: Option<String>,
+    /// Deterministic OpenAI-compatible `prompt_cache_key` derived from Stratum 0 + scope + epoch.
+    #[serde(default)]
+    pub prompt_cache_key: String,
+}
+
+/// Warning surfaced by the Dead-End Prevention Guard when a query touches a
+/// previously `Falsified` idea, concept, or algorithm.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FalsifiedIdeaWarning {
+    pub memory_id: String,
+    pub title: String,
+    pub namespace: String,
+    pub idea_status: IdeaStatus,
+    pub falsified_reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub benchmark_delta: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub derived_from: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evolved_into: Vec<String>,
+    pub relevance_score: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub matched_terms: Vec<String>,
+    pub warning_en: String,
+    pub warning_th: String,
+}
+
+/// Warning emitted by the MemShift Detection-vs-Repair engine when a derived
+/// memory's upstream source, standing-rule definition, or writer shifted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StaleDerivedWarning {
+    pub memory_id: String,
+    pub title: String,
+    pub namespace: String,
+    pub repair_state: RepairState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_dependency_key: Option<String>,
+    pub current_dependency_key: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale_reasons: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub affected_upstream_ids: Vec<String>,
+    pub warning_en: String,
+    pub warning_th: String,
+}
+
+/// Calibrated retrieval confidence and Abstention Gate decision (LongMemEval ICLR 2025).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct EvidenceCalibration {
+    /// Bounded calibrated confidence score in `[0.0, 1.0]`.
+    pub confidence_score: f64,
+    /// Discrete band: `"high"`, `"medium"`, `"low"`, or `"abstain"`.
+    pub confidence_band: String,
+    /// `true` when retrieved evidence falls below the calibrated noise floor and the agent
+    /// should abstain rather than guess unverified facts.
+    pub abstention_recommended: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abstention_reason: Option<String>,
+    pub top_score: f64,
+    pub score_margin: f64,
+    pub query_term_coverage: f64,
+}
+
+/// Indirectly correlated memory that may still imply or leak a deleted/excluded fact
+/// (MemLeak 2026 / FIDES correlation-aware selective forgetting).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CorrelatedLeakCandidate {
+    pub memory_id: String,
+    pub title: String,
+    pub namespace: String,
+    /// `"derived_lineage"`, `"consolidated_summary"`, or `"correlated_fact_overlap"`.
+    pub leak_channel: String,
+    pub overlap_score: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub matched_terms: Vec<String>,
+    pub quarantined: bool,
+}
+
+/// Audit report returned by correlation-aware selective forgetting (`forget_with_correlation_audit`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct CorrelationForgetReport {
+    pub target_id: String,
+    pub deleted: bool,
+    pub cascade_quarantine: bool,
+    pub quarantined_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub correlated_leak_candidates: Vec<CorrelatedLeakCandidate>,
+}
+
+/// Compact 1-line note header for FlexA-Mem-style Timeline-of-Notes + In-Place Raw Expansion.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimelineNoteEntry {
+    pub id: String,
+    /// ISO date prefix (`YYYY-MM-DD`) extracted from `created_at` / `updated_at`.
+    pub date: String,
+    pub kind: String,
+    pub title: String,
+    pub namespace: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    pub raw_tokens: usize,
+    #[serde(default)]
+    pub expanded: bool,
+}
+
 /// OpenAI-compatible RAG/GraphRAG Proxy Request (`/v1/chat/completions`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrainProxyChatRequest {
@@ -902,6 +1243,36 @@ pub struct BrainProxyChatRequest {
     pub max_context_tokens: usize,
     #[serde(default)]
     pub dry_run: bool,
+    /// Optional session identifier for multi-turn append-only Stratum 1 KV-cache stability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// Opt-in flag to emit upstream provider KV-cache hints (`prompt_cache_key` / Anthropic
+    /// `cache_control: {"type": "ephemeral"}`) when forwarding to an upstream LLM.
+    #[serde(default)]
+    pub enable_kv_cache_hints: bool,
+    /// Optional upstream cache hint dialect: `"auto"`, `"openai"`, `"anthropic"`, `"vllm"`, or `"none"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_provider: Option<String>,
+}
+
+impl Default for BrainProxyChatRequest {
+    fn default() -> Self {
+        Self {
+            model: default_proxy_model(),
+            messages: Vec::new(),
+            temperature: None,
+            max_tokens: None,
+            upstream_base_url: None,
+            retrieval_mode: RetrievalMode::Hybrid,
+            namespace: None,
+            top_k: default_proxy_top_k(),
+            max_context_tokens: default_context_budget(),
+            dry_run: false,
+            session_id: None,
+            enable_kv_cache_hints: false,
+            cache_provider: None,
+        }
+    }
 }
 
 fn default_proxy_model() -> String {

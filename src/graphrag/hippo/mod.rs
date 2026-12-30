@@ -36,7 +36,10 @@ pub mod types;
 
 pub use adjacency::{build_hippo_adjacency, degree_of, directed_edge_count};
 pub use builder::{build_hippo_dual_graph, compute_dual_graph_stats};
-pub use completion::{predict_latent_bridges, predict_links_for_phrase, predict_links_scoped};
+pub use completion::{
+    predict_latent_bridges, predict_links_for_phrase, predict_links_scoped,
+    propose_analogical_idea_bridges, propose_analogical_idea_bridges_scoped,
+};
 pub use completion_types::*;
 pub use conductance::{
     query_hippo_conductance_scoped, query_hippo_with_conductance,

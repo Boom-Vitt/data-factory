@@ -18,16 +18,19 @@ use crate::brain::sync_bundle::{
 use crate::brain::tokens::{AuthContext, TokenPermission};
 use crate::brain::types::{
     BrainChunk, BrainDatasetExportConfig, BrainDatasetFormat, BrainDocKind, BrainIngestConfig,
-    GraphQueryRequest, GraphQueryResponse, KnowledgeGraphSnapshot, MemoryKind, RagEvalCase,
-    RagEvalReport, RagHit, RagQueryRequest, RagQueryResponse, RecallQuery, RememberRequest,
-    RetrievalMode,
+    ConceptEdge, ConceptEdgeKind, GraphQueryRequest, GraphQueryResponse, IdeaStatus,
+    KnowledgeGraphSnapshot, MemoryKind, RagEvalCase, RagEvalReport, RagHit, RagQueryRequest,
+    RagQueryResponse, RecallQuery, RememberRequest, RetrievalMode,
 };
 use crate::bridge::benchmark::{BenchmarkConfig, BeyondPaperBenchmarkReport};
 use crate::bridge::flywheel::{FeedbackKind, FlywheelRunConfig, LogFeedbackRequest};
 use crate::config::StorePaths;
 use crate::corpus::catalog::CatalogSearchFilter;
 use crate::corpus::license_gate::{LicenseCheckRequest, LicenseTier};
-use crate::rag::budget::{pack_adaptive_budget_scoped, BudgetPackRequest};
+use crate::rag::budget::{
+    pack_adaptive_budget_scoped, pack_stratified_budget_scoped, BudgetPackRequest,
+    StratifiedBudgetRequest,
+};
 use crate::rag::verifier::{verify_answer_scoped, EvidencePassage, VerifyAnswerRequest};
 use serde_json::{json, Map, Value};
 use std::borrow::Cow;
@@ -321,6 +324,42 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                         "type": "object",
                         "additionalProperties": { "type": "string" },
                         "description": "Optional string key-value metadata attached to this memory"
+                    },
+                    "idea_status": {
+                        "type": "string",
+                        "enum": ["hypothesis", "exploring", "benchmarked", "proven", "falsified", "evolved"],
+                        "description": "Optional concept/idea/algorithm lifecycle status"
+                    },
+                    "derived_from": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional ancestor memory/concept IDs from which this idea evolved"
+                    },
+                    "falsified_reason": {
+                        "type": "string",
+                        "description": "Optional exact reason why this idea/algorithm was falsified (powers Dead-End Prevention Guard)"
+                    },
+                    "benchmark_delta": {
+                        "type": "string",
+                        "description": "Optional measured benchmark delta (e.g. '+18% recall@5, -40% p95 latency')"
+                    },
+                    "concept_edges": {
+                        "type": "array",
+                        "description": "Optional typed concept lineage edges (refines, falsifies, analogous_to, benchmarked_against)",
+                        "items": {
+                            "type": "object",
+                            "required": ["target_id", "kind"],
+                            "properties": {
+                                "target_id": { "type": "string" },
+                                "kind": { "type": "string", "enum": ["refines", "falsifies", "analogous_to", "benchmarked_against"] },
+                                "note": { "type": "string" }
+                            }
+                        }
+                    },
+                    "surprise_gate": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Enable deterministic Pure-Rust Surprise-Gated memory write (reinforces near-duplicates instead of bloating context; elevates salience for breakthroughs/contradictions/postmortems)"
                     }
                 }
             }
@@ -456,7 +495,7 @@ pub fn brain_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "panyaforge_brain_forget",
-            "description": "Delete an explicit memory from PanyaForge's Universal Second Brain by its ID.",
+            "description": "Delete an explicit memory from PanyaForge's Universal Second Brain by its ID, with MemLeak-style correlated leak auditing and optional cascade quarantine.",
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
@@ -464,13 +503,18 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                     "id": {
                         "type": "string",
                         "description": "Exact ID of the memory item to delete"
+                    },
+                    "cascade_quarantine": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, also remove correlated derived memories and sleep summaries in the same scope that indirectly leak the forgotten fact"
                     }
                 }
             }
         }),
         json!({
             "name": "panyaforge_brain_update",
-            "description": "Update an existing explicit memory in PanyaForge's Universal Second Brain by ID (partial patch of content, title, kind, namespace, tags, importance, or pinned state) with automatic secret redaction and real-time corpus/RAG synchronization.",
+            "description": "Update an existing explicit memory in PanyaForge's Universal Second Brain by ID (partial patch of content, title, kind, namespace, tags, importance, pinned state, or explicit MemShift derived-memory repair) with automatic secret redaction and real-time corpus/RAG synchronization.",
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
@@ -510,6 +554,46 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                     "pinned": {
                         "type": "boolean",
                         "description": "Optional replacement pinned state"
+                    },
+                    "idea_status": {
+                        "type": "string",
+                        "enum": ["hypothesis", "exploring", "benchmarked", "proven", "falsified", "evolved"],
+                        "description": "Optional concept/idea lifecycle status"
+                    },
+                    "derived_from": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional replacement ancestor memory/concept IDs"
+                    },
+                    "falsified_reason": {
+                        "type": "string",
+                        "description": "Optional falsification reason (empty string clears it)"
+                    },
+                    "benchmark_delta": {
+                        "type": "string",
+                        "description": "Optional benchmark delta summary (empty string clears it)"
+                    },
+                    "concept_edges": {
+                        "type": "array",
+                        "description": "Optional replacement typed concept lineage edges",
+                        "items": {
+                            "type": "object",
+                            "required": ["target_id", "kind"],
+                            "properties": {
+                                "target_id": { "type": "string" },
+                                "kind": { "type": "string", "enum": ["refines", "falsifies", "analogous_to", "benchmarked_against"] },
+                                "note": { "type": "string" }
+                            }
+                        }
+                    },
+                    "repair": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, perform an explicit MemShift repair pass: recompute dependency_key, reset repair_state to fresh, clear stale_reasons, and record repair audit metadata"
+                    },
+                    "source_agent": {
+                        "type": "string",
+                        "description": "Optional writer agent name when repairing or attributing ownership of a derived memory"
                     }
                 }
             }
@@ -2133,6 +2217,26 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                         "enum": BUDGET_PROFILE_ENUM,
                         "default": "balanced",
                         "description": "Strata allocation profile: balanced (default), coding, research, or compact"
+                    },
+                    "session_id": {
+                        "type": "string",
+                        "description": "Optional multi-turn session ID enabling Stratified KV-Cache-Stable packing (Stratum 0 Frozen Prefix + Stratum 1 Append-Only Working Memory + Stratum 2 Hot Delta)"
+                    },
+                    "kv_cache_stable": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, pack using the 3-stratum KV-cache-stable layout with deterministic SHA-256 prefix_hash and KV-cache telemetry"
+                    },
+                    "include_timeline": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, include a FlexA-Mem two-level chronological 1-line Timeline-of-Notes index in Stratum 1 to prevent context rot"
+                    },
+                    "expand_ids": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "maxItems": 16,
+                        "description": "Optional memory IDs to expand verbatim in Stratum 2 (strictly fail-closed against allowed scopes)"
                     }
                 }
             }
@@ -2200,19 +2304,19 @@ pub fn brain_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "panyaforge_hippo_graph",
-            "description": "Build, inspect, or query PanyaForge's Bipartite Phrase+Passage+Synonymy Dual-Graph (HippoRAG v2/v3-grade). Actions: 'stats' (read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), 'conductance' (read-only, scoped, zero disk writes; Relation-Typed Bi-Temporal Conductance + Pattern Separation PPR), 'wave2' (read-only, scoped, zero disk writes; Iterative Evidence-Sufficiency Wave-2 Inhibitory Re-Seeded PPR), 'predict_links' (read-only, scoped, zero disk writes; CA3 Pattern Completion latent link prediction), 'supernodes' (read-only, scoped, zero disk writes; Multi-Resolution Community Supernodes), 'plasticity' (read-only, scoped, zero disk writes; Hebbian Synaptic Plasticity LTP/LTD weights & stats), 'plasticity_train' (admin-only; apply Hebbian LTP/LTD training or Ebbinghaus homeostatic decay and persist), 'plasticity_reset' (admin-only; reset synaptic edge weights globally or for a namespace), or 'build' (admin-only full build & persist).",
+            "description": "Build, inspect, or query PanyaForge's Bipartite Phrase+Passage+Synonymy Dual-Graph (HippoRAG v2/v3-grade). Actions: 'stats' (read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), 'conductance' (read-only, scoped, zero disk writes; Relation-Typed Bi-Temporal Conductance + Pattern Separation PPR), 'wave2' (read-only, scoped, zero disk writes; Iterative Evidence-Sufficiency Wave-2 Inhibitory Re-Seeded PPR), 'predict_links' (read-only, scoped, zero disk writes; CA3 Pattern Completion latent link prediction), 'analogical_bridges' (read-only, scoped, zero disk writes; verifiable cross-domain concept/algorithm synthesis with explicit graph evidence paths), 'supernodes' (read-only, scoped, zero disk writes; Multi-Resolution Community Supernodes), 'plasticity' (read-only, scoped, zero disk writes; Hebbian Synaptic Plasticity LTP/LTD weights & stats), 'plasticity_train' (admin-only; apply Hebbian LTP/LTD training or Ebbinghaus homeostatic decay and persist), 'plasticity_reset' (admin-only; reset synaptic edge weights globally or for a namespace), or 'build' (admin-only full build & persist).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["stats", "query", "conductance", "wave2", "predict_links", "supernodes", "plasticity", "plasticity_train", "plasticity_reset", "build"],
+                        "enum": ["stats", "query", "conductance", "wave2", "predict_links", "analogical_bridges", "supernodes", "plasticity", "plasticity_train", "plasticity_reset", "build"],
                         "default": "stats",
-                        "description": "Hippo dual-graph operation: 'stats' (default; read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), 'conductance' (read-only, scoped, zero disk writes; Relation-Typed Bi-Temporal Conductance + Dentate-Gyrus Pattern Separation PPR), 'wave2' (read-only, scoped, zero disk writes; Iterative Evidence-Sufficiency Wave-2 Inhibitory Re-Seeded PPR), 'predict_links' (read-only, scoped, zero disk writes; CA3 Pattern Completion latent link prediction), 'supernodes' (read-only, scoped, zero disk writes; Multi-Resolution Community Supernodes), 'plasticity' (read-only, scoped, zero disk writes; Hebbian Synaptic Plasticity LTP/LTD weights & stats), 'plasticity_train' (admin-only; apply Hebbian LTP/LTD training or Ebbinghaus homeostatic decay and persist to graph/synaptic_weights.json), 'plasticity_reset' (admin-only; reset synaptic edge weights globally or for a namespace), or 'build' (admin-only; full build and persist to graph/hippo_dual_graph.json)"
+                        "description": "Hippo dual-graph operation: 'stats' (default; read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), 'conductance' (read-only, scoped, zero disk writes; Relation-Typed Bi-Temporal Conductance + Dentate-Gyrus Pattern Separation PPR), 'wave2' (read-only, scoped, zero disk writes; Iterative Evidence-Sufficiency Wave-2 Inhibitory Re-Seeded PPR), 'predict_links' (read-only, scoped, zero disk writes; CA3 Pattern Completion latent link prediction), 'analogical_bridges' (read-only, scoped, zero disk writes; verifiable cross-domain concept synthesis with graph evidence paths), 'supernodes' (read-only, scoped, zero disk writes; Multi-Resolution Community Supernodes), 'plasticity' (read-only, scoped, zero disk writes; Hebbian Synaptic Plasticity LTP/LTD weights & stats), 'plasticity_train' (admin-only; apply Hebbian LTP/LTD training or Ebbinghaus homeostatic decay and persist to graph/synaptic_weights.json), 'plasticity_reset' (admin-only; reset synaptic edge weights globally or for a namespace), or 'build' (admin-only; full build and persist to graph/hippo_dual_graph.json)"
                     },
                     "namespace": {
                         "type": "string",
-                        "description": "Optional namespace/scope filter for action='stats', action='query', action='conductance', action='wave2', action='predict_links', action='supernodes', action='plasticity', action='plasticity_train', or action='plasticity_reset' (max 128 chars; fail-closed against guest token allowed_scopes)"
+                        "description": "Optional namespace/scope filter for action='stats', action='query', action='conductance', action='wave2', action='predict_links', action='analogical_bridges', action='supernodes', action='plasticity', action='plasticity_train', or action='plasticity_reset' (max 128 chars; fail-closed against guest token allowed_scopes)"
                     },
                     "decay_only": {
                         "type": "boolean",
@@ -2234,7 +2338,7 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                         "default": 8,
                         "minimum": 1,
                         "maximum": crate::graphrag::hippo::MAX_HIPPO_TOP_K,
-                        "description": "Maximum ranked passages or predicted links to return for action='query', action='conductance', action='wave2', or action='predict_links' (1..=50 for query/conductance/predict_links, 1..=30 for wave2; default 8 for retrieval / 15 for predict_links)"
+                        "description": "Maximum ranked passages or predicted links to return for action='query', action='conductance', action='wave2', action='predict_links', or action='analogical_bridges' (1..=50 for query/conductance/predict_links/analogical_bridges, 1..=30 for wave2; default 8 for retrieval / 15 for predict_links)"
                     },
                     "passage_weight": {
                         "type": "number",
@@ -2266,13 +2370,18 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                     },
                     "target": {
                         "type": "string",
-                        "description": "Optional phrase, entity, or query focus for action='predict_links' (max 512 bytes)"
+                        "description": "Optional phrase, entity, or query focus for action='predict_links' or action='analogical_bridges' (max 512 bytes)"
                     },
                     "min_score": {
                         "type": "number",
                         "minimum": 0.05,
                         "maximum": 0.99,
-                        "description": "Optional minimum normalized prediction score threshold in [0.05, 0.99] for action='predict_links'"
+                        "description": "Optional minimum normalized prediction score threshold in [0.05, 0.99] for action='predict_links' or action='analogical_bridges'"
+                    },
+                    "cross_domain_only": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When action='analogical_bridges', return only cross-domain concept syntheses"
                     }
                 }
             }
@@ -2660,6 +2769,58 @@ pub fn try_handle_brain_tool_scoped(
 // Tool Handlers
 // ============================================================================
 
+fn parse_idea_status_strict(raw: &str) -> Result<IdeaStatus, String> {
+    IdeaStatus::parse_loose(raw).ok_or_else(|| {
+        format!(
+            "unknown idea_status '{}'; valid values: hypothesis, exploring, benchmarked, proven, falsified, evolved",
+            crate::redact::redact(raw.trim())
+        )
+    })
+}
+
+fn parse_optional_concept_edges(
+    args: &Map<String, Value>,
+) -> Result<Option<Vec<ConceptEdge>>, String> {
+    match args.get("concept_edges") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(items)) => {
+            if items.len() > 32 {
+                return Err(format!(
+                    "argument 'concept_edges' exceeds maximum of 32 items (got {})",
+                    items.len()
+                ));
+            }
+            let mut edges = Vec::with_capacity(items.len());
+            for (idx, item) in items.iter().enumerate() {
+                let Some(obj) = item.as_object() else {
+                    return Err(format!("argument 'concept_edges[{idx}]' must be an object"));
+                };
+                let target_id = require_non_empty_string(obj, "target_id")
+                    .map_err(|e| format!("concept_edges[{idx}]: {e}"))?
+                    .to_string();
+                let kind_raw = require_non_empty_string(obj, "kind")
+                    .map_err(|e| format!("concept_edges[{idx}]: {e}"))?;
+                let kind = ConceptEdgeKind::parse_loose(kind_raw).ok_or_else(|| {
+                    format!(
+                        "concept_edges[{idx}]: unknown kind '{}'; valid values: refines, falsifies, analogous_to, benchmarked_against",
+                        crate::redact::redact(kind_raw.trim())
+                    )
+                })?;
+                let note = optional_string(obj, "note")
+                    .map_err(|e| format!("concept_edges[{idx}]: {e}"))?
+                    .map(str::to_string);
+                edges.push(ConceptEdge {
+                    target_id,
+                    kind,
+                    note,
+                });
+            }
+            Ok(Some(edges))
+        }
+        Some(_) => Err("argument 'concept_edges' must be an array of edge objects".to_string()),
+    }
+}
+
 fn parse_remember_request(args: &Map<String, Value>) -> Result<RememberRequest, String> {
     let content = require_non_empty_string(args, "content")?.to_string();
     let title = optional_string(args, "title")?.map(str::to_string);
@@ -2676,6 +2837,15 @@ fn parse_remember_request(args: &Map<String, Value>) -> Result<RememberRequest, 
     let ttl_days = optional_positive_u32_clamped(args, "ttl_days", MAX_TTL_DAYS)?;
     let supersedes = optional_string(args, "supersedes")?.map(str::to_string);
     let metadata = optional_string_map(args, "metadata")?;
+    let idea_status = match optional_string(args, "idea_status")? {
+        Some(raw) => Some(parse_idea_status_strict(raw)?),
+        None => None,
+    };
+    let derived_from = optional_string_vec(args, "derived_from")?;
+    let falsified_reason = optional_string(args, "falsified_reason")?.map(str::to_string);
+    let benchmark_delta = optional_string(args, "benchmark_delta")?.map(str::to_string);
+    let concept_edges = parse_optional_concept_edges(args)?.unwrap_or_default();
+    let surprise_gate = optional_bool(args, "surprise_gate", false)?;
 
     Ok(RememberRequest {
         content,
@@ -2690,6 +2860,12 @@ fn parse_remember_request(args: &Map<String, Value>) -> Result<RememberRequest, 
         ttl_days,
         supersedes,
         metadata,
+        idea_status,
+        derived_from,
+        falsified_reason,
+        benchmark_delta,
+        concept_edges,
+        surprise_gate,
     })
 }
 
@@ -3028,6 +3204,33 @@ fn handle_brain_remember(
 ) -> Result<Value, String> {
     let req = parse_remember_request(args)?;
     validate_guest_write_namespace(req.namespace.as_deref(), auth, "remember")?;
+    let use_surprise_gate = req.surprise_gate;
+    if use_surprise_gate {
+        let result = crate::brain::memory::remember_with_surprise_gate(
+            paths,
+            req,
+            &crate::brain::memory::SurpriseGateConfig::default(),
+        )
+            .map_err(|e| format!("remember failed: {e}"))?;
+        let item = result.memory;
+        let synced_chunk = crate::brain::ingest::sync_memory_to_corpus(paths, &item).ok();
+        let corpus_synced = synced_chunk.is_some();
+        let rag_upserted = if crate::rag::bm25::bm25_index_path(paths).is_file() {
+            let chunk = synced_chunk.unwrap_or_else(|| crate::brain::chunker::chunk_memory(&item));
+            crate::rag::upsert_chunks_into_indexes(paths, &[chunk]).is_ok()
+        } else {
+            false
+        };
+        return tool_structured_result(json!({
+            "saved": true,
+            "corpus_synced": corpus_synced,
+            "rag_upserted": rag_upserted,
+            "surprise_action": result.action,
+            "surprise_assessment": result.assessment,
+            "salience_boost_applied": result.salience_boost_applied,
+            "memory": item,
+        }));
+    }
     let item = crate::brain::remember(paths, req).map_err(|e| format!("remember failed: {e}"))?;
     let synced_chunk = crate::brain::ingest::sync_memory_to_corpus(paths, &item).ok();
     let corpus_synced = synced_chunk.is_some();
@@ -3120,11 +3323,62 @@ fn handle_brain_recall(
 
     let hits = crate::brain::memory::recall_scoped(paths, &query, auth.allowed_scopes())
         .map_err(|e| format!("recall failed: {e}"))?;
+    let dead_end_warnings = if !query.query.trim().is_empty() {
+        crate::graphrag::find_falsified_dead_ends_scoped(
+            paths,
+            &query.query,
+            query.namespace.as_deref(),
+            5,
+            auth.allowed_scopes(),
+        )
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let stale_derived_warnings = crate::brain::memory::detect_stale_derived_memories_scoped(
+        paths,
+        query.namespace.as_deref(),
+        auth.allowed_scopes(),
+    )
+    .unwrap_or_default();
+    let calibration = if !query.query.trim().is_empty() {
+        let projected: Vec<crate::brain::types::RagHit> = hits
+            .iter()
+            .enumerate()
+            .map(|(idx, hit)| {
+                let norm_score = hit.score.clamp(0.0, 1.0);
+                let bm25 = if hit.matched_terms.is_empty() {
+                    0.0
+                } else {
+                    norm_score
+                };
+                crate::brain::types::RagHit {
+                    rank: idx + 1,
+                    chunk: crate::brain::chunker::chunk_memory(&hit.item),
+                    score: norm_score,
+                    bm25_score: bm25,
+                    vector_score: 0.0,
+                    graph_score: 0.0,
+                    citation_id: format!("[{}]", idx + 1),
+                    matched_terms: hit.matched_terms.clone(),
+                }
+            })
+            .collect();
+        Some(crate::rag::calibrate_retrieval_evidence(
+            &query.query,
+            &projected,
+        ))
+    } else {
+        None
+    };
     tool_structured_result(json!({
         "query": query.query,
         "top_k": top_k,
         "total_hits": hits.len(),
         "hits": hits,
+        "dead_end_warnings": dead_end_warnings,
+        "stale_derived_warnings": stale_derived_warnings,
+        "calibration": calibration,
     }))
 }
 
@@ -3134,6 +3388,7 @@ fn handle_brain_forget(
     auth: &AuthContext,
 ) -> Result<Value, String> {
     let id = require_non_empty_string(args, "id")?;
+    let cascade_quarantine = optional_bool(args, "cascade_quarantine", false)?;
     if matches!(auth, AuthContext::Guest { .. }) {
         let items = crate::brain::memory::load_all_memories(paths)
             .map_err(|e| format!("forget scope check failed: {e}"))?;
@@ -3148,10 +3403,11 @@ fn handle_brain_forget(
         }
     }
     let chunk_ids = collect_memory_chunk_ids(paths, id);
-    let deleted = crate::brain::forget(paths, id).map_err(|e| format!("forget failed: {e}"))?;
+    let report = crate::brain::forget_with_correlation_audit(paths, id, cascade_quarantine)
+        .map_err(|e| format!("forget failed: {e}"))?;
     let mut corpus_removed = false;
     let mut rag_removed = false;
-    if deleted {
+    if report.deleted {
         corpus_removed =
             crate::brain::ingest::remove_memory_from_corpus(paths, id).unwrap_or(false);
         for chunk_id in chunk_ids {
@@ -3159,12 +3415,33 @@ fn handle_brain_forget(
                 rag_removed = true;
             }
         }
+        if cascade_quarantine {
+            for cand in &report.correlated_leak_candidates {
+                if !cand.quarantined {
+                    continue;
+                }
+                let q_chunk_ids = collect_memory_chunk_ids(paths, &cand.memory_id);
+                if crate::brain::ingest::remove_memory_from_corpus(paths, &cand.memory_id)
+                    .unwrap_or(false)
+                {
+                    corpus_removed = true;
+                }
+                for chunk_id in q_chunk_ids {
+                    if crate::rag::remove_chunk_from_indexes(paths, &chunk_id).unwrap_or(false) {
+                        rag_removed = true;
+                    }
+                }
+            }
+        }
     }
     tool_structured_result(json!({
         "id": id,
-        "deleted": deleted,
+        "deleted": report.deleted,
         "corpus_removed": corpus_removed,
         "rag_removed": rag_removed,
+        "cascade_quarantine": report.cascade_quarantine,
+        "quarantined_count": report.quarantined_count,
+        "correlated_leak_candidates": report.correlated_leak_candidates,
     }))
 }
 
@@ -3218,6 +3495,23 @@ fn handle_brain_update(
         Some(_) => return Err("argument 'pinned' must be a boolean".to_string()),
     };
 
+    let idea_status = match optional_string(args, "idea_status")? {
+        Some(raw) => Some(parse_idea_status_strict(raw)?),
+        None => None,
+    };
+
+    let derived_from = match args.get("derived_from") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(_)) => Some(optional_string_vec(args, "derived_from")?),
+        Some(_) => return Err("argument 'derived_from' must be an array of strings".to_string()),
+    };
+
+    let falsified_reason = optional_string(args, "falsified_reason")?.map(str::to_string);
+    let benchmark_delta = optional_string(args, "benchmark_delta")?.map(str::to_string);
+    let concept_edges = parse_optional_concept_edges(args)?;
+    let repair = optional_bool(args, "repair", false)?;
+    let source_agent = optional_string(args, "source_agent")?.map(str::to_string);
+
     if matches!(auth, AuthContext::Guest { .. }) {
         if let Some(ref target_ns) = namespace {
             validate_guest_write_namespace(Some(target_ns.as_str()), auth, "update")?;
@@ -3237,23 +3531,56 @@ fn handle_brain_update(
 
     let old_chunk_ids = collect_memory_chunk_ids(paths, id);
 
-    let patch = crate::brain::memory::UpdateMemoryRequest {
-        content,
-        title,
-        kind,
-        namespace,
-        tags,
-        importance,
-        pinned,
-    };
+    let has_non_repair_patch = title.is_some()
+        || kind.is_some()
+        || namespace.is_some()
+        || tags.is_some()
+        || importance.is_some()
+        || pinned.is_some()
+        || idea_status.is_some()
+        || derived_from.is_some()
+        || falsified_reason.is_some()
+        || benchmark_delta.is_some()
+        || concept_edges.is_some();
 
-    let updated = crate::brain::memory::update_memory(paths, id, patch)
-        .map_err(|e| format!("update memory failed: {e}"))?;
+    let updated = if repair && !has_non_repair_patch {
+        crate::brain::memory::repair_derived_memory(
+            paths,
+            id,
+            content.as_deref(),
+            source_agent.as_deref(),
+        )
+        .map_err(|e| format!("repair memory failed: {e}"))?
+    } else {
+        let patch = crate::brain::memory::UpdateMemoryRequest {
+            content,
+            title,
+            kind,
+            namespace,
+            tags,
+            importance,
+            pinned,
+            idea_status,
+            derived_from,
+            falsified_reason,
+            benchmark_delta,
+            concept_edges,
+        };
+        let patched = crate::brain::memory::update_memory(paths, id, patch)
+            .map_err(|e| format!("update memory failed: {e}"))?;
+        if repair && patched.is_some() {
+            crate::brain::memory::repair_derived_memory(paths, id, None, source_agent.as_deref())
+                .map_err(|e| format!("repair memory failed: {e}"))?
+        } else {
+            patched
+        }
+    };
 
     let Some(item) = updated else {
         return tool_structured_result(json!({
             "id": id,
             "updated": false,
+            "repaired": false,
             "corpus_synced": false,
             "rag_upserted": false,
             "memory": Value::Null,
@@ -3277,6 +3604,7 @@ fn handle_brain_update(
     tool_structured_result(json!({
         "id": item.id,
         "updated": true,
+        "repaired": repair,
         "corpus_synced": corpus_synced,
         "rag_upserted": rag_upserted,
         "memory": item,
@@ -6474,9 +6802,61 @@ fn handle_budget_pack(
         None => None,
     };
 
+    let session_id = optional_string(args, "session_id")?;
+    if let Some(sid) = session_id {
+        check_max_chars(sid, "session_id", 128)?;
+    }
+    let kv_cache_stable = optional_bool(args, "kv_cache_stable", false)?;
+    let include_timeline = optional_bool(args, "include_timeline", false)?;
+    let expand_ids = optional_string_vec(args, "expand_ids")?;
+    if expand_ids.len() > 16 {
+        return Err(format!(
+            "argument 'expand_ids' exceeds maximum of 16 items (got {})",
+            expand_ids.len()
+        ));
+    }
+
     if let Some(allowed) = auth.allowed_scopes() {
         crate::brain::tokens::narrow_scopes(namespace, Some(allowed))
             .map_err(|e| format!("budget pack failed: {e}"))?;
+    }
+
+    if kv_cache_stable || session_id.is_some() || include_timeline || !expand_ids.is_empty() {
+        let req = StratifiedBudgetRequest {
+            query: query.to_string(),
+            token_budget,
+            namespace: namespace.map(str::to_string),
+            code_target: code_target.map(str::to_string),
+            profile,
+            session_id: session_id.map(str::to_string),
+            include_prospective: true,
+            include_timeline,
+            expand_ids,
+        };
+        let res = pack_stratified_budget_scoped(paths, req, auth.allowed_scopes())
+            .map_err(|e| format!("stratified budget pack failed: {e}"))?;
+        let total_tokens_used = res.packed.telemetry.stratum0_tokens
+            + res.packed.telemetry.stratum1_tokens
+            + res.packed.telemetry.stratum2_tokens;
+        return tool_structured_result(json!({
+            "query": res.query,
+            "profile": res.profile,
+            "token_budget": res.token_budget,
+            "total_tokens_used": total_tokens_used,
+            "kv_cache_stable": true,
+            "packed_prompt": res.packed.full_text,
+            "stratum0_text": res.packed.stratum0_text,
+            "stratum1_text": res.packed.stratum1_text,
+            "cacheable_prefix_text": res.packed.cacheable_prefix_text,
+            "stratum2_text": res.packed.stratum2_text,
+            "citations": res.packed.citations,
+            "kv_cache": res.packed.telemetry,
+            "dead_end_warnings": res.dead_end_warnings,
+            "stale_derived_warnings": res.stale_derived_warnings,
+            "calibration": res.calibration,
+            "timeline_index": res.timeline_index,
+            "expanded_note_ids": res.expanded_note_ids,
+        }));
     }
 
     let req = BudgetPackRequest {
@@ -6936,6 +7316,54 @@ fn handle_hippo_graph(
                 .map_err(|e| format!("serialize hippo link prediction failed: {e}"))?;
             if let Some(obj) = value.as_object_mut() {
                 obj.insert("action".to_string(), json!("predict_links"));
+                obj.insert("namespace".to_string(), json!(namespace));
+                obj.insert("scopes".to_string(), json!(effective_scopes));
+                obj.insert(
+                    "persisted".to_string(),
+                    json!(crate::graphrag::hippo::hippo_dual_graph_path(paths).is_file()),
+                );
+            }
+            tool_structured_result(value)
+        }
+        "analogical_bridges" => {
+            let effective_scopes =
+                crate::brain::tokens::narrow_scopes(namespace, auth.allowed_scopes())
+                    .map_err(|e| format!("hippo analogical bridges failed: {e}"))?;
+            let target = optional_string(args, "target")?;
+            if let Some(t) = target {
+                if t.len() > 512 {
+                    return Err(
+                        "argument 'target' exceeds maximum length of 512 bytes".to_string()
+                    );
+                }
+            }
+            let top_k = optional_usize_clamped(
+                args,
+                "top_k",
+                10,
+                1,
+                crate::graphrag::hippo::MAX_HIPPO_TOP_K,
+            )?;
+            let min_score = optional_opt_f64_clamped(args, "min_score", 0.05, 0.99)?;
+            let cross_domain_only = optional_bool(args, "cross_domain_only", false)?;
+
+            let areq = crate::graphrag::hippo::AnalogicalBridgeRequest {
+                target: target.map(str::to_string),
+                namespace: namespace.map(str::to_string),
+                top_k,
+                min_score,
+                cross_domain_only,
+            };
+            let aresp = crate::graphrag::hippo::propose_analogical_idea_bridges_scoped(
+                paths,
+                &areq,
+                auth.allowed_scopes(),
+            )
+            .map_err(|e| format!("hippo analogical bridges failed: {e}"))?;
+            let mut value = serde_json::to_value(&aresp)
+                .map_err(|e| format!("serialize hippo analogical bridges failed: {e}"))?;
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("action".to_string(), json!("analogical_bridges"));
                 obj.insert("namespace".to_string(), json!(namespace));
                 obj.insert("scopes".to_string(), json!(effective_scopes));
                 obj.insert(
@@ -7927,13 +8355,14 @@ fn parse_hippo_graph_action(raw: &str) -> Result<&'static str, String> {
         "conductance" => Ok("conductance"),
         "wave2" => Ok("wave2"),
         "predict_links" => Ok("predict_links"),
+        "analogical_bridges" => Ok("analogical_bridges"),
         "supernodes" => Ok("supernodes"),
         "plasticity" => Ok("plasticity"),
         "plasticity_train" => Ok("plasticity_train"),
         "plasticity_reset" => Ok("plasticity_reset"),
         "build" => Ok("build"),
         _ => Err(format!(
-            "unknown hippo graph action '{}'; valid values: stats, query, conductance, wave2, predict_links, supernodes, plasticity, plasticity_train, plasticity_reset, build",
+            "unknown hippo graph action '{}'; valid values: stats, query, conductance, wave2, predict_links, analogical_bridges, supernodes, plasticity, plasticity_train, plasticity_reset, build",
             crate::redact::redact(raw.trim())
         )),
     }
@@ -16152,7 +16581,7 @@ mod tests {
             .expect("panyaforge_hippo_graph definition must exist");
         assert_eq!(
             hippo_def["description"],
-            json!("Build, inspect, or query PanyaForge's Bipartite Phrase+Passage+Synonymy Dual-Graph (HippoRAG v2/v3-grade). Actions: 'stats' (read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), 'conductance' (read-only, scoped, zero disk writes; Relation-Typed Bi-Temporal Conductance + Pattern Separation PPR), 'wave2' (read-only, scoped, zero disk writes; Iterative Evidence-Sufficiency Wave-2 Inhibitory Re-Seeded PPR), 'predict_links' (read-only, scoped, zero disk writes; CA3 Pattern Completion latent link prediction), 'supernodes' (read-only, scoped, zero disk writes; Multi-Resolution Community Supernodes), 'plasticity' (read-only, scoped, zero disk writes; Hebbian Synaptic Plasticity LTP/LTD weights & stats), 'plasticity_train' (admin-only; apply Hebbian LTP/LTD training or Ebbinghaus homeostatic decay and persist), 'plasticity_reset' (admin-only; reset synaptic edge weights globally or for a namespace), or 'build' (admin-only full build & persist).")
+            json!("Build, inspect, or query PanyaForge's Bipartite Phrase+Passage+Synonymy Dual-Graph (HippoRAG v2/v3-grade). Actions: 'stats' (read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), 'conductance' (read-only, scoped, zero disk writes; Relation-Typed Bi-Temporal Conductance + Pattern Separation PPR), 'wave2' (read-only, scoped, zero disk writes; Iterative Evidence-Sufficiency Wave-2 Inhibitory Re-Seeded PPR), 'predict_links' (read-only, scoped, zero disk writes; CA3 Pattern Completion latent link prediction), 'analogical_bridges' (read-only, scoped, zero disk writes; verifiable cross-domain concept/algorithm synthesis with explicit graph evidence paths), 'supernodes' (read-only, scoped, zero disk writes; Multi-Resolution Community Supernodes), 'plasticity' (read-only, scoped, zero disk writes; Hebbian Synaptic Plasticity LTP/LTD weights & stats), 'plasticity_train' (admin-only; apply Hebbian LTP/LTD training or Ebbinghaus homeostatic decay and persist), 'plasticity_reset' (admin-only; reset synaptic edge weights globally or for a namespace), or 'build' (admin-only full build & persist).")
         );
         let hippo_props = &hippo_def["inputSchema"]["properties"];
         assert_eq!(
@@ -16163,6 +16592,7 @@ mod tests {
                 "conductance",
                 "wave2",
                 "predict_links",
+                "analogical_bridges",
                 "supernodes",
                 "plasticity",
                 "plasticity_train",
@@ -16170,6 +16600,7 @@ mod tests {
                 "build"
             ])
         );
+        assert_eq!(hippo_props["cross_domain_only"]["type"], json!("boolean"));
         assert_eq!(hippo_props["action"]["default"], json!("stats"));
         assert_eq!(hippo_props["namespace"]["type"], json!("string"));
         assert_eq!(hippo_props["decay_only"]["type"], json!("boolean"));

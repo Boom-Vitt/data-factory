@@ -17,12 +17,15 @@ use crate::config::StorePaths;
 use crate::redact::redact_secrets;
 
 use super::completion_types::{
-    LatentBridgeEdge, LinkPredictionQueryRequest, LinkPredictionResponse, PatternCompletionConfig,
+    AnalogicalBridgeConfig, AnalogicalBridgeRequest, AnalogicalBridgeResponse,
+    AnalogicalIdeaBridge, GraphEvidencePath, GraphEvidenceStep, LatentBridgeEdge,
+    LinkPredictionQueryRequest, LinkPredictionResponse, PatternCompletionConfig, SupernodeConfig,
     MAX_LATENT_BRIDGES, MAX_WITNESSES_PER_BRIDGE,
 };
 use super::persistence::load_or_build_hippo_dual_graph_with_persist;
 use super::phrase_index::canonicalize_phrase;
 use super::scoping::filter_hippo_dual_graph_by_scopes;
+use super::supernodes::build_community_supernodes;
 use super::types::{
     HippoDualGraph, HippoEdgeKind, HippoNodeKind, HippoPassageNode, HippoPhraseNode,
 };
@@ -815,6 +818,640 @@ pub fn predict_links_scoped(
         &clean_req,
         &PatternCompletionConfig::default(),
     ))
+}
+
+// ============================================================================
+// v0.4 Analogical New-Idea Bridge (Cross-Domain Concept Synthesis with Evidence)
+// ============================================================================
+
+const ANALOGY_CROSS_DOMAIN_BOOST: f64 = 1.35;
+const ANALOGY_MAX_PATHS_PER_PAIR: usize = 3;
+const ANALOGY_MAX_HIGH_SALIENCE_CONCEPTS: usize = 64;
+const ANALOGY_MAX_EXPANSION_FANOUT: usize = 16;
+
+fn edge_kind_label(kind: HippoEdgeKind) -> &'static str {
+    match kind {
+        HippoEdgeKind::Factual => "factual",
+        HippoEdgeKind::Synonymy => "synonymy",
+        HippoEdgeKind::Containment => "containment",
+        HippoEdgeKind::Causal => "causal",
+        HippoEdgeKind::SupernodeMember => "supernode_member",
+        HippoEdgeKind::LatentBridge => "latent_bridge",
+    }
+}
+
+fn node_display_label(
+    node_id: &str,
+    graph: &HippoDualGraph,
+    phrase_by_id: &HashMap<&str, &HippoPhraseNode>,
+    passage_by_id: &HashMap<&str, &HippoPassageNode>,
+) -> String {
+    let kind = graph
+        .adjacency
+        .node_kinds
+        .get(node_id)
+        .copied()
+        .unwrap_or(HippoNodeKind::Phrase);
+    witness_display_label(node_id, kind, phrase_by_id, passage_by_id)
+}
+
+fn node_has_namespace(
+    node_id: &str,
+    ns: &str,
+    phrase_namespaces: &HashMap<&str, BTreeSet<String>>,
+    passage_by_id: &HashMap<&str, &HippoPassageNode>,
+) -> bool {
+    if let Some(set) = phrase_namespaces.get(node_id) {
+        return set.contains(ns);
+    }
+    if let Some(p) = passage_by_id.get(node_id) {
+        return !p.is_superseded && normalize_namespace(&p.namespace) == ns;
+    }
+    false
+}
+
+fn format_evidence_path(steps: Vec<GraphEvidenceStep>) -> GraphEvidencePath {
+    let hops = steps.len();
+    let mut parts = Vec::with_capacity(steps.len() + 1);
+    if let Some(first) = steps.first() {
+        parts.push(first.from_label.clone());
+    }
+    for step in &steps {
+        let rel = if step.relation.trim().is_empty() {
+            step.edge_kind.as_str()
+        } else {
+            step.relation.as_str()
+        };
+        parts.push(format!("--[{rel}]--> {}", step.to_label));
+    }
+    let raw_summary = parts.join(" ");
+    let (summary, _) = redact_secrets(&raw_summary);
+    GraphEvidencePath {
+        hops,
+        steps,
+        summary,
+    }
+}
+
+/// Proposes verifiable cross-domain concept/algorithm syntheses connecting
+/// high-salience unlinked concepts with explicit 2-hop / 3-hop graph evidence
+/// paths and structural predicate analogy scores.
+///
+/// Guarantees:
+/// - Never proposes pairs already linked by a direct `Factual`, `Causal`, or `Synonymy` edge.
+/// - Every proposed synthesis carries at least one explicit verifiable [`GraphEvidencePath`].
+/// - Strict same-namespace tenant isolation across endpoints AND every intermediate witness.
+/// - Deterministic IDs (`analogy:<16hex>`), deterministic ordering, and secret-redacted text.
+pub fn propose_analogical_idea_bridges(
+    graph: &HippoDualGraph,
+    cfg: &AnalogicalBridgeConfig,
+) -> Vec<AnalogicalIdeaBridge> {
+    let cfg = cfg.sanitized();
+    if graph.phrases.len() < 2 {
+        return Vec::new();
+    }
+
+    let phrase_by_id: HashMap<&str, &HippoPhraseNode> = graph
+        .phrases
+        .iter()
+        .filter(|p| !p.id.is_empty() && is_clean_bridge_phrase(p))
+        .map(|p| (p.id.as_str(), p))
+        .collect();
+    if phrase_by_id.len() < 2 {
+        return Vec::new();
+    }
+
+    let passage_by_id: HashMap<&str, &HippoPassageNode> = graph
+        .passages
+        .iter()
+        .filter(|p| !p.id.is_empty())
+        .map(|p| (p.id.as_str(), p))
+        .collect();
+
+    let phrase_namespaces: HashMap<&str, BTreeSet<String>> = phrase_by_id
+        .iter()
+        .map(|(&id, p)| {
+            let set: BTreeSet<String> = p
+                .namespaces
+                .iter()
+                .map(|ns| normalize_namespace(ns))
+                .filter(|ns| !ns.is_empty())
+                .collect();
+            (id, set)
+        })
+        .collect();
+
+    // 1. Collect direct phrase pairs (never propose already directly connected concepts).
+    let mut direct_pairs: HashSet<(&str, &str)> = HashSet::new();
+    for (src_id, entries) in &graph.adjacency.neighbors {
+        if !phrase_by_id.contains_key(src_id.as_str()) {
+            continue;
+        }
+        for entry in entries {
+            if entry.target_kind != HippoNodeKind::Phrase || entry.target_id == *src_id {
+                continue;
+            }
+            if matches!(
+                entry.edge_kind,
+                HippoEdgeKind::Factual | HippoEdgeKind::Causal | HippoEdgeKind::Synonymy
+            ) {
+                if let Some(&target_ref) = phrase_by_id.get(entry.target_id.as_str()) {
+                    direct_pairs.insert(canonical_pair(src_id.as_str(), target_ref.id.as_str()));
+                }
+            }
+        }
+    }
+
+    // 2. Infer domain labels per phrase from community supernodes (fallback: primary passage title).
+    let supernodes = build_community_supernodes(graph, &SupernodeConfig::default());
+    let mut domain_by_phrase: HashMap<&str, String> = HashMap::new();
+    let mut passage_to_supernode: HashMap<&str, &str> = HashMap::new();
+    for sn in &supernodes {
+        for pid in &sn.member_passage_ids {
+            passage_to_supernode
+                .entry(pid.as_str())
+                .or_insert(sn.label.as_str());
+        }
+        for phr_id in &sn.top_phrase_ids {
+            if let Some(&p) = phrase_by_id.get(phr_id.as_str()) {
+                domain_by_phrase
+                    .entry(p.id.as_str())
+                    .or_insert_with(|| redact_secrets(&inline_text(&sn.label)).0);
+            }
+        }
+    }
+    for (&pid, node) in &phrase_by_id {
+        domain_by_phrase.entry(pid).or_insert_with(|| {
+            for passage_id in &node.passage_ids {
+                if let Some(sn_label) = passage_to_supernode.get(passage_id.as_str()) {
+                    return redact_secrets(&inline_text(sn_label)).0;
+                }
+                if let Some(pass) = passage_by_id.get(passage_id.as_str()) {
+                    let t = inline_text(&pass.doc_title);
+                    if !t.is_empty() {
+                        return redact_secrets(&t).0;
+                    }
+                }
+            }
+            node.entity_type.clone()
+        });
+    }
+
+    // 3. Collect structural predicate signatures per phrase from active triples.
+    let mut predicates_by_phrase: HashMap<&str, BTreeSet<String>> = HashMap::new();
+    for triple in &graph.triples {
+        if triple.temporal_status.eq_ignore_ascii_case("superseded") {
+            continue;
+        }
+        let pred = triple.predicate.trim().to_ascii_uppercase();
+        if pred.is_empty() {
+            continue;
+        }
+        if phrase_by_id.contains_key(triple.subject_id.as_str()) {
+            predicates_by_phrase
+                .entry(triple.subject_id.as_str())
+                .or_default()
+                .insert(pred.clone());
+        }
+        if phrase_by_id.contains_key(triple.object_id.as_str()) {
+            predicates_by_phrase
+                .entry(triple.object_id.as_str())
+                .or_default()
+                .insert(pred);
+        }
+    }
+
+    // 4. Compute normalized concept salience for clean phrases and keep top salient concepts.
+    let mut raw_salience: HashMap<&str, f64> = HashMap::with_capacity(phrase_by_id.len());
+    let mut max_raw = 0.0_f64;
+    for (&pid, node) in &phrase_by_id {
+        let deg = graph
+            .adjacency
+            .neighbors
+            .get(pid)
+            .map_or(node.degree, Vec::len);
+        if deg == 0 || deg > cfg.max_witness_degree {
+            continue;
+        }
+        let idf = if node.idf_weight.is_finite() && node.idf_weight > 0.0 {
+            node.idf_weight
+        } else {
+            1.0
+        };
+        let pred_bonus = 1.0 + (predicates_by_phrase.get(pid).map_or(0, BTreeSet::len) as f64 * 0.15);
+        let raw = (idf * (1.0 + (node.doc_freq as f64).ln_1p()) * pred_bonus)
+            / (1.0 + (deg as f64).ln_1p()).max(1.0);
+        if raw.is_finite() && raw > 0.0 {
+            max_raw = max_raw.max(raw);
+            raw_salience.insert(pid, raw);
+        }
+    }
+    if max_raw <= 0.0 {
+        return Vec::new();
+    }
+
+    let mut salience_by_phrase: HashMap<&str, f64> = HashMap::with_capacity(raw_salience.len());
+    let mut top_concepts: Vec<(&str, f64)> = raw_salience
+        .into_iter()
+        .map(|(pid, raw)| {
+            let norm = round6((raw / max_raw).clamp(0.05, 1.0));
+            salience_by_phrase.insert(pid, norm);
+            (pid, norm)
+        })
+        .collect();
+    top_concepts.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    top_concepts.truncate(ANALOGY_MAX_HIGH_SALIENCE_CONCEPTS);
+    let salient_set: HashSet<&str> = top_concepts.iter().map(|&(pid, _)| pid).collect();
+
+    // 5. Discover explicit verifiable 2-hop and 3-hop paths between unlinked salient concepts.
+    struct AnalogyAcc {
+        path_weight: f64,
+        paths: Vec<GraphEvidencePath>,
+        seen_path_summaries: HashSet<String>,
+    }
+    let mut accumulators: HashMap<(String, &str, &str), AnalogyAcc> = HashMap::new();
+
+    for &(src_id, _) in &top_concepts {
+        let Some(src_ns) = phrase_namespaces.get(src_id) else {
+            continue;
+        };
+        let Some(src_edges) = graph.adjacency.neighbors.get(src_id) else {
+            continue;
+        };
+        let src_label = node_display_label(src_id, graph, &phrase_by_id, &passage_by_id);
+
+        for e1 in src_edges.iter().take(ANALOGY_MAX_EXPANSION_FANOUT) {
+            if e1.is_superseded
+                || e1.target_id == src_id
+                || matches!(
+                    e1.edge_kind,
+                    HippoEdgeKind::LatentBridge | HippoEdgeKind::SupernodeMember
+                )
+            {
+                continue;
+            }
+            let w1_id = e1.target_id.as_str();
+            let Some(w1_edges) = graph.adjacency.neighbors.get(w1_id) else {
+                continue;
+            };
+            let deg_w1 = w1_edges.len();
+            if deg_w1 < 2 || deg_w1 > cfg.max_witness_degree {
+                continue;
+            }
+            let w1_label = node_display_label(w1_id, graph, &phrase_by_id, &passage_by_id);
+            let step1 = GraphEvidenceStep {
+                from_id: src_id.to_string(),
+                from_label: src_label.clone(),
+                relation: if e1.relation.trim().is_empty() {
+                    edge_kind_label(e1.edge_kind).to_string()
+                } else {
+                    e1.relation.clone()
+                },
+                edge_kind: edge_kind_label(e1.edge_kind).to_string(),
+                to_id: w1_id.to_string(),
+                to_label: w1_label.clone(),
+            };
+
+            for e2 in w1_edges.iter().take(ANALOGY_MAX_EXPANSION_FANOUT) {
+                if e2.is_superseded
+                    || e2.target_id == src_id
+                    || e2.target_id == w1_id
+                    || matches!(
+                        e2.edge_kind,
+                        HippoEdgeKind::LatentBridge | HippoEdgeKind::SupernodeMember
+                    )
+                {
+                    continue;
+                }
+                let n2_id = e2.target_id.as_str();
+                let n2_label = node_display_label(n2_id, graph, &phrase_by_id, &passage_by_id);
+                let step2 = GraphEvidenceStep {
+                    from_id: w1_id.to_string(),
+                    from_label: w1_label.clone(),
+                    relation: if e2.relation.trim().is_empty() {
+                        edge_kind_label(e2.edge_kind).to_string()
+                    } else {
+                        e2.relation.clone()
+                    },
+                    edge_kind: edge_kind_label(e2.edge_kind).to_string(),
+                    to_id: n2_id.to_string(),
+                    to_label: n2_label.clone(),
+                };
+
+                // 2-hop candidate: src_id -> w1_id -> n2_id (where n2_id is a salient unlinked concept)
+                if e2.target_kind == HippoNodeKind::Phrase && salient_set.contains(n2_id) {
+                    let (u, v) = canonical_pair(src_id, n2_id);
+                    if !direct_pairs.contains(&(u, v)) {
+                        if let Some(dst_ns) = phrase_namespaces.get(n2_id) {
+                            let hop_weight = 1.0 / (1.0 + deg_w1 as f64).ln().max(0.5);
+                            let path = format_evidence_path(vec![step1.clone(), step2.clone()]);
+                            for ns in src_ns.intersection(dst_ns) {
+                                if !node_has_namespace(w1_id, ns, &phrase_namespaces, &passage_by_id)
+                                {
+                                    continue;
+                                }
+                                let acc = accumulators
+                                    .entry((ns.clone(), u, v))
+                                    .or_insert_with(|| AnalogyAcc {
+                                        path_weight: 0.0,
+                                        paths: Vec::new(),
+                                        seen_path_summaries: HashSet::new(),
+                                    });
+                                acc.path_weight += hop_weight;
+                                if acc.paths.len() < ANALOGY_MAX_PATHS_PER_PAIR
+                                    && acc.seen_path_summaries.insert(path.summary.clone())
+                                {
+                                    acc.paths.push(path.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3-hop cross-domain structural candidate: src_id -> w1_id -> w2_id -> dst_id
+                if cfg.max_hops >= 3 {
+                    let Some(w2_edges) = graph.adjacency.neighbors.get(n2_id) else {
+                        continue;
+                    };
+                    let deg_w2 = w2_edges.len();
+                    if deg_w2 < 2 || deg_w2 > cfg.max_witness_degree {
+                        continue;
+                    }
+                    for e3 in w2_edges.iter().take(ANALOGY_MAX_EXPANSION_FANOUT) {
+                        if e3.is_superseded
+                            || e3.target_kind != HippoNodeKind::Phrase
+                            || e3.target_id == src_id
+                            || e3.target_id == w1_id
+                            || e3.target_id == n2_id
+                            || matches!(
+                                e3.edge_kind,
+                                HippoEdgeKind::LatentBridge | HippoEdgeKind::SupernodeMember
+                            )
+                        {
+                            continue;
+                        }
+                        let dst_id = e3.target_id.as_str();
+                        if !salient_set.contains(dst_id) {
+                            continue;
+                        }
+                        let (u, v) = canonical_pair(src_id, dst_id);
+                        if direct_pairs.contains(&(u, v)) {
+                            continue;
+                        }
+                        let Some(dst_ns) = phrase_namespaces.get(dst_id) else {
+                            continue;
+                        };
+                        let dst_label =
+                            node_display_label(dst_id, graph, &phrase_by_id, &passage_by_id);
+                        let step3 = GraphEvidenceStep {
+                            from_id: n2_id.to_string(),
+                            from_label: n2_label.clone(),
+                            relation: if e3.relation.trim().is_empty() {
+                                edge_kind_label(e3.edge_kind).to_string()
+                            } else {
+                                e3.relation.clone()
+                            },
+                            edge_kind: edge_kind_label(e3.edge_kind).to_string(),
+                            to_id: dst_id.to_string(),
+                            to_label: dst_label,
+                        };
+                        let hop_weight = 0.65
+                            / ((1.0 + deg_w1 as f64).ln().max(0.5)
+                                * (1.0 + deg_w2 as f64).ln().max(0.5));
+                        let path = format_evidence_path(vec![step1.clone(), step2.clone(), step3]);
+                        for ns in src_ns.intersection(dst_ns) {
+                            if !node_has_namespace(w1_id, ns, &phrase_namespaces, &passage_by_id)
+                                || !node_has_namespace(
+                                    n2_id,
+                                    ns,
+                                    &phrase_namespaces,
+                                    &passage_by_id,
+                                )
+                            {
+                                continue;
+                            }
+                            let acc = accumulators
+                                .entry((ns.clone(), u, v))
+                                .or_insert_with(|| AnalogyAcc {
+                                    path_weight: 0.0,
+                                    paths: Vec::new(),
+                                    seen_path_summaries: HashSet::new(),
+                                });
+                            acc.path_weight += hop_weight;
+                            if acc.paths.len() < ANALOGY_MAX_PATHS_PER_PAIR
+                                && acc.seen_path_summaries.insert(path.summary.clone())
+                            {
+                                acc.paths.push(path.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 6. Score, filter, and assemble deterministic AnalogicalIdeaBridge proposals.
+    let mut bridges: Vec<AnalogicalIdeaBridge> = Vec::with_capacity(accumulators.len());
+    for ((ns, u, v), mut acc) in accumulators {
+        if acc.paths.is_empty() {
+            continue;
+        }
+        acc.paths
+            .sort_by(|a, b| a.hops.cmp(&b.hops).then_with(|| a.summary.cmp(&b.summary)));
+
+        let Some(&node_a) = phrase_by_id.get(u) else {
+            continue;
+        };
+        let Some(&node_b) = phrase_by_id.get(v) else {
+            continue;
+        };
+        let concept_a = redact_secrets(&inline_text(&node_a.surface)).0;
+        let concept_b = redact_secrets(&inline_text(&node_b.surface)).0;
+        let domain_a = domain_by_phrase
+            .get(u)
+            .cloned()
+            .unwrap_or_else(|| node_a.entity_type.clone());
+        let domain_b = domain_by_phrase
+            .get(v)
+            .cloned()
+            .unwrap_or_else(|| node_b.entity_type.clone());
+        let cross_domain = !domain_a.eq_ignore_ascii_case(&domain_b);
+
+        let salience_a = salience_by_phrase.get(u).copied().unwrap_or(0.5);
+        let salience_b = salience_by_phrase.get(v).copied().unwrap_or(0.5);
+        let combined_salience = (salience_a * salience_b).sqrt();
+
+        let preds_a = predicates_by_phrase.get(u);
+        let preds_b = predicates_by_phrase.get(v);
+        let (shared_predicates, pred_jaccard) = match (preds_a, preds_b) {
+            (Some(pa), Some(pb)) if !pa.is_empty() && !pb.is_empty() => {
+                let shared: Vec<String> = pa.intersection(pb).cloned().collect();
+                let union = pa.len() + pb.len() - shared.len();
+                let jaccard = if union == 0 {
+                    0.0
+                } else {
+                    shared.len() as f64 / union as f64
+                };
+                (shared, jaccard)
+            }
+            _ => (Vec::new(), 0.0),
+        };
+
+        let path_signal = (1.0 - (-acc.path_weight).exp()).clamp(0.0, 1.0);
+        let structural_analogy_score =
+            round6((0.65 * path_signal + 0.35 * pred_jaccard).clamp(0.0, 1.0));
+        let domain_mult = if cross_domain && cfg.prefer_cross_domain {
+            ANALOGY_CROSS_DOMAIN_BOOST
+        } else {
+            1.0
+        };
+        let raw_synthesis = (0.55 * structural_analogy_score + 0.45 * combined_salience) * domain_mult;
+        let synthesis_score = round6(raw_synthesis.clamp(0.0, 1.0));
+        if synthesis_score < cfg.min_score {
+            continue;
+        }
+
+        let primary_path = &acc.paths[0].summary;
+        let shared_clause_en = if shared_predicates.is_empty() {
+            String::new()
+        } else {
+            format!(" sharing structural roles [{}]", shared_predicates.join(", "))
+        };
+        let shared_clause_th = if shared_predicates.is_empty() {
+            String::new()
+        } else {
+            format!(" โดยมีบทบาทโครงสร้างร่วม [{}]", shared_predicates.join(", "))
+        };
+        let hypothesis_en = redact_secrets(&format!(
+            "Cross-domain synthesis hypothesis: combine `{concept_a}` ({domain_a}) with `{concept_b}` ({domain_b}){shared_clause_en}; verified via graph path: {primary_path}"
+        ))
+        .0;
+        let hypothesis_th = redact_secrets(&format!(
+            "สมมติฐานการผสานแนวคิดข้ามโดเมน: นำ `{concept_a}` ({domain_a}) มาผสานกับ `{concept_b}` ({domain_b}){shared_clause_th} โดยอ้างอิงเส้นทางกราฟ: {primary_path}"
+        ))
+        .0;
+
+        let id = format!(
+            "analogy:{}",
+            &sha256_hex(&format!("{ns}|{u}|{v}"))[..16]
+        );
+
+        bridges.push(AnalogicalIdeaBridge {
+            id,
+            concept_a_id: u.to_string(),
+            concept_a,
+            domain_a,
+            concept_b_id: v.to_string(),
+            concept_b,
+            domain_b,
+            cross_domain,
+            synthesis_score,
+            salience_a,
+            salience_b,
+            structural_analogy_score,
+            shared_predicates,
+            evidence_paths: acc.paths,
+            hypothesis_en,
+            hypothesis_th,
+            namespaces: vec![ns],
+        });
+    }
+
+    bridges.sort_by(|a, b| {
+        b.synthesis_score
+            .total_cmp(&a.synthesis_score)
+            .then_with(|| b.cross_domain.cmp(&a.cross_domain))
+            .then_with(|| a.concept_a_id.cmp(&b.concept_a_id))
+            .then_with(|| a.concept_b_id.cmp(&b.concept_b_id))
+    });
+    bridges.truncate(cfg.max_bridges);
+    bridges
+}
+
+/// Fail-closed scoped entry point for Analogical New-Idea Bridge discovery
+/// (ZERO disk writes; strict namespace isolation).
+pub fn propose_analogical_idea_bridges_scoped(
+    paths: &StorePaths,
+    req: &AnalogicalBridgeRequest,
+    allowed_scopes: Option<&[String]>,
+) -> Result<AnalogicalBridgeResponse> {
+    let started = Instant::now();
+    let clean_req = req.sanitized()?;
+    let effective_scopes =
+        crate::brain::tokens::narrow_scopes(clean_req.namespace.as_deref(), allowed_scopes)?;
+
+    let graph = load_or_build_hippo_dual_graph_with_persist(paths, false)?;
+    let scoped_graph = filter_hippo_dual_graph_by_scopes(&graph, effective_scopes.as_deref())?;
+
+    let mut cfg = AnalogicalBridgeConfig::default();
+    if let Some(min_score) = clean_req.min_score {
+        cfg.min_score = min_score;
+    }
+
+    let all_bridges = propose_analogical_idea_bridges(&scoped_graph, &cfg);
+    let total_candidates_evaluated = all_bridges.len();
+
+    let clean_target = clean_req.target.clone();
+    let target_ctx = clean_target
+        .as_deref()
+        .map(|t| (t, t.to_lowercase(), canonicalize_phrase(t)));
+    let phrase_by_id: HashMap<&str, &HippoPhraseNode> = scoped_graph
+        .phrases
+        .iter()
+        .map(|p| (p.id.as_str(), p))
+        .collect();
+
+    let mut filtered: Vec<AnalogicalIdeaBridge> = all_bridges
+        .into_iter()
+        .filter(|b| {
+            if clean_req.cross_domain_only && !b.cross_domain {
+                return false;
+            }
+            if let Some((target, ref target_lower, ref target_canon)) = target_ctx {
+                endpoint_matches_target(
+                    &b.concept_a_id,
+                    &b.concept_a,
+                    phrase_by_id.get(b.concept_a_id.as_str()).copied(),
+                    target,
+                    target_lower,
+                    target_canon,
+                ) || endpoint_matches_target(
+                    &b.concept_b_id,
+                    &b.concept_b,
+                    phrase_by_id.get(b.concept_b_id.as_str()).copied(),
+                    target,
+                    target_lower,
+                    target_canon,
+                )
+            } else {
+                true
+            }
+        })
+        .collect();
+    filtered.truncate(clean_req.top_k);
+
+    let supernode_count = build_community_supernodes(&scoped_graph, &SupernodeConfig::default()).len();
+    let target_en = clean_target.as_deref().unwrap_or("global");
+    let trace_en = redact_secrets(&format!(
+        "Analogical Concept Bridge (target: {target_en}): {}/{total_candidates_evaluated} verifiable syntheses | Supernodes: {supernode_count}",
+        filtered.len()
+    ))
+    .0;
+    let trace_th = redact_secrets(&format!(
+        "สะพานแนวคิดเชิงอุปมา (เป้าหมาย: {target_en}): พบ {}/{total_candidates_evaluated} แนวคิดผสานที่มีเส้นทางหลักฐานยืนยัน | โหนดชุมชน: {supernode_count}",
+        filtered.len()
+    ))
+    .0;
+
+    Ok(AnalogicalBridgeResponse {
+        target: clean_target.map(|t| redact_secrets(&t).0),
+        bridges: filtered,
+        total_candidates_evaluated,
+        supernode_count,
+        trace_en,
+        trace_th,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    })
 }
 
 #[cfg(test)]
