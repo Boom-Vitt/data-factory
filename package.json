@@ -37,7 +37,9 @@
     "LICENSE"
   ],
   "scripts": {
-    "postinstall": "node ./scripts/postinstall.js"
+    "postinstall": "node ./scripts/postinstall.js",
+    "sync:readme": "python3 ./scripts/sync_readme.py",
+    "check:readme": "python3 ./scripts/sync_readme.py --check"
   },
   "engines": {
     "node": ">=18.0.0"
