@@ -1,6 +1,6 @@
 [package]
 name = "panyaforge"
-version = "0.3.0"
+version = "0.5.0"
 edition = "2021"
 description = "PanyaForge (ปัญญาฟอร์จ · โรงงานปัญญา) — Rust-powered Local AI Data, Fine-Tuning & Multi-Platform Serving Foundry"
 license = "MIT"

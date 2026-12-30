@@ -1,6 +1,6 @@
 {
   "name": "panyaforge",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "description": "PanyaForge — Local AI Second Brain, Neuro-Hippocampal GraphRAG, MCP Hub & Model Foundry (Rust native CLI)",
   "license": "MIT",
   "repository": {
