@@ -1,333 +1,365 @@
-//! Pillar 4 (v0.6 Web Studio Live Telemetry Panel) UI contract tests.
+//! Pillar 4 (v0.6 Pure Rust SSR Telemetry & Self-Heal) integration tests.
 //!
 //! Verifies:
-//! - `web/studio_telemetry.js` XSS safety (no raw `innerHTML` / `</script`),
-//!   exact API endpoint allowlist (`/api/brain/telemetry`, `/api/brain/heal`,
-//!   `/api/brain/memories/{id}`), and bilingual re-render hook.
-//! - `web/index.html` Pro-mode (`data-ux-min="pro"`) telemetry container,
-//!   DOM IDs, and 2-`<script>` inline bundling invariant.
-//! - `web/styles.css` responsive dark/light telemetry classes.
-//! - `web/i18n.js` 100% EN<->TH exact key parity (both `telemetry_*` and overall)
-//!   and full coverage of all telemetry keys used in HTML & JS.
+//! - Live Axum `/api/brain/telemetry` & `/api/brain/heal` HTTP API contracts,
+//!   guest scope isolation, fail-closed admin-only self-heal gate, and secret redaction.
+//! - Pure Rust SSR HTML telemetry rendering (`render_live_app`, `render_dashboard_html`):
+//!   strict zero-`<script>` invariant, inline `<svg>`, XSS neutralization, bilingual EN/TH
+//!   presence, and complete absence of legacy `web/*.js` assets.
 
-use regex::Regex;
-use std::collections::BTreeSet;
-use std::fs;
+use panyaforge::brain::memory::remember;
+use panyaforge::brain::tokens::{create_guest_token, TokenPermission};
+use panyaforge::brain::types::{IdeaStatus, MemoryKind, RememberRequest};
+use panyaforge::config::StorePaths;
+use panyaforge::server::bind_server;
+use panyaforge::ui::{render_dashboard_html, render_live_app};
+use reqwest::StatusCode;
+use serde_json::{json, Value};
 use std::path::Path;
+use std::sync::Arc;
+use tempfile::tempdir;
 
-fn web_file(name: &str) -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("web")
-        .join(name);
-    fs::read_to_string(&path)
-        .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()))
-}
+#[tokio::test]
+async fn test_brain_telemetry_and_heal_http_api_contracts() {
+    let dir = tempdir().expect("create isolated tempdir");
+    let paths = StorePaths::from_root(dir.path().to_path_buf());
+    paths.ensure_dirs().expect("ensure store directories");
 
-fn extract_dict_section<'a>(i18n_js: &'a str, lang: &str) -> &'a str {
-    let dict_start = i18n_js
-        .find("const DICT = {")
-        .expect("missing `const DICT = {` in web/i18n.js");
-    let after_dict = &i18n_js[dict_start..];
-    let header_re =
-        Regex::new(&format!(r"(?m)^\s*{lang}:\s*\{{")).expect("compile DICT language regex");
-    let header_match = header_re
-        .find(after_dict)
-        .unwrap_or_else(|| panic!("missing `{lang}: {{` block inside DICT in web/i18n.js"));
-    let body = &after_dict[header_match.end()..];
+    // 1. Seed normal & falsified memories across "alpha" and "beta" scopes.
+    remember(
+        &paths,
+        RememberRequest {
+            title: Some("Alpha Architecture Baseline".to_string()),
+            content: "Pure Rust SSR renders inline SVG telemetry with zero JavaScript.".to_string(),
+            kind: Some(MemoryKind::ProjectFact),
+            namespace: Some("alpha".to_string()),
+            tags: vec!["telemetry".to_string()],
+            ..Default::default()
+        },
+    )
+    .expect("seed alpha baseline memory");
 
-    let mut depth = 1usize;
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut in_line_comment = false;
-    let mut escaped = false;
-    let mut prev_slash = false;
+    remember(
+        &paths,
+        RememberRequest {
+            title: Some("Alpha Dead-End Approach".to_string()),
+            content: "Attempted unindexed full-table scan for hybrid retrieval.".to_string(),
+            kind: Some(MemoryKind::Decision),
+            namespace: Some("alpha".to_string()),
+            idea_status: Some(IdeaStatus::Falsified),
+            falsified_reason: Some("Regressed recall@5 by 12% and tripled p95 latency".to_string()),
+            ..Default::default()
+        },
+    )
+    .expect("seed alpha falsified memory");
 
-    for (idx, ch) in body.char_indices() {
-        if in_line_comment {
-            if ch == '\n' {
-                in_line_comment = false;
-            }
-            continue;
-        }
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if in_single {
-            if ch == '\\' {
-                escaped = true;
-            } else if ch == '\'' {
-                in_single = false;
-            }
-            continue;
-        }
-        if in_double {
-            if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-            continue;
-        }
-        if prev_slash {
-            prev_slash = false;
-            if ch == '/' {
-                in_line_comment = true;
-                continue;
-            }
-        }
-        match ch {
-            '/' => prev_slash = true,
-            '\'' => in_single = true,
-            '"' => in_double = true,
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return &body[..idx];
-                }
-            }
-            _ => {}
-        }
-    }
+    remember(
+        &paths,
+        RememberRequest {
+            title: Some("Beta Confidential Dead-End".to_string()),
+            content: "BETA_SECRET_DEADEND_MARKER confidential internal experiment.".to_string(),
+            kind: Some(MemoryKind::Decision),
+            namespace: Some("beta".to_string()),
+            idea_status: Some(IdeaStatus::Falsified),
+            falsified_reason: Some("BETA_SECRET_DEADEND_MARKER failed latency budget".to_string()),
+            ..Default::default()
+        },
+    )
+    .expect("seed beta falsified memory");
 
-    panic!("unclosed `{lang}: {{` block inside DICT in web/i18n.js");
-}
+    let ro_alpha = create_guest_token(
+        &paths,
+        "alpha-ro-telemetry",
+        vec!["alpha".to_string()],
+        TokenPermission::ReadOnly,
+        Some(7),
+    )
+    .expect("create alpha ReadOnly guest token");
+    let ro_bearer = format!("Bearer {}", ro_alpha.plaintext_token);
 
-fn parse_dict_keys(section: &str) -> BTreeSet<String> {
-    let key_re = Regex::new(r#"^\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))\s*:"#)
-        .expect("compile DICT key regex");
-    let mut keys = BTreeSet::new();
-    for line in section.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.is_empty() || trimmed.starts_with("//") {
-            continue;
-        }
-        if let Some(key) = key_re
-            .captures(line)
-            .and_then(|cap| cap.get(1).or_else(|| cap.get(2)).or_else(|| cap.get(3)))
-        {
-            keys.insert(key.as_str().to_string());
-        }
-    }
-    keys
-}
+    let (addr, listener, router) =
+        bind_server(paths.clone(), 0, Arc::new(render_live_app))
+            .await
+            .expect("bind live Axum server on 127.0.0.1:0");
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
 
-#[test]
-fn test_studio_telemetry_js_contract_xss_safety_and_api_paths() {
-    let js = web_file("studio_telemetry.js");
-    assert!(
-        !js.trim().is_empty(),
-        "web/studio_telemetry.js must not be empty"
-    );
-    assert!(
-        js.contains("PF.telemetry = {"),
-        "web/studio_telemetry.js must register PF.telemetry namespace"
-    );
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build loopback HTTP client");
 
-    // Inline bundling & strict XSS safety checks
-    let lower = js.to_ascii_lowercase();
-    for forbidden in [
-        "</script",
-        "</style",
-        "innerhtml",
-        "outerhtml",
-        "insertadjacenthtml",
-        "document.write",
+    // 2. GET /api/brain/telemetry?probe_providers=false (admin) returns full schema.
+    let admin_tel_resp = client
+        .get(format!("{base}/api/brain/telemetry?probe_providers=false"))
+        .send()
+        .await
+        .expect("GET /api/brain/telemetry as admin");
+    assert_eq!(admin_tel_resp.status(), StatusCode::OK);
+    let tel: Value = admin_tel_resp
+        .json()
+        .await
+        .expect("parse admin telemetry JSON");
+
+    for field in [
+        "health_score",
+        "health_grade",
+        "total_memories",
+        "active_memories",
+        "kv_cache",
+        "stale_count",
+        "stale_items",
+        "falsified_count",
+        "falsified_items",
+        "contradictions_count",
+        "duplicate_clusters_count",
+        "expired_count",
+        "local_embedding_providers",
+        "recommendations",
     ] {
         assert!(
-            !lower.contains(forbidden),
-            "web/studio_telemetry.js must not contain unsafe pattern '{forbidden}'"
+            tel.get(field).is_some(),
+            "GET /api/brain/telemetry missing expected field '{field}': {tel}"
         );
     }
-
-    // Must use safe DOM construction via createElement + textContent
     assert!(
-        js.contains("document.createElement(") && js.contains(".textContent ="),
-        "web/studio_telemetry.js must construct dynamic nodes via createElement + textContent"
+        tel["total_memories"].as_u64().unwrap_or(0) >= 3,
+        "expected >= 3 total memories in admin telemetry, got: {tel}"
+    );
+    assert!(
+        tel["falsified_count"].as_u64().unwrap_or(0) >= 2,
+        "expected >= 2 falsified memories in admin telemetry, got: {tel}"
+    );
+    assert!(
+        tel["health_grade"].as_str().is_some_and(|g| !g.is_empty()),
+        "expected non-empty health_grade string, got: {tel}"
     );
 
-    // Verify exact API allowlist matching tests/ui_contract_tests.rs extractors
-    let static_api_re =
-        Regex::new(r#"['"`](/api/[a-z0-9_/-]+)"#).expect("compile JS static API regex");
-    let static_paths: BTreeSet<String> = static_api_re
-        .captures_iter(&js)
-        .map(|cap| cap[1].to_string())
-        .collect();
-
-    let expected_static: BTreeSet<String> = [
-        "/api/brain/telemetry".to_string(),
-        "/api/brain/heal".to_string(),
-        "/api/brain/memories/".to_string(),
-    ]
-    .into_iter()
-    .collect();
+    // 3. ReadOnly alpha guest sees ONLY alpha telemetry (zero beta leakage) and gets 403 on beta.
+    let guest_tel_resp = client
+        .get(format!("{base}/api/brain/telemetry?probe_providers=false"))
+        .header("Authorization", &ro_bearer)
+        .send()
+        .await
+        .expect("GET /api/brain/telemetry as ReadOnly alpha guest");
+    assert_eq!(guest_tel_resp.status(), StatusCode::OK);
+    let guest_tel: Value = guest_tel_resp
+        .json()
+        .await
+        .expect("parse guest telemetry JSON");
     assert_eq!(
-        static_paths, expected_static,
-        "web/studio_telemetry.js must reference ONLY the exact allowed /api/... endpoints"
+        guest_tel["falsified_count"].as_u64(),
+        Some(1),
+        "alpha guest must see only 1 falsified item: {guest_tel}"
     );
-
-    // Verify required self-heal payload fields, repair query params, and i18n event hook
-    for needle in [
-        "dry_run",
-        "auto_compact_duplicates",
-        "auto_prune_expired",
-        "auto_compile_skills",
-        "?repair=true&source_agent=web-studio",
-        "pf:langchange",
-    ] {
-        assert!(
-            js.contains(needle),
-            "web/studio_telemetry.js missing expected contract token: {needle}"
-        );
-    }
-}
-
-#[test]
-fn test_index_html_pro_telemetry_panel_and_invariants() {
-    let html = web_file("index.html");
-
-    // Telemetry panel must be gated to Pro mode so Simple mode remains uncluttered
     assert!(
-        html.contains(r#"<article id="brain-telemetry-panel" class="card telemetry-panel" data-ux-min="pro""#),
-        "web/index.html must contain #brain-telemetry-panel tagged with data-ux-min=\"pro\""
+        !guest_tel.to_string().contains("BETA_SECRET_DEADEND_MARKER"),
+        "alpha guest telemetry leaked beta secret marker: {guest_tel}"
     );
 
-    // All core telemetry DOM IDs must be present
-    for element_id in [
-        "brain-telemetry-panel",
-        "telemetry-panel-title",
-        "btn-telemetry-refresh",
-        "btn-telemetry-audit",
-        "btn-telemetry-heal",
-        "telemetry-status-banner",
-        "telemetry-summary-grid",
-        "telemetry-health-grade",
-        "telemetry-health-score",
-        "telemetry-memories-meta",
-        "telemetry-kv-hit",
-        "telemetry-kv-meta",
-        "telemetry-stale-count",
-        "telemetry-issues-meta",
-        "telemetry-falsified-count",
-        "telemetry-providers-meta",
-        "telemetry-heal-feedback",
-        "telemetry-stale-badge",
-        "telemetry-stale-list",
-        "telemetry-falsified-details",
-        "telemetry-falsified-badge",
-        "telemetry-falsified-list",
-    ] {
-        let attr = format!(r#"id="{element_id}""#);
-        assert!(
-            html.contains(&attr),
-            "web/index.html missing telemetry DOM element {attr}"
-        );
-    }
+    let forbidden_scope = client
+        .get(format!(
+            "{base}/api/brain/telemetry?scope=beta&probe_providers=false"
+        ))
+        .header("Authorization", &ro_bearer)
+        .send()
+        .await
+        .expect("GET /api/brain/telemetry?scope=beta as alpha guest");
+    assert_eq!(
+        forbidden_scope.status(),
+        StatusCode::FORBIDDEN,
+        "alpha guest requesting beta telemetry scope must receive 403 Forbidden"
+    );
 
-    // Preserve the single-file __SCRIPTS__ bundler invariant (exactly 2 <script> tags)
+    // 4. POST /api/brain/heal: fail-closed admin-only, supports dry_run and live self-heal.
+    let guest_heal = client
+        .post(format!("{base}/api/brain/heal"))
+        .header("Authorization", &ro_bearer)
+        .json(&json!({ "dry_run": true }))
+        .send()
+        .await
+        .expect("POST /api/brain/heal as ReadOnly guest");
+    assert_eq!(
+        guest_heal.status(),
+        StatusCode::FORBIDDEN,
+        "guest POST /api/brain/heal must be rejected with 403 Forbidden"
+    );
+
+    let dry_heal_resp = client
+        .post(format!("{base}/api/brain/heal"))
+        .json(&json!({
+            "dry_run": true,
+            "auto_compact_duplicates": false,
+            "auto_prune_expired": false,
+            "auto_compile_skills": false
+        }))
+        .send()
+        .await
+        .expect("POST /api/brain/heal dry_run as admin");
+    assert_eq!(dry_heal_resp.status(), StatusCode::OK);
+    let dry_heal: Value = dry_heal_resp.json().await.expect("parse dry-run heal JSON");
+    assert!(dry_heal["health_score"].is_number());
+    assert!(dry_heal["health_grade"].is_string());
+    assert!(dry_heal["recommendations"].is_array());
+
+    let bad_scope_heal = client
+        .post(format!("{base}/api/brain/heal"))
+        .json(&json!({ "dry_run": true, "scope": "../escape" }))
+        .send()
+        .await
+        .expect("POST /api/brain/heal with invalid scope");
+    assert_eq!(
+        bad_scope_heal.status(),
+        StatusCode::BAD_REQUEST,
+        "invalid traversal scope in POST /api/brain/heal must return 400 Bad Request"
+    );
+
+    // 5. GET / returns Pure Rust SSR HTML with inline <svg> and ZERO <script> tags.
+    let html_resp = client
+        .get(format!("{base}/"))
+        .send()
+        .await
+        .expect("GET / Pure Rust SSR HTML");
+    assert_eq!(html_resp.status(), StatusCode::OK);
+    let html = html_resp.text().await.expect("read GET / HTML body");
     let lower = html.to_ascii_lowercase();
+    assert!(html.contains("PanyaForge"));
     assert!(
-        html.contains("<script>__SCRIPTS__</script>"),
-        "web/index.html must keep <script>__SCRIPTS__</script> bundler placeholder"
+        lower.contains("<svg"),
+        "GET / Pure Rust SSR HTML must include inline <svg> graphics"
     );
     assert_eq!(
         lower.matches("<script").count(),
-        2,
-        "web/index.html must preserve exactly 2 template <script> tags"
+        0,
+        "GET / Pure Rust SSR HTML must contain ZERO <script tags"
     );
     assert_eq!(
         lower.matches("</script").count(),
-        2,
-        "web/index.html must preserve exactly 2 template </script> tags"
+        0,
+        "GET / Pure Rust SSR HTML must contain ZERO </script tags"
     );
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn test_brain_telemetry_api_redacts_secrets_in_falsified_items() {
+    let dir = tempdir().expect("create isolated tempdir");
+    let paths = StorePaths::from_root(dir.path().to_path_buf());
+    paths.ensure_dirs().expect("ensure store directories");
+
+    let fake_openai = concat!("sk-", "proj-1234567890abcdefghijklmnop");
+    let fake_gh = concat!("ghp", "_1234567890abcdefghijklmnopqrstuvwxyz");
+
+    remember(
+        &paths,
+        RememberRequest {
+            title: Some(format!("Leaky Dead-End {fake_openai}")),
+            content: "Dead-end experiment with accidental credentials".to_string(),
+            kind: Some(MemoryKind::Decision),
+            namespace: Some("sec".to_string()),
+            idea_status: Some(IdeaStatus::Falsified),
+            falsified_reason: Some(format!("Failed with token {fake_gh}")),
+            ..Default::default()
+        },
+    )
+    .expect("seed falsified memory with fake secrets");
+
+    let (addr, listener, router) =
+        bind_server(paths.clone(), 0, Arc::new(render_live_app))
+            .await
+            .expect("bind live Axum server on 127.0.0.1:0");
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build loopback HTTP client");
+    let resp = client
+        .get(format!(
+            "http://{addr}/api/brain/telemetry?probe_providers=false"
+        ))
+        .send()
+        .await
+        .expect("GET /api/brain/telemetry");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body_text = resp.text().await.expect("read telemetry JSON text");
+    assert!(
+        !body_text.contains(fake_openai),
+        "telemetry API leaked fake OpenAI secret"
+    );
+    assert!(
+        !body_text.contains(fake_gh),
+        "telemetry API leaked fake GitHub token"
+    );
+
+    server_task.abort();
 }
 
 #[test]
-fn test_styles_css_telemetry_classes_and_theme_tokens() {
-    let css = web_file("styles.css");
-    for selector in [
-        ".telemetry-panel",
-        ".telemetry-grid",
-        ".telemetry-grade-a",
-        ".telemetry-grade-b",
-        ".telemetry-grade-c",
-        ".telemetry-grade-d",
-        ".telemetry-grade-f",
-        ".telemetry-list",
-        ".telemetry-btn",
-    ] {
-        assert!(
-            css.contains(selector),
-            "web/styles.css missing telemetry style selector '{selector}'"
+fn test_pure_rust_ssr_telemetry_html_xss_safety_and_zero_legacy_web_js() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(
+        !manifest_dir.join("web").join("studio_telemetry.js").exists(),
+        "legacy web/studio_telemetry.js must not exist in Pure Rust repo"
+    );
+    assert!(
+        !manifest_dir.join("web").join("i18n.js").exists(),
+        "legacy web/i18n.js must not exist in Pure Rust repo"
+    );
+
+    let dir = tempdir().expect("create isolated tempdir");
+    let paths = StorePaths::from_root(dir.path().to_path_buf());
+    paths.ensure_dirs().expect("ensure store directories");
+
+    let xss = "</script><img src=x onerror=alert(1)>";
+    let style_breakout = "</style><img src=x onerror=alert(2)>";
+
+    remember(
+        &paths,
+        RememberRequest {
+            title: Some(format!("Telemetry XSS {xss}")),
+            content: format!("ทดสอบระบบ Telemetry {style_breakout}"),
+            kind: Some(MemoryKind::Decision),
+            namespace: Some("default".to_string()),
+            idea_status: Some(IdeaStatus::Falsified),
+            falsified_reason: Some(format!("{xss} {style_breakout}")),
+            ..Default::default()
+        },
+    )
+    .expect("seed XSS falsified memory");
+
+    let live_html = render_live_app(&paths);
+    let static_html =
+        render_dashboard_html(&paths, false).expect("render static SSR dashboard HTML");
+
+    for (mode, html) in [("live", &live_html), ("static", &static_html)] {
+        let lower = html.to_ascii_lowercase();
+        assert_eq!(
+            lower.matches("<script").count(),
+            0,
+            "{mode}: Pure Rust SSR telemetry HTML must have ZERO <script tags"
         );
-    }
-}
-
-#[test]
-fn test_i18n_telemetry_and_global_en_th_exact_parity() {
-    let i18n_js = web_file("i18n.js");
-    let index_html = web_file("index.html");
-    let telemetry_js = web_file("studio_telemetry.js");
-
-    let en_keys = parse_dict_keys(extract_dict_section(&i18n_js, "en"));
-    let th_keys = parse_dict_keys(extract_dict_section(&i18n_js, "th"));
-
-    // 1. Overall 100% EN <-> TH key parity
-    let only_en: Vec<&str> = en_keys.difference(&th_keys).map(String::as_str).collect();
-    let only_th: Vec<&str> = th_keys.difference(&en_keys).map(String::as_str).collect();
-    assert!(
-        only_en.is_empty(),
-        "keys present in DICT.en but missing from DICT.th: {only_en:#?}"
-    );
-    assert!(
-        only_th.is_empty(),
-        "keys present in DICT.th but missing from DICT.en: {only_th:#?}"
-    );
-
-    // 2. Telemetry-specific EN <-> TH key parity
-    let en_tel: BTreeSet<&str> = en_keys
-        .iter()
-        .filter(|k| k.starts_with("telemetry_"))
-        .map(String::as_str)
-        .collect();
-    let th_tel: BTreeSet<&str> = th_keys
-        .iter()
-        .filter(|k| k.starts_with("telemetry_"))
-        .map(String::as_str)
-        .collect();
-    assert!(
-        en_tel.len() >= 25,
-        "expected >= 25 telemetry_* keys in DICT.en, found {}",
-        en_tel.len()
-    );
-    assert_eq!(
-        en_tel, th_tel,
-        "telemetry_* keys must match 100% between DICT.en and DICT.th"
-    );
-
-    // 3. Every telemetry_* key referenced in index.html & studio_telemetry.js exists in BOTH dicts
-    let used_re = Regex::new(r#"['"](telemetry_[a-z0-9_]+)['"]"#).expect("compile telemetry key re");
-    let mut referenced = BTreeSet::new();
-    for cap in used_re.captures_iter(&index_html) {
-        referenced.insert(cap[1].to_string());
-    }
-    for cap in used_re.captures_iter(&telemetry_js) {
-        referenced.insert(cap[1].to_string());
-    }
-    assert!(
-        !referenced.is_empty(),
-        "expected telemetry_* i18n keys referenced in index.html and studio_telemetry.js"
-    );
-
-    for key in &referenced {
-        assert!(
-            en_keys.contains(key),
-            "referenced telemetry key '{key}' missing from DICT.en"
+        assert_eq!(
+            lower.matches("</script").count(),
+            0,
+            "{mode}: Pure Rust SSR telemetry HTML must have ZERO </script tags"
         );
         assert!(
-            th_keys.contains(key),
-            "referenced telemetry key '{key}' missing from DICT.th"
+            lower.contains("<svg"),
+            "{mode}: Pure Rust SSR telemetry HTML must contain inline <svg"
+        );
+        assert!(
+            !html.contains(xss) && !html.contains(style_breakout),
+            "{mode}: unescaped XSS/style breakout payload leaked into SSR HTML"
+        );
+        assert!(
+            !lower.contains("onerror=alert("),
+            "{mode}: unescaped onerror attribute leaked into SSR HTML"
         );
     }
 }
