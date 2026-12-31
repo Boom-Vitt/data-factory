@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/noseknows-brain.jpg" alt="PanyaForge: สมองกลางในเครื่องสำหรับ AI ทุกตัวที่คุณใช้ (Claude, Codex, Cursor, Gemini และ Local AI)" width="100%"></p>
+<p align="center"><img src="assets/noseknows-brain.jpg" alt="PanyaForge: ระบบความจำกลางในเครื่องสำหรับเครื่องมือ AI ทุกตัว (Claude, Codex, Cursor, Gemini และ Local AI)" width="100%"></p>
 
 <h1 align="center">PanyaForge · ปัญญาฟอร์จ</h1>
 
@@ -14,32 +14,32 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License"></a>
 </p>
 
-<h3 align="center">สมองกลางในเครื่องสำหรับ AI ทุกตัวที่คุณใช้ — บอกตัวเดียว จำได้ทุกค่าย ไม่หลอนข้อมูลเก่า</h3>
+<h3 align="center">ระบบความจำกลางบนเครื่องสำหรับเครื่องมือ AI ทุกตัวที่คุณใช้งาน — บันทึกครั้งเดียว แบ่งปันบริบทได้ทุกไคลเอนต์ พร้อมตรวจสอบความถูกต้องตามช่วงเวลา</h3>
 
 <p align="center">
-  ไม่ใช่โมเดล AI Open-Weight ตัวใหม่ แต่คือ <strong>สมองกราฟกลาง (GraphRAG) + โรงงานปั้นความรู้/โมเดล</strong> ที่เขียนด้วย Rust ล้วน รันบนเครื่องคุณ 100% ฟรี ไม่มีรายเดือน เชื่อมต่อผ่าน <strong>MCP</strong> และ <strong>OpenAI API</strong> ได้ทุกแอป
+  <strong>PanyaForge</strong> ไม่ใช่โมเดล LLM ตัวใหม่ แต่คือ <strong>ระบบคลังความรู้กราฟกลาง (GraphRAG Second Brain) และชุดเครื่องมือสร้างโมเดล (Model Foundry)</strong> แบบโอเพนซอร์สที่พัฒนาด้วย Rust ล้วน ทำงานบนเครื่องของคุณโดยตรง เชื่อมต่อกับแอปพลิเคชัน AI ได้ผ่าน <strong>MCP</strong> และ <strong>OpenAI-Compatible API</strong>
 </p>
 
 ---
 
-## PanyaForge ช่วยแก้ปัญหาอะไร?
+## PanyaForge ช่วยแก้ปัญหาอะไร
 
-| ปัญหาที่เจอทุกวัน | สิ่งที่ PanyaForge ทำให้ |
+| ปัญหาที่พบในการทำงานจริง | แนวทางแก้ปัญหาของ PanyaForge |
 | --- | --- |
-| **สลับแอป AI ทีไร ต้องเล่าบริบทใหม่ตั้งแต่ต้น** | **บอกตัวเดียว จำได้ทุกค่าย** — เชื่อม Claude, Cursor, Codex, Gemini CLI, Windsurf, Antigravity, Zed, OpenCode และ Local AI ใช้สมองก้อนเดียวกันผ่าน MCP / `/v1` API พร้อมซิงก์ข้ามเครื่องแบบ Cursor Delta Sync |
-| **AI หยิบราคาเก่า กฎเก่า หรือค้นข้ามภาษาไม่เจอ** | **ไม่หลอนข้อมูลเก่า + ค้นข้ามภาษา ไทย↔อังกฤษ** — ย้อนเวลาความจำ (`as_of`), ตรวจความจำล้าสมัย (MemShift), กดซ่อม/ทำความสะอาดสมองอัตโนมัติ (Self-Healing Engine) และแยกโฟลเดอร์ลูกค้าไม่ให้ข้อมูลปนกัน |
-| **ดูคลิปสอนยาวๆ แล้วอยากให้ AI ทำตามได้เลย** | **Video-to-Skill + สมอง 3D โตตามหลักฐานจริง** — โยนลิงก์ YouTube, SRT/Transcript หรือคลิปอัดหน้าจอ สกัดเป็น `SKILL.md` (ใช้ AI ที่ต่ออยู่แล้วหรือ **Paxa** ไทย+อังกฤษ) และสมอง 3D โตขึ้นตามการทดสอบจริง (`Lv.0–Lv.3`) |
-| **อยากเอาความรู้ของตัวเองไป Fine-tune โมเดลส่วนตัว** | **ต่อยอดสู่ Fine-Tune & Local AI ในที่เดียว** — แปลงความจำและสกิลที่คัดกรองแล้วเป็นชุดข้อมูลเทรน 15 แบบ โหลดโมเดล HuggingFace และรันบน Mac (MLX) หรือการ์ดจอ RTX (vLLM / SGLang / TensorRT-LLM / Ollama / llama.cpp) |
+| **เปลี่ยนเครื่องมือ AI แล้วต้องอธิบายบริบทซ้ำตั้งแต่ต้น** | **คลังความจำกลางที่ใช้ร่วมกันทุกไคลเอนต์** — เชื่อมต่อ Claude, Cursor, Codex, Gemini CLI, Windsurf, Antigravity, Zed, OpenCode และ Local AI เข้ากับฐานความรู้ชุดเดียวกันผ่าน MCP หรือ `/v1` API พร้อมซิงก์ข้ามเครื่องแบบ Cursor Delta Sync |
+| **AI อ้างอิงข้อมูลล้าสมัย หรือค้นหาโน้ตข้ามภาษาไม่พบ** | **ระบบความจำที่คำนึงถึงช่วงเวลาและค้นข้ามภาษา ไทย↔อังกฤษ** — รองรับการย้อนดูสถานะข้อมูล ณ เวลาใดก็ได้ (`as_of`), ตรวจจับและซ่อมแซมความจำล้าสมัย (MemShift), ระบบตรวจสุขภาพและบำรุงรักษาความจำอัตโนมัติ (Self-Healing Engine) และแยกขอบเขตข้อมูล (scope) ตามโปรเจกต์หรือลูกค้าอย่างชัดเจน |
+| **ขั้นตอนการทำงานในวิดีโอหรือบทเรียนยาวๆ นำมาใช้ซ้ำได้ยาก** | **Video-to-Skill และสมอง 3 มิติที่เติบโตตามหลักฐานการใช้งาน** — นำเข้าลิงก์ YouTube (ต้องยืนยัน `--yes` เมื่อดึงข้อมูลภายนอก), ไฟล์ SRT/Transcript หรือบันทึกหน้าจอ เพื่อสกัดเป็นคู่มือ `SKILL.md` (ผ่าน AI ที่เชื่อมต่ออยู่หรือโมเดล **Paxa** รองรับไทย+อังกฤษ) พร้อมระดับความน่าเชื่อถือตามผลการทดสอบจริง (`Lv.0–Lv.3`) |
+| **ความรู้ที่คัดกรองแล้วไม่ได้ถูกนำไปต่อยอดสร้างโมเดลเฉพาะทาง** | **Model Foundry สำหรับ Fine-Tuning และ Local Serving ในตัว** — แปลงความจำและสกิลที่ตรวจสอบแล้วเป็นชุดข้อมูลเทรน 15 รูปแบบ ดาวน์โหลดโมเดลจาก HuggingFace และเตรียมการรันบน Apple Silicon (MLX) หรือ NVIDIA GPU (vLLM / SGLang / TensorRT-LLM / Ollama / llama.cpp) |
 
-<p align="center"><img src="assets/noseknows-demo.gif" alt="ตัวอย่างการใช้งานจริง: บอก Claude ครั้งเดียวเรื่องกฎงานลูกค้า Codex และ Gemini ก็จำและตอบข้อมูลล่าสุดได้ทันที" width="100%"></p>
+<p align="center"><img src="assets/noseknows-demo.gif" alt="ตัวอย่างการใช้งานจริง: บันทึกกฎการทำงานผ่าน Claude ครั้งเดียว จากนั้น Codex และ Gemini สามารถเรียกคืนข้อมูลล่าสุดร่วมกันได้ทันที" width="100%"></p>
 
 ---
 
-## เริ่มใช้งานใน 30 วินาที (ไม่ต้องลง Rust เอง)
+## เริ่มต้นใช้งานอย่างรวดเร็ว (ไม่ต้องติดตั้ง Rust)
 
-### 1. ติดตั้ง 1 บรรทัด
+### 1. ติดตั้งด้วยคำสั่งเดียว
 
-**macOS / Linux (แนะนำ — โหลดไฟล์สำเร็จรูปพร้อมตรวจ SHA-256 อัตโนมัติ):**
+**macOS / Linux (แนะนำ — ดาวน์โหลดไบนารีสำเร็จรูปพร้อมตรวจสอบ SHA-256 อัตโนมัติ):**
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Boom-Vitt/panyaforge/main/install.sh | sh
 panyaforge
@@ -51,22 +51,22 @@ irm https://raw.githubusercontent.com/Boom-Vitt/panyaforge/main/install.ps1 | ie
 panyaforge
 ```
 
-**หรือรันผ่าน npm / npx (โหลดจาก GitHub Release พร้อมตรวจ SHA-256):**
+**หรือรันผ่าน npm / npx (ดาวน์โหลดไบนารีจาก GitHub Release พร้อมตรวจสอบ SHA-256):**
 ```bash
 npx github:Boom-Vitt/panyaforge
 ```
 
-*(หรือโหลดไฟล์ binary พร้อม `SHA256SUMS.txt` จาก [GitHub Releases](https://github.com/Boom-Vitt/panyaforge/releases/latest) — รองรับ Mac ARM64/Intel, Linux x64/ARM64 และ Windows x64 · อัปเดตเวอร์ชันใหม่ได้ในคำสั่งเดียวด้วย `panyaforge update`)*
+*(หรือดาวน์โหลดไฟล์ไบนารีพร้อม `SHA256SUMS.txt` ได้โดยตรงจาก [GitHub Releases](https://github.com/Boom-Vitt/panyaforge/releases/latest) — รองรับ macOS ARM64/Intel, Linux x64/ARM64 และ Windows x64 · อัปเดตเวอร์ชันใหม่ได้ด้วยคำสั่ง `panyaforge update`)*
 
-### 2. เปิดเว็บแล้วกดเชื่อม AI ใน 1 คลิก
+### 2. เปิดเว็บอินเทอร์เฟซและเชื่อมต่อ AI ในคลิกเดียว
 
-พอพิมพ์ `panyaforge` ระบบจะเปิดหน้าเว็บ **`http://127.0.0.1:7860`** ให้อัตโนมัติในโหมด **Simple** ที่สะอาดตา (พร้อมเซิร์ฟเวอร์ MCP `/mcp`, OpenAI API `/v1` และสลับเข้าโหมด **Pro** เพื่อดู Live Telemetry / Model Foundry ได้ตลอดเวลา):
+เมื่อรันคำสั่ง `panyaforge` ระบบจะเปิดหน้าเว็บ **`http://127.0.0.1:7860`** ในโหมด **Simple** ที่ใช้งานง่าย (พร้อมเซิร์ฟเวอร์ MCP `/mcp`, OpenAI-Compatible API `/v1` และสามารถสลับเข้าโหมด **Pro** เพื่อดู Live Telemetry และ Model Foundry ได้ทุกเมื่อ):
 
-1. **กดปุ่ม "เชื่อม AI อัตโนมัติ (1 คลิก)"** — เชื่อม Claude Code, Claude Desktop, Cursor, Codex, Gemini CLI, Windsurf, Antigravity, Zed และ OpenCode ให้ทันทีโดยไม่ต้องแก้ไฟล์ JSON เอง
-2. **เติมความรู้เข้าสมอง** — กดดึงประวัติแชตเก่า/โฟลเดอร์โน้ต (เช่น Obsidian) หรือโยนลิงก์ YouTube / คลิปสอนเข้าการ์ด **Video-to-Skill**
-3. **ใช้งานได้ทุกแอปทันที** — คุยกับ AI ตัวไหนก็ได้ ทั้งภาษาไทยและอังกฤษ มันจะดึงความจำและสกิลล่าสุดจากสมองกลางของคุณมาตอบให้โดยอัตโนมัติ
+1. **เลือก "เชื่อม AI อัตโนมัติ (1 คลิก)"** — เชื่อมต่อ Claude Code, Claude Desktop, Cursor, Codex, Gemini CLI, Windsurf, Antigravity, Zed และ OpenCode โดยอัตโนมัติโดยไม่ต้องแก้ไขไฟล์ JSON ด้วยตนเอง
+2. **นำเข้าความรู้เข้าสู่คลังความจำ** — ดึงประวัติบทสนทนาหรือโฟลเดอร์โน้ตในเครื่อง (เช่น Obsidian) หรือนำเข้าลิงก์ YouTube / ไฟล์บทถอดความเข้าสู่การ์ด **Video-to-Skill**
+3. **ใช้งานร่วมกันได้ทุกไคลเอนต์ทันที** — สนทนากับเครื่องมือ AI ที่เชื่อมต่อไว้ได้ทั้งภาษาไทยและภาษาอังกฤษ โดยระบบจะดึงความจำและสกิลล่าสุดจากคลังกลางมาประกอบบริบทให้อัตโนมัติ
 
-<p align="center"><img src="assets/factory-brain-web.webp" alt="หน้าเว็บ PanyaForge Studio พร้อมสมอง 3D Living Cortex" width="100%"></p>
+<p align="center"><img src="assets/factory-brain-web.webp" alt="หน้าเว็บ PanyaForge Studio พร้อมการแสดงผลกราฟความจำ 3 มิติ Living Cortex" width="100%"></p>
 
 ---
 
@@ -98,36 +98,27 @@ npx github:Boom-Vitt/panyaforge
 
 ---
 
-## ความแม่นยำและความเร็ว (เทสต์จริงด้วย Rust ล้วน)
+## ผลประเมินภายใน (Pure-Rust Reference & Ablation Benchmark · `v0.6.1`)
 
-วัดผลด้วยชุดทดสอบแบบทำซ้ำได้บนเครื่องจริง (**51 เอกสาร · 28 เคส ไทย+อังกฤษ+โค้ด · แข่ง 8 สถาปัตยกรรม**):
+ชุดทดสอบนี้เป็น **ชุดประเมินเชิงอ้างอิงและแยกส่วนประกอบ (reference/ablation harness) แบบกำหนดผลได้แน่นอนที่พัฒนาด้วย Rust ล้วนภายในรีโพซิทอรีนี้** บนชุดข้อมูลสังเคราะห์สองภาษา (**51 เอกสาร** ประกอบด้วยภาษาอังกฤษ ภาษาไทย และโค้ด Rust · **28 กรณีทดสอบ** ครอบคลุม **7 หมวดหมู่** หมวดละ 4 กรณี · `Top-K = 5` · ไม่มีการเรียก LLM ภายนอก) สถาปัตยกรรมคู่เทียบทั้งหมดเป็นการอิมพลีเมนต์เชิงอ้างอิง/ablation ภายในรีโพซิทอรีนี้ ไม่ใช่โค้ดต้นฉบับของงานวิจัยภายนอกหรือชุดทดสอบมาตรฐานสาธารณะ
 
-| อันดับ | สถาปัตยกรรม | คะแนนรวม | ความเร็วกลาง (P50) | จุดเด่นที่วัดได้ |
+- **คำสั่งสำหรับทำซ้ำผลทดสอบ:** `panyaforge bridge benchmark --action run --markdown`
+- **Deterministic SHA-256 Fingerprint (`v0.6.1`):** `1314a22e9b8803198ae873fcfd9b6bc97ea867506939b937679f88108715a96b`
+
+| อันดับ | สถาปัตยกรรม (Internal Ref. / Ablation) | คะแนนรวม (3 / 4 ตำแหน่ง) | ส่วนต่าง (v5 − คู่เทียบ) | รายละเอียดสำคัญ |
 | :---: | --- | :---: | :---: | --- |
-| **#1** | **PanyaForge v5 (Full-Stack)** | **`0.894`** | **`83 ms`** | Recall@5 `0.920` · แม่นยำข้ามเวลา `1.000` · แก้ทับข้อมูลเก่า `1.000` · Faithfulness `0.973` |
-| #2 | HippoRAG v2 (ICML'25) | `0.790` | `10 ms` | PanyaForge ชนะ **`+0.103`** โดยเฉพาะเคสแก้ข้อมูลใหม่ทับเก่าและข้อมูลตามเวลา |
-| #3 | GraphRAG มาตรฐาน | `0.652` | — | PanyaForge ชนะ **`+0.244`** |
-| #4 | Dense Vector RAG ทั่วไป | `0.594` | — | PanyaForge ชนะ **`+0.302`** |
+| **#1** | **PanyaForge v5 Full-Stack** | **`0.895`** (`0.8951`) | — | Recall@5 `0.920` · Temporal `1.000` · Continual Conflict Revision `1.000` · Faithfulness `0.973` |
+| #2 | HippoRAG v2 (ICML'25 ref.) | `0.790` (`0.7904`) | `+0.105` | คู่เทียบอ้างอิงภายใน |
+| #3 | HippoRAG v3 (Predicted ablation) | `0.790` (`0.7904`) | `+0.105` | รุ่น ablation ภายใน |
+| #4 | HippoRAG v1 PPR | `0.705` (`0.7049`) | `+0.190` | คะแนนสูงในหมวด `associative_synonym_multihop` (`1.000`) |
+| #5 | Naive Hybrid RRF | `0.664` (`0.6639`) | `+0.231` | ผสาน BM25 + Vector แบบพื้นฐาน |
+| #6 | BM25 Plain | `0.642` (`0.6416`) | `+0.254` | ค้นคำหลักแบบขั้นตอนเดียว |
+| #7 | GraphRAG Standard | `0.626` (`0.6258`) | `+0.269` | กราฟมาตรฐานภายใน |
+| #8 | Dense Vector | `0.594` (`0.5942`) | `+0.301` | เวกเตอร์แบบขั้นตอนเดียว |
 
-<details>
-<summary>ดูตารางผลทดสอบครบทั้ง 8 สถาปัตยกรรม และคำสั่งรันเทสต์ซ้ำเอง</summary>
-
-```bash
-panyaforge bridge benchmark --action run --markdown
-```
-
-| Rank | Architecture | Overall | Gain |
-| :---: | --- | :---: | :---: |
-| 1 | **PanyaForge v5 Full-Stack** | **`0.894`** | — |
-| 2 | HippoRAG v2 (ICML'25) | `0.790` | `+0.103` |
-| 3 | HippoRAG v3 (Predicted) | `0.790` | `+0.103` |
-| 4 | HippoRAG v1 PPR | `0.705` | `+0.191` |
-| 5 | Naive Hybrid RRF | `0.669` | `+0.227` |
-| 6 | BM25 Plain | `0.663` | `+0.233` |
-| 7 | GraphRAG Standard | `0.652` | `+0.244` |
-| 8 | Dense Vector | `0.594` | `+0.302` |
-
-</details>
+**ข้อแลกเปลี่ยนและข้อจำกัดที่ควรพิจารณา:**
+- **ความหน่วงต่อคำถาม (Latency) ขึ้นอยู่กับฮาร์ดแวร์และซีพียู:** การค้นคืนแบบเต็มระบบหลายขั้นตอนใช้เวลามากกว่าคู่เทียบแบบขั้นตอนเดียว ตัวอย่างบนเครื่อง Linux VPS ขนาด 4 vCPU ค่า P50 ของ PanyaForge v5 Full-Stack อยู่ที่ประมาณ `190–208 ms` เทียบกับประมาณ `24–32 ms` สำหรับ HippoRAG v2 (ref.) และประมาณ `3–9 ms` สำหรับ BM25 Plain / Dense Vector สามารถรันคำสั่งด้านบนเพื่อตรวจสอบคะแนนที่ตรงกันทุกบิตและวัดความหน่วงจริงบนเครื่องของคุณได้
+- **ข้อแลกเปลี่ยนด้านตัวชี้วัดและขอบเขตชุดทดสอบ:** สถาปัตยกรรมพื้นฐานที่เรียบง่ายกว่าทำคะแนนได้สูงกว่าในตัวชี้วัด MRR (`0.929` เทียบกับ `0.911`) และในหมวด `associative_synonym_multihop` (HippoRAG v1 PPR ได้ `1.000` เทียบกับ `0.500`) ขณะที่บางหมวดในชุดทดสอบนี้ออกแบบมาเพื่อประเมินความสามารถเฉพาะของ PanyaForge v5 เช่น การอ้างอิงตามช่วงเวลา การแก้ทับข้อมูลขัดแย้ง และผลกระทบระดับโค้ด
 
 ---
 
@@ -183,9 +174,13 @@ panyaforge update --check                # เช็กและอัปเด�
 
 ## ความเป็นส่วนตัวและความปลอดภัย
 
-- **ข้อมูลอยู่บนเครื่อง 100%:** ไม่ต้องสมัครบัญชี ไม่มี telemetry ไม่ส่งข้อมูลขึ้นคลาวด์โดยไม่สั่ง (`--yes`)
-- **ลบความลับอัตโนมัติ:** กรอง API Key, Token, JWT, Private Key และ PII ก่อนบันทึก ซิงก์ หรือส่งออก พร้อมสแกนความจำรั่วไหลแบบลูกโซ่ (MemLeak)
-- **ปลอดภัยระดับ Production (Fail-Closed):** ผูกเซิร์ฟเวอร์เฉพาะ `127.0.0.1` เป็นค่าเริ่มต้น, มี DNS rebinding `Host` guard, Origin/CSRF check, SSRF guard, ตรวจ `SHA256SUMS.txt` + กัน tar-slip/zip-slip/symlink ทุกจุดที่โหลดไบนารี (`install.sh`, `install.ps1`, `panyaforge_mcp.sh`, `panyaforge update`) และรองรับ Scoped Guest Token แยกสิทธิ์ ReadOnly / ReadWrite แบบ fail-closed เมื่อรันบน VPS
+- **ทำงานแบบ Local-First เป็นค่าเริ่มต้น:** ข้อมูลทั้งหมดจัดเก็บบนดิสก์ของคุณเอง ไม่ต้องสมัครบัญชี ไม่มี telemetry และการเชื่อมต่อเครือข่ายภายนอกต้องเกิดจากการเรียกใช้งานหรือการยืนยันโดยชัดแจ้ง (เช่น การระบุ `--yes` หรือการตั้งค่า endpoint ภายนอก/การซิงก์ด้วยตนเอง)
+- **ปกปิดความลับอัตโนมัติ (Best-Effort Redaction):** ระบบตรวจจับและแทนที่รูปแบบความลับที่พบบ่อย (API Key, Token, JWT, Private Key และข้อมูลส่วนบุคคลบางประเภท) ด้วย `[REDACTED]` ก่อนจัดเก็บ ซิงก์ หรือส่งออก พร้อมสแกนการรั่วไหลข้ามความสัมพันธ์ด้วย MemLeak และรองรับการลบข้อมูลลึกถึงกราฟและน้ำหนักความจำด้วย `brain exclude`
+- **มาตรการความปลอดภัยแบบ Fail-Closed:** ผูกเซิร์ฟเวอร์เฉพาะ `127.0.0.1` เป็นค่าเริ่มต้น (การเปิดรับการเชื่อมต่อจากภายนอกต้องกำหนดทั้ง `PANYAFORGE_TOKEN` และ `PANYAFORGE_ALLOW_REMOTE_BIND=1`), มีการตรวจสอบ `Host` ป้องกัน DNS rebinding, Origin/CSRF check, SSRF guard, ป้องกัน symlink escape และ path traversal, ตรวจสอบ `SHA256SUMS.txt` พร้อมกัน tar-slip/zip-slip/symlink ในทุกช่องทางติดตั้งและอัปเดต (`install.sh`, `install.ps1`, `panyaforge_mcp.sh`, `panyaforge update`), และรองรับ Scoped Guest Token แยกสิทธิ์ `ReadOnly` (ไม่เขียนดิสก์เลย) / `ReadWrite` สำหรับการใช้งานบน VPS
+- **ข้อจำกัดที่ควรทราบ (ดูรายละเอียดเพิ่มเติมใน [SECURITY.md](SECURITY.md)):**
+  - การแทนที่ความลับด้วย `[REDACTED]` เป็นการกรองตามรูปแบบที่พบบ่อยแบบ best-effort เท่านั้น ไม่สามารถรับประกันว่าจะตรวจจับความลับทุกรูปแบบได้ ผู้ใช้ควรตรวจสอบเนื้อหาที่ละเอียดอ่อนก่อนจัดเก็บหรือส่งออกเสมอ
+  - ระบบขอบเขตข้อมูล (scopes) ในเครื่องช่วยควบคุมการเข้าถึงระหว่างไคลเอนต์และ guest token แต่ไม่ได้ป้องกันการเข้าถึงจากโปรแกรมหรือโปรเซสอื่นที่ทำงานภายใต้บัญชีผู้ใช้ระบบปฏิบัติการ (OS user account) เดียวกันบนเครื่องของคุณ
+  - เมื่อเปิดใช้งานผ่านเครือข่าย (เช่น `mcp --http` หรือบน VPS) ควรใช้งานผ่าน HTTPS ร่วมกับ token แบบสุ่มที่มีความยาวเหมาะสม และเปลี่ยน token ทันทีหากสงสัยว่ารั่วไหล
 
 ---
 
@@ -241,4 +236,4 @@ PanyaForge รักษาความเข้ากันได้ย้อน
 
 ---
 
-**License:** [MIT](LICENSE) · สร้างโดย [BoomBigNose](https://github.com/Boom-Vitt)
+**License:** [MIT](LICENSE) · พัฒนาโดย [BoomBigNose](https://github.com/Boom-Vitt)
