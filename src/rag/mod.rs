@@ -6,8 +6,10 @@
 //! multi-hop agentic planning ([`planner`]), hierarchical RAPTOR tree indexing ([`raptor`]),
 //! and token-budgeted context packing ([`packer`]).
 
+pub mod abstention_calibrator;
 pub mod bm25;
 pub mod budget;
+pub mod claim_grounder;
 pub mod crosslingual;
 pub mod packer;
 pub mod planner;
