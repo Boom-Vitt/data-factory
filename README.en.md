@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/noseknows-brain.jpg" alt="PanyaForge: One local AI Second Brain shared by Claude, Codex, Cursor, Gemini, and Local AI" width="100%"></p>
+<p align="center"><img src="assets/noseknows-brain.jpg" alt="PanyaForge: Shared local AI Second Brain for Claude, Codex, Cursor, Gemini, and local models" width="100%"></p>
 
 <h1 align="center">PanyaForge</h1>
 
@@ -14,30 +14,30 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License"></a>
 </p>
 
-<h3 align="center">One local AI brain for every AI app you use — tell one agent once, every agent remembers.</h3>
+<h3 align="center">A shared local Second Brain for your AI tools — record context once and recall it across connected MCP and OpenAI-compatible clients.</h3>
 
 <p align="center">
-  Not another open-weight LLM. <strong>PanyaForge</strong> is a pure-Rust local <strong>GraphRAG Second Brain &amp; Model Foundry</strong> that runs 100% on your machine — connecting all your AI tools via <strong>MCP</strong> and <strong>OpenAI API</strong>, turning videos into living skills, and letting you fine-tune private models from your verified knowledge.
+  <strong>PanyaForge</strong> is a pure-Rust, local-first <strong>GraphRAG Second Brain &amp; Model Foundry</strong> that runs on your own machine. It connects supported AI clients via <strong>MCP</strong> and an <strong>OpenAI-compatible API</strong>, distills transcripts and videos into structured <code>SKILL.md</code> playbooks, and turns curated memories into fine-tuning datasets.
 </p>
 
 ---
 
 ## Why PanyaForge?
 
-| Everyday Problem | What PanyaForge Solves |
+| Common Workflow Gap | How PanyaForge Addresses It |
 | --- | --- |
-| **Switching AI apps wipes your context** | **Tell one, all remember** — Connect Claude, Cursor, Codex, Gemini CLI, Windsurf, Antigravity, Zed, OpenCode, and Local AI to one shared brain over MCP or `/v1` API, with cross-machine Cursor Delta Sync. |
-| **AI hallucinates outdated specs or misses cross-lingual notes** | **Fresh, time-aware, EN↔TH memory** — Temporal `as_of` time-travel, MemShift stale detection & repair, Zero-LLM Self-Healing Engine, bilingual EN↔TH concept retrieval, and strict per-project / per-client scope isolation. |
-| **Long tutorials & Loom SOPs stay trapped in videos** | **Video-to-Skill + Living Cortex 3D** — Drop a YouTube URL, SRT/transcript, or screen recording to distill structured `SKILL.md` playbooks (reusing your connected MCP/Local AI or lightweight **Paxa** models) with evidence-gated levels (`Lv.0–Lv.3`). |
-| **Your best knowledge never trains your own models** | **Built-in Model Foundry** — Turn verified brain memories & skills into fine-tuning datasets across 15 paradigms, download HuggingFace models natively, and deploy on Apple Silicon (MLX) or NVIDIA RTX (vLLM / SGLang / TensorRT-LLM / Ollama / llama.cpp). |
+| **Context fragments across AI tools** | **Shared local memory** — Connect Claude Code, Claude Desktop, Cursor, Codex, Gemini CLI, Windsurf, Antigravity, Zed, OpenCode, and local OpenAI-compatible clients to one vault over MCP (`/mcp`) or `/v1` API, with incremental cursor-based delta sync across machines. |
+| **Stale specs, conflicting revisions, and bilingual gaps** | **Time-aware EN↔TH retrieval** — Point-in-time `as_of` queries, MemShift stale-dependency detection and repair, deterministic zero-LLM self-healing, bilingual EN↔TH concept indexing (147 concept groups), and per-project / per-client scope filtering. |
+| **Procedures stay buried in videos and transcripts** | **Video-to-Skill & Living Cortex 3D** — Ingest YouTube captions (`--yes`), SRT/WebVTT transcripts, or in-memory browser keyframes to distill structured `SKILL.md` playbooks (reusing your connected MCP/local model or the optional **Paxa** bridge) with evidence-gated levels (`Lv.0–Lv.3`). |
+| **Curated knowledge stays separate from model training** | **Built-in Model Foundry** — Export curated memories and skills into fine-tuning datasets across 15 paradigms, download HuggingFace Hub models with SHA-256 verification and resume support, and generate deployment plans for Apple Silicon (MLX) or GPU/CPU runtimes (vLLM, SGLang, TensorRT-LLM, Ollama, llama.cpp, and more). |
 
-<p align="center"><img src="assets/noseknows-demo.gif" alt="Demo: Tell Claude Code a rule once; Codex and Gemini CLI immediately recall the latest fact without leaking other clients" width="100%"></p>
+<p align="center"><img src="assets/noseknows-demo.gif" alt="Demo: A project rule saved via Claude Code is recalled by Codex and Gemini CLI with per-project scope isolation" width="100%"></p>
 
 ---
 
-## Quick Start (30 Seconds · No Rust Required)
+## Quick Start (No Rust Required)
 
-### 1. Install in 1 line
+### 1. Install
 
 **macOS / Linux (SHA-256 verified prebuilt binary):**
 ```bash
@@ -51,22 +51,22 @@ irm https://raw.githubusercontent.com/Boom-Vitt/panyaforge/main/install.ps1 | ie
 panyaforge
 ```
 
-**Or run via npm / npx (downloads SHA-256 verified GitHub Release):**
+**Or run via npm / npx (downloads the SHA-256 verified GitHub Release):**
 ```bash
 npx github:Boom-Vitt/panyaforge
 ```
 
-*(Prebuilt binaries with `SHA256SUMS.txt` for macOS ARM64/Intel, Linux x64/ARM64, and Windows x64 are published on [GitHub Releases](https://github.com/Boom-Vitt/panyaforge/releases/latest) · Self-update anytime via `panyaforge update`.)*
+*(Prebuilt binaries with `SHA256SUMS.txt` for macOS ARM64/Intel, Linux x64/ARM64, and Windows x64 are published on [GitHub Releases](https://github.com/Boom-Vitt/panyaforge/releases/latest). Update later with `panyaforge update`.)*
 
-### 2. Click "Auto-Connect AI" in the Web UI
+### 2. Connect your AI clients in the Web UI
 
-Running `panyaforge` opens **`http://127.0.0.1:7860`** in the clean **Simple** workspace (with live Streamable HTTP MCP `/mcp`, OpenAI-compatible API `/v1`, and a **Simple | Pro** toggle for Live Telemetry & Model Foundry):
+Running `panyaforge` opens the local Studio UI at **`http://127.0.0.1:7860`** in **Simple** mode alongside the Streamable HTTP MCP server (`/mcp`) and OpenAI-compatible API (`/v1`). You can switch between **Simple** and **Pro** modes at any time for Live Telemetry and Model Foundry tools:
 
-1. Click **Auto-Connect AI (1 Click)** to wire Claude Code, Claude Desktop, Cursor, Codex, Gemini CLI, Windsurf, Antigravity, Zed, and OpenCode automatically.
-2. Add your notes/chats — or drop a YouTube link / screen recording into the **Video-to-Skill** card.
-3. Ask any connected AI tool in English or Thai; it shares your up-to-date local brain immediately.
+1. Click **Auto-Connect AI (1 Click)** to configure detected clients (Claude Code, Claude Desktop, Cursor, Codex, Gemini CLI, Windsurf, Antigravity, Zed, and OpenCode) without manual JSON edits.
+2. Import local chat transcripts or notes, or submit a YouTube caption URL (`--yes`), transcript file, or screen recording in the **Video-to-Skill** card.
+3. Query from any connected client in English or Thai to retrieve current project memories and skills from your shared local vault.
 
-<p align="center"><img src="assets/factory-brain-web.webp" alt="PanyaForge Studio UI and Living Cortex 3D Brain" width="100%"></p>
+<p align="center"><img src="assets/factory-brain-web.webp" alt="PanyaForge Studio Web UI and Living Cortex 3D Brain" width="100%"></p>
 
 ---
 
@@ -98,16 +98,43 @@ Running `panyaforge` opens **`http://127.0.0.1:7860`** in the clean **Simple** w
 
 ---
 
-## Benchmark Results (Pure Rust · Release Mode)
+## Benchmark Results (Internal Pure-Rust Reference Harness)
 
-Measured reproducibly on **51 documents · 28 bilingual (EN + TH + code) cases · 8 architectures** (`panyaforge bridge benchmark --action run --markdown`):
+Evaluated with the repository's deterministic pure-Rust reference and ablation harness (`panyaforge bridge benchmark --action run --markdown`) on a synthetic bilingual corpus (**51 documents** in English, Thai, and Rust code; **28 cases** across **7 categories**, 4 cases each; **Top-K = 5**; **zero external LLM calls**). All baseline systems below are internal reference/ablation implementations in this repository rather than upstream third-party repositories or public academic benchmarks.
 
-| Rank | Architecture | Score | Median Latency | Key Result |
+| Rank | Architecture (Internal Ref.) | Overall Score | Delta vs. #1 | Highlights |
 | :---: | --- | :---: | :---: | --- |
-| **#1** | **PanyaForge v5 (Full-Stack)** | **`0.894`** | **`83 ms`** | Recall@5 `0.920` · Temporal `1.000` · Conflict Revision `1.000` · Faithfulness `0.973` |
-| #2 | HippoRAG v2 (ICML'25) | `0.790` | `10 ms` | PanyaForge wins by **`+0.103`** |
-| #3 | Standard GraphRAG | `0.652` | — | PanyaForge wins by **`+0.244`** |
-| #4 | Dense Vector RAG | `0.594` | — | PanyaForge wins by **`+0.302`** |
+| **#1** | **PanyaForge v5 Full-Stack** | **`0.895`** (`0.8951`) | — | Recall@5 `0.920` · Temporal `1.000` · Continual Conflict Revision `1.000` · Faithfulness `0.973` |
+| #2 | HippoRAG v2 (ICML'25 ref.) | `0.790` (`0.7904`) | `+0.105` | Internal reference baseline; lower per-query latency |
+| #7 | GraphRAG Standard | `0.626` (`0.6258`) | `+0.269` | Internal graph baseline without temporal or conflict-revision layers |
+| #8 | Dense Vector | `0.594` (`0.5942`) | `+0.301` | Internal single-pass dense-vector baseline |
+
+**Scope & Trade-offs:**
+- **Hardware-dependent latency:** Multi-stage full-stack retrieval trades higher per-query latency compared to single-pass baselines (for example, on a 4-vCPU Linux VPS, P50 is ~190–208 ms for PanyaForge v5 vs. ~24–32 ms for the internal HippoRAG v2 reference and ~3–9 ms for plain BM25/Vector). Reproduce on your own hardware using the command below.
+- **Per-metric trade-offs:** Simpler baselines score higher on MRR (`0.929` vs. `0.911`) and `associative_synonym_multihop` (`1.000` for HippoRAG v1 PPR vs. `0.500`), while several benchmark categories specifically test temporal reasoning, continual conflict revision, and code-impact capabilities built into PanyaForge v5.
+
+<details>
+<summary>View full 8-architecture leaderboard, deterministic SHA-256 fingerprint, and reproduction command</summary>
+
+```bash
+panyaforge bridge benchmark --action run --markdown
+```
+
+- **Corpus:** 51 synthetic bilingual documents (EN + TH + Rust code) · 28 cases (7 categories × 4) · Top-K = 5 · zero external LLM calls
+- **Deterministic SHA-256 fingerprint (`v0.6.1`):** `1314a22e9b8803198ae873fcfd9b6bc97ea867506939b937679f88108715a96b`
+
+| Rank | Architecture | Overall (3-dec) | Exact (4-dec) | Delta vs. #1 |
+| :---: | --- | :---: | :---: | :---: |
+| **#1** | **PanyaForge v5 Full-Stack** | **`0.895`** | **`0.8951`** | — |
+| #2 | HippoRAG v2 (ICML'25 ref.) | `0.790` | `0.7904` | `+0.105` |
+| #3 | HippoRAG v3 (Predicted ablation) | `0.790` | `0.7904` | `+0.105` |
+| #4 | HippoRAG v1 PPR | `0.705` | `0.7049` | `+0.190` |
+| #5 | Naive Hybrid RRF | `0.664` | `0.6639` | `+0.231` |
+| #6 | BM25 Plain | `0.642` | `0.6416` | `+0.254` |
+| #7 | GraphRAG Standard | `0.626` | `0.6258` | `+0.269` |
+| #8 | Dense Vector | `0.594` | `0.5942` | `+0.301` |
+
+</details>
 
 ---
 
@@ -163,9 +190,10 @@ panyaforge update --check                # Check or self-update from GitHub Rele
 
 ## Privacy & Security
 
-- **100% Local-First:** Your vault stays on your own disk — no cloud account, no telemetry, and outbound network actions require explicit `--yes`.
-- **Automatic Secret Redaction:** Common API keys, tokens, JWTs, private keys, and PII are scrubbed before storage, delta sync, or export, backed by correlated leak scanning (MemLeak).
-- **Hardened & Fail-Closed:** Binds to `127.0.0.1` by default with DNS rebinding `Host` guard, Origin/CSRF checks, SSRF guards, fail-closed `SHA256SUMS.txt` + tar-slip/zip-slip/symlink verification across `install.sh`, `install.ps1`, `panyaforge_mcp.sh`, and `panyaforge update`, plus scoped ReadOnly/ReadWrite guest tokens for optional self-hosted VPS use.
+- **Local-First by Default:** Your vault stays on local disk with no cloud account or telemetry. Outbound network calls only run when explicitly invoked or opted in (for example, `--yes` for remote caption fetches, HuggingFace Hub downloads, or `panyaforge update`).
+- **Best-Effort Secret Redaction:** Common API keys, tokens, JWTs, private keys, and PII patterns are replaced with `[REDACTED]` before storage, delta sync, or export, complemented by correlated leak scanning (MemLeak). Pattern matching only catches common secret shapes, so review sensitive content before storing, syncing, or exporting.
+- **Fail-Closed Network & Supply-Chain Hardening:** Binds to `127.0.0.1` by default (non-loopback binding requires both `PANYAFORGE_TOKEN` and `PANYAFORGE_ALLOW_REMOTE_BIND=1`), with DNS rebinding `Host` checks, Origin/CSRF validation, SSRF guards, zero-disk-write scoped `ReadOnly` / `ReadWrite` guest tokens for optional VPS deployments, and fail-closed `SHA256SUMS.txt` plus tar-slip/zip-slip/symlink verification across `install.sh`, `install.ps1`, `panyaforge_mcp.sh`, and `panyaforge update`.
+- **Known Boundaries:** Local scopes govern MCP and HTTP client access — they do not isolate vault files against other processes running under the same OS user account. See [SECURITY.md](SECURITY.md) for the full threat model, security controls, and private vulnerability reporting instructions.
 
 ---
 
