@@ -3,6 +3,7 @@
 //! filtering, exact + SimHash deduplication, UTF-8 safe chunking, and
 //! deterministic leakage-free session splitting.
 
+pub mod curriculum;
 pub mod dedup;
 pub mod normalize;
 pub mod quality;
