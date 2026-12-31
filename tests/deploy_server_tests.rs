@@ -672,24 +672,29 @@ async fn test_live_axum_http_server_endpoints_and_csrf_guard() {
         .build()
         .expect("build loopback client");
 
-    // 1. GET / — Live Studio HTML shell & markers
+    // 1. GET / — Pure Rust SSR Studio HTML shell (zero <script>, inline <svg>)
     let html_resp = client.get(format!("{base}/")).send().await.unwrap();
     assert_eq!(html_resp.status(), StatusCode::OK);
     let html = html_resp.text().await.unwrap();
-    for marker in [
-        "PanyaForge",
-        "data-hf-download",
-        "tab-hf",
-        "tab-deploy",
-        "vLLM",
-        "SGLang",
-        "TensorRT",
-    ] {
-        assert!(
-            html.contains(marker),
-            "GET / HTML missing expected marker {marker:?}"
-        );
-    }
+    let lower_html = html.to_ascii_lowercase();
+    assert!(
+        html.contains("PanyaForge"),
+        "GET / HTML missing expected PanyaForge brand"
+    );
+    assert!(
+        lower_html.contains("<svg"),
+        "GET / HTML missing expected inline <svg> visualization"
+    );
+    assert_eq!(
+        lower_html.matches("<script").count(),
+        0,
+        "GET / Pure Rust SSR HTML must contain ZERO <script tags"
+    );
+    assert_eq!(
+        lower_html.matches("</script").count(),
+        0,
+        "GET / Pure Rust SSR HTML must contain ZERO </script tags"
+    );
 
     // 2. GET /api/health
     let health_resp = client
@@ -4077,28 +4082,36 @@ async fn e2e_phase31_beyond_paper_summary_and_studio_v4_html() {
         .build()
         .expect("build loopback client");
 
-    // 3. GET / returns 200 HTML with Studio v4 Beyond-Paper workbench markers and exact </script count == 2.
+    // 3. GET / returns 200 Pure Rust SSR HTML with inline <svg> and ZERO <script> tags.
     let html_resp = client
         .get(format!("{base}/"))
         .send()
         .await
-        .expect("GET / Studio v4 HTML");
+        .expect("GET / Pure Rust SSR HTML");
     assert_eq!(
         html_resp.status(),
         StatusCode::OK,
         "GET / must return 200 OK"
     );
     let html = html_resp.text().await.expect("read GET / HTML body");
-    for marker in ["bp-workbench", "bp-benchmark-panel", "PF.beyondPaper"] {
-        assert!(
-            html.contains(marker),
-            "GET / HTML missing expected Studio v4 Beyond-Paper marker {marker:?}"
-        );
-    }
-    let script_close_count = html.to_ascii_lowercase().matches("</script").count();
+    let lower_html = html.to_ascii_lowercase();
+    assert!(
+        html.contains("PanyaForge"),
+        "GET / HTML missing PanyaForge brand"
+    );
+    assert!(
+        lower_html.contains("<svg"),
+        "GET / HTML missing inline <svg> visualization"
+    );
+    let script_open_count = lower_html.matches("<script").count();
+    let script_close_count = lower_html.matches("</script").count();
     assert_eq!(
-        script_close_count, 2,
-        "GET / HTML must contain exact </script count == 2, got {script_close_count}"
+        script_open_count, 0,
+        "GET / Pure Rust SSR HTML must contain ZERO <script tags, got {script_open_count}"
+    );
+    assert_eq!(
+        script_close_count, 0,
+        "GET / Pure Rust SSR HTML must contain ZERO </script tags, got {script_close_count}"
     );
 
     // 4. Seed open blackboard entries and retrieval feedback events across "work" and "personal"
@@ -6313,4 +6326,105 @@ async fn e2e_phase48_http_proxy_hippo_prospective_and_v5_summary() {
     assert_zero_disk_writes("after ReadOnly guest GET /api/graph/hippo/plasticity");
 
     server_task.abort();
+}
+
+#[tokio::test]
+async fn test_pure_rust_serve_manager_native_dry_run_and_bind_security() {
+    use panyaforge::deploy::runner::ServeManager;
+
+    // 1. Legacy Python serve bridge must not exist in Pure Rust repository.
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(
+        !manifest_dir.join("bridges").join("serve_bridge.py").exists(),
+        "bridges/serve_bridge.py must be removed in Pure Rust architecture"
+    );
+
+    let tmp = tempdir().expect("create tempdir");
+    let paths = StorePaths::from_root(tmp.path().join("serve-native-store"));
+    paths.ensure_dirs().expect("ensure store dirs");
+    let mgr = ServeManager::new();
+
+    // 2. Native Pure Rust dry-run on loopback succeeds without any Python bridge.
+    let loopback_cfg = DeployConfig {
+        engine: DeployEngine::Vllm,
+        model_path: "Qwen/Qwen2.5-7B-Instruct".to_string(),
+        served_model_name: "pure-rust-dryrun".to_string(),
+        host: "127.0.0.1".to_string(),
+        port: 18090,
+        gpu_profile: "rtx_4090_24g".to_string(),
+        quantization: "auto".to_string(),
+        ..DeployConfig::default()
+    };
+    let info = mgr
+        .start_serve(&paths, loopback_cfg, true)
+        .await
+        .expect("Pure Rust ServeManager native dry-run must succeed on 127.0.0.1");
+    assert_eq!(info.engine, "vllm");
+    assert_eq!(info.host, "127.0.0.1");
+    assert_eq!(info.port, 18090);
+    assert!(info.openai_url.contains("18090"));
+    assert!(
+        paths
+            .deployments
+            .join(format!("serve_{}.json", info.id))
+            .is_file(),
+        "ServeManager must persist serve_<id>.json"
+    );
+    assert!(
+        Path::new(&info.log_path).is_file(),
+        "ServeManager must create serve log file at {}",
+        info.log_path
+    );
+    assert!(
+        mgr.list_serves().iter().any(|s| s.id == info.id),
+        "ServeManager::list_serves must include active dry-run serve process"
+    );
+    let _ = mgr.stop_serve(&info.id);
+
+    // 3. Fail-closed bind security: non-loopback host rejected unless explicitly opted in.
+    let remote_opt_in = std::env::var("PANYAFORGE_ALLOW_REMOTE_BIND")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+    if !remote_opt_in {
+        let non_loopback = DeployConfig {
+            engine: DeployEngine::Vllm,
+            model_path: "Qwen/Qwen2.5-7B-Instruct".to_string(),
+            host: "0.0.0.0".to_string(),
+            port: 18091,
+            ..DeployConfig::default()
+        };
+        assert!(
+            mgr.start_serve(&paths, non_loopback, true).await.is_err(),
+            "ServeManager must refuse non-loopback 0.0.0.0 bind without explicit opt-in"
+        );
+    }
+
+    // 4. Reject invalid port (0) and empty model_path.
+    let bad_port = DeployConfig {
+        engine: DeployEngine::Vllm,
+        model_path: "Qwen/Qwen2.5-7B-Instruct".to_string(),
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        ..DeployConfig::default()
+    };
+    assert!(
+        mgr.start_serve(&paths, bad_port, true).await.is_err(),
+        "ServeManager must reject port 0"
+    );
+
+    let empty_model = DeployConfig {
+        engine: DeployEngine::Vllm,
+        model_path: "   ".to_string(),
+        host: "127.0.0.1".to_string(),
+        port: 18092,
+        ..DeployConfig::default()
+    };
+    assert!(
+        mgr.start_serve(&paths, empty_model, true).await.is_err(),
+        "ServeManager must reject empty model_path"
+    );
+
+    // 5. OpenAI health probe rejects empty and invalid URLs safely.
+    assert!(!ServeManager::probe_openai_health("").await);
+    assert!(!ServeManager::probe_openai_health("not-a-url").await);
 }

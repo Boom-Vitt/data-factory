@@ -25,6 +25,7 @@ pub mod rag;
 pub mod redact;
 pub mod search;
 pub mod server;
+pub mod sync_readme;
 pub mod trainer;
 pub mod types;
 pub mod ui;

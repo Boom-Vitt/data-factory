@@ -248,6 +248,15 @@ fn e2e_v03_paxa_local_ai_priority_and_mcp_capability_reporting() {
     assert_eq!(PAXA_DEFAULT_ASR_MODEL, "paxalabs/paxa-poopeyasr-50m");
     assert_eq!(PAXA_DEFAULT_FRAME_OCR_MODEL, "wayu-ai/wayu-paxa-ocr-zero");
 
+    // Pure Rust repository has zero Python bridge scripts; Tier-1 detection remains pure Rust.
+    assert!(
+        !Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("bridges")
+            .join("paxa_bridge.py")
+            .exists(),
+        "legacy bridges/paxa_bridge.py must not exist in Pure Rust repository"
+    );
+
     let tier1 = detect_tier1_media_tools();
     assert_eq!(tier1.paxa_asr_model, PAXA_DEFAULT_ASR_MODEL);
     assert_eq!(tier1.paxa_ocr_model, PAXA_DEFAULT_FRAME_OCR_MODEL);
