@@ -28,6 +28,7 @@ use panyaforge::preprocess;
 use panyaforge::profile;
 use panyaforge::search;
 use panyaforge::server;
+use panyaforge::sync_readme;
 use panyaforge::trainer::JobManager;
 use panyaforge::types::{
     DeployConfig, DeployEngine, EvalSample, FinetuneBackend, FinetuneConfig, FinetuneMethod,
@@ -454,6 +455,22 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+
+    /// Synchronize README.md and README.en.md with live Pure Rust codebase facts
+    SyncReadme {
+        /// Check whether README.md and README.en.md are up to date without modifying files
+        #[arg(long)]
+        check: bool,
+        /// Print introspected codebase facts as JSON and exit
+        #[arg(long)]
+        json: bool,
+        /// Print concise repository status summary and exit
+        #[arg(long)]
+        status: bool,
+        /// Repository root path (defaults to current repository root)
+        #[arg(long, value_name = "PATH")]
+        root: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -813,6 +830,12 @@ async fn main() -> Result<()> {
         }
         Commands::Doctor { json } => cmd_doctor(&paths, json),
         Commands::Update { check, json } => cmd_update(check, json).await,
+        Commands::SyncReadme {
+            check,
+            json,
+            status,
+            root,
+        } => sync_readme::run_cli(check, json, status, root.as_deref()),
     }
 }
 
@@ -2818,5 +2841,33 @@ mod tests {
             after, before,
             "cmd_doctor must create zero files or directories under the store root"
         );
+    }
+
+    #[test]
+    fn cli_parses_sync_readme_flags() {
+        let cli = Cli::try_parse_from([
+            "panyaforge",
+            "sync-readme",
+            "--check",
+            "--json",
+            "--status",
+            "--root",
+            "/tmp/panyaforge-repo",
+        ])
+        .expect("sync-readme flags should parse");
+        match cli.command.expect("subcommand") {
+            Commands::SyncReadme {
+                check,
+                json,
+                status,
+                root,
+            } => {
+                assert!(check);
+                assert!(json);
+                assert!(status);
+                assert_eq!(root, Some(PathBuf::from("/tmp/panyaforge-repo")));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 }
