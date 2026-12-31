@@ -5,7 +5,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Boom-Vitt/panyaforge.git"
+    "url": "git+https://github.com/Boom-Vitt/panyaforge.git"
   },
   "homepage": "https://github.com/Boom-Vitt/panyaforge#readme",
   "bugs": {
@@ -27,11 +27,12 @@
     "panyaforge"
   ],
   "bin": {
-    "panyaforge": "./bin/panyaforge.js"
+    "panyaforge": "bin/panyaforge.js"
   },
   "files": [
-    "bin/",
-    "scripts/",
+    "bin/panyaforge.js",
+    "scripts/binary.js",
+    "scripts/postinstall.js",
     "README.md",
     "README.en.md",
     "LICENSE"
