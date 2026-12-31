@@ -2762,7 +2762,7 @@ pub fn render_ssr_studio(
     };
     let _ = write!(
         body,
-        "<section class=\"kpi-grid\">\
+        "<section id=\"brain-telemetry-panel\" class=\"kpi-grid\">\
            <div class=\"kpi\"><div class=\"k-label\">{}</div><div class=\"k-val\">{}</div><div class=\"k-sub\">{sessions_sub} · {sources_sub}</div></div>\
            <div class=\"kpi\"><div class=\"k-label\">{}</div><div class=\"k-val\">{}</div><div class=\"k-sub\">pinned: {} · docs: {}</div></div>\
            <div class=\"kpi {health_cls}\"><div class=\"k-label\">{}</div><div class=\"k-val\">{} / 100</div><div class=\"k-sub\">grade {} · skills: {}</div></div>\

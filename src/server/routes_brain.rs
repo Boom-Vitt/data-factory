@@ -7304,6 +7304,8 @@ fn classify_scoped_error(err: anyhow::Error) -> ApiError {
     let lower = msg.to_ascii_lowercase();
     if is_forbidden_scope_error(&lower) {
         ApiError::forbidden(msg)
+    } else if lower.contains("invalid scope") || lower.contains("token scope") {
+        ApiError::bad_request(msg)
     } else {
         ApiError::internal(msg)
     }

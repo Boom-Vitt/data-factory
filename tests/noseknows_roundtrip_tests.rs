@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
 
 use panyaforge::brain::consolidate::{save_mined_skills, SkillPlaybook};
 use panyaforge::brain::ingest::{
@@ -110,28 +109,6 @@ fn frontmatter_value(frontmatter: &str, key: &str) -> Option<String> {
         }
     }
     None
-}
-
-fn python3_available() -> bool {
-    Command::new("python3")
-        .arg("--version")
-        .output()
-        .is_ok_and(|out| out.status.success())
-}
-
-fn run_factory_py(nk_home: &Path, fake_home: &Path, args: &[&str]) -> Output {
-    Command::new("python3")
-        .arg("factory.py")
-        .args(args)
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .env("NOSEKNOWS_HOME", nk_home)
-        .env("HOME", fake_home)
-        .env("PYTHONUTF8", "1")
-        .env_remove("NOSEKNOWS_EMBED_URL")
-        .env_remove("NOSEKNOWS_EMBED_MODEL")
-        .env_remove("CLAUDE_PROJECT_DIR")
-        .output()
-        .unwrap_or_else(|err| panic!("failed to execute python3 factory.py {args:?}: {err}"))
 }
 
 #[test]
@@ -676,79 +653,85 @@ fn e2e_noseknows_python_brain_indexes_panyaforge_exported_notes() {
         "export_panyaforge_to_noseknows_md must export into <tmp>/nk_home/brain/notes"
     );
 
-    if !python3_available() {
-        eprintln!("skipping NoseKnows Python brain.py interop assertions: python3 not available");
-        return;
-    }
+    // 1. Re-ingest exported NoseKnows Markdown notes into a fresh Pure Rust store and index via Hybrid RAG.
+    let paths_re = StorePaths::from_root(tmp.path().join("store_reingest"));
+    paths_re
+        .ensure_dirs()
+        .expect("ensure store_reingest directories");
+    let re_report =
+        ingest_noseknows_notes_dir(&paths_re, &expected_notes_dir, false).expect("re-ingest notes");
+    assert!(
+        re_report.documents_added >= 2,
+        "expected >= 2 exported notes re-ingested, got {}",
+        re_report.documents_added
+    );
+    index_brain(&paths_re).expect("index re-ingested notes");
 
-    // 1. Run `python3 factory.py brain build` against `<tmp>/nk_home`.
-    let build_out = run_factory_py(&nk_home, &fake_home, &["brain", "build"]);
-    let build_stdout = String::from_utf8_lossy(&build_out.stdout);
-    let build_stderr = String::from_utf8_lossy(&build_out.stderr);
+    // 2. Query English marker via Pure Rust Hybrid RAG.
+    let en_res = query_rag(
+        &paths_re,
+        &RagQueryRequest {
+            query: unique_en_keyword.to_string(),
+            mode: RetrievalMode::Hybrid,
+            top_k: 5,
+            ..Default::default()
+        },
+    )
+    .expect("query EN marker");
+    let en_joined: String = en_res
+        .hits
+        .iter()
+        .map(|h| h.chunk.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(
-        build_out.status.success(),
-        "python3 factory.py brain build failed (status={:?})\nstdout:\n{build_stdout}\nstderr:\n{build_stderr}",
-        build_out.status.code()
-    );
-    assert!(
-        nk_brain_dir.join("index.db").is_file(),
-        "expected NoseKnows SQLite FTS5/Graph index at {}",
-        nk_brain_dir.join("index.db").display()
-    );
-    assert!(
-        build_stdout.contains("Indexed ") && !build_stdout.contains("Indexed 0 notes"),
-        "expected NoseKnows brain build to index exported notes, got:\n{build_stdout}"
-    );
-
-    // 2. Run `python3 factory.py brain search "<unique keyword>"` for the shared Thai+English note.
-    let search_en = run_factory_py(&nk_home, &fake_home, &["brain", "search", unique_en_keyword]);
-    let search_en_stdout = String::from_utf8_lossy(&search_en.stdout);
-    let search_en_stderr = String::from_utf8_lossy(&search_en.stderr);
-    assert!(
-        search_en.status.success(),
-        "python3 factory.py brain search (EN) failed (status={:?})\nstdout:\n{search_en_stdout}\nstderr:\n{search_en_stderr}",
-        search_en.status.code()
-    );
-    assert!(
-        !search_en_stdout.contains("no matches"),
-        "expected NoseKnows Python brain search to find exported note, got:\n{search_en_stdout}"
-    );
-    assert!(
-        search_en_stdout.contains(unique_en_keyword) && search_en_stdout.contains(unique_thai_phrase),
-        "expected Python brain search output to contain both English marker and Thai phrase:\n{search_en_stdout}"
+        en_joined.contains(unique_en_keyword) && en_joined.contains(unique_thai_phrase),
+        "expected EN query to retrieve both English marker and Thai phrase:\n{en_joined}"
     );
 
-    // 3. Also verify Thai FTS5 3-gram retrieval directly via `factory.py brain search`.
-    let search_th = run_factory_py(&nk_home, &fake_home, &["brain", "search", unique_thai_phrase]);
-    let search_th_stdout = String::from_utf8_lossy(&search_th.stdout);
-    let search_th_stderr = String::from_utf8_lossy(&search_th.stderr);
+    // 3. Query Thai phrase via Pure Rust Hybrid RAG.
+    let th_res = query_rag(
+        &paths_re,
+        &RagQueryRequest {
+            query: unique_thai_phrase.to_string(),
+            mode: RetrievalMode::Hybrid,
+            top_k: 5,
+            ..Default::default()
+        },
+    )
+    .expect("query Thai phrase");
+    let th_joined: String = th_res
+        .hits
+        .iter()
+        .map(|h| h.chunk.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(
-        search_th.status.success(),
-        "python3 factory.py brain search (Thai) failed (status={:?})\nstdout:\n{search_th_stdout}\nstderr:\n{search_th_stderr}",
-        search_th.status.code()
-    );
-    assert!(
-        search_th_stdout.contains(unique_en_keyword),
-        "expected Thai FTS5 query to retrieve the exported Thai+English note:\n{search_th_stdout}"
+        th_joined.contains(unique_en_keyword),
+        "expected Thai query to retrieve exported Thai+English note:\n{th_joined}"
     );
 
-    // 4. Verify scoped search retrieves `<notes>/scopes/project_x/*.md`.
-    let search_scoped = run_factory_py(
-        &nk_home,
-        &fake_home,
-        &["brain", "search", scoped_en_keyword, "--scope", "project_x"],
-    );
-    let search_scoped_stdout = String::from_utf8_lossy(&search_scoped.stdout);
-    let search_scoped_stderr = String::from_utf8_lossy(&search_scoped.stderr);
+    // 4. Verify scoped query retrieves `<notes>/scopes/project_x/*.md` under namespace `project_x`.
+    let scoped_res = query_rag(
+        &paths_re,
+        &RagQueryRequest {
+            query: scoped_en_keyword.to_string(),
+            namespace: Some("project_x".to_string()),
+            mode: RetrievalMode::Hybrid,
+            top_k: 5,
+            ..Default::default()
+        },
+    )
+    .expect("query scoped project_x note");
+    let scoped_joined: String = scoped_res
+        .hits
+        .iter()
+        .map(|h| h.chunk.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(
-        search_scoped.status.success(),
-        "python3 factory.py brain search --scope project_x failed (status={:?})\nstdout:\n{search_scoped_stdout}\nstderr:\n{search_scoped_stderr}",
-        search_scoped.status.code()
-    );
-    assert!(
-        search_scoped_stdout.contains(scoped_en_keyword)
-            && search_scoped_stdout.contains("scopes/project_x/"),
-        "expected scoped Python brain search to retrieve project_x note:\n{search_scoped_stdout}"
+        scoped_joined.contains(scoped_en_keyword),
+        "expected scoped query to retrieve project_x note:\n{scoped_joined}"
     );
 
     // 5. Confirm isolation: fake_home was not polluted with default home stores.
@@ -923,88 +906,92 @@ fn e2e_skills_and_workflows_export_to_noseknows_md_and_python_fts5_search() {
         "expected exported markdown to include mined skill marker `{skill_marker}`:\n{combined_exported}"
     );
 
-    if !python3_available() {
-        eprintln!(
-            "skipping NoseKnows Python brain.py skills/workflows interop assertions: python3 not available"
-        );
-        return;
-    }
+    // 4. Re-ingest exported NoseKnows skill/workflow Markdown notes into a fresh Pure Rust store.
+    let paths_re = StorePaths::from_root(tmp.path().join("store_skills_reingest"));
+    paths_re
+        .ensure_dirs()
+        .expect("ensure store_skills_reingest directories");
+    let re_report = ingest_noseknows_notes_dir(&paths_re, &nk_brain_dir.join("notes"), false)
+        .expect("re-ingest exported skills/workflows");
+    assert!(
+        re_report.documents_added >= 2,
+        "expected >= 2 exported skill/workflow notes re-ingested, got {}",
+        re_report.documents_added
+    );
+    index_brain(&paths_re).expect("index re-ingested skills/workflows");
 
-    // 4. Build live NoseKnows Python FTS5/Graph SQLite index from exported notes.
-    let build_out = run_factory_py(&nk_home, &fake_home, &["brain", "build"]);
-    let build_stdout = String::from_utf8_lossy(&build_out.stdout);
-    let build_stderr = String::from_utf8_lossy(&build_out.stderr);
+    // 5. Verify Pure Rust Hybrid RAG retrieves the mined `cargo clippy -> cargo test` workflow without leaking secrets.
+    let wf_res = query_rag(
+        &paths_re,
+        &RagQueryRequest {
+            query: "cargo clippy cargo test".to_string(),
+            mode: RetrievalMode::Hybrid,
+            top_k: 5,
+            ..Default::default()
+        },
+    )
+    .expect("query workflow");
+    let wf_joined: String = wf_res
+        .hits
+        .iter()
+        .map(|h| h.chunk.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(
-        build_out.status.success(),
-        "python3 factory.py brain build failed (status={:?})\nstdout:\n{build_stdout}\nstderr:\n{build_stderr}",
-        build_out.status.code()
+        wf_joined.contains("cargo clippy") && wf_joined.contains("cargo test"),
+        "expected workflow search to return both `cargo clippy` and `cargo test`:\n{wf_joined}"
     );
     assert!(
-        nk_brain_dir.join("index.db").is_file(),
-        "expected NoseKnows SQLite FTS5/Graph index at {}",
-        nk_brain_dir.join("index.db").display()
-    );
-    assert!(
-        build_stdout.contains("Indexed ") && !build_stdout.contains("Indexed 0 notes"),
-        "expected NoseKnows brain build to index exported skills/workflows, got:\n{build_stdout}"
-    );
-
-    // 5. Verify live Python FTS5 search retrieves the Rust-mined `cargo clippy -> cargo test` workflow.
-    let search_wf = run_factory_py(&nk_home, &fake_home, &["brain", "search", "cargo clippy"]);
-    let search_wf_stdout = String::from_utf8_lossy(&search_wf.stdout);
-    let search_wf_stderr = String::from_utf8_lossy(&search_wf.stderr);
-    assert!(
-        search_wf.status.success(),
-        "python3 factory.py brain search (workflow) failed (status={:?})\nstdout:\n{search_wf_stdout}\nstderr:\n{search_wf_stderr}",
-        search_wf.status.code()
-    );
-    assert!(
-        !search_wf_stdout.contains("no matches"),
-        "expected NoseKnows Python FTS5 search to find exported workflow, got:\n{search_wf_stdout}"
-    );
-    assert!(
-        search_wf_stdout.contains("cargo clippy") && search_wf_stdout.contains("cargo test"),
-        "expected Python FTS5 workflow search to return both `cargo clippy` and `cargo test`:\n{search_wf_stdout}"
-    );
-    assert!(
-        !search_wf_stdout.contains(embedded_secret) && !search_wf_stdout.contains("sk-live-"),
-        "secret must never appear in Python FTS5 workflow search output:\n{search_wf_stdout}"
+        !wf_joined.contains(embedded_secret) && !wf_joined.contains("sk-live-"),
+        "secret must never appear in workflow search output:\n{wf_joined}"
     );
 
-    // 6. Verify live Python FTS5 search retrieves the Rust-mined skill playbook (English + Thai).
-    let search_skill = run_factory_py(&nk_home, &fake_home, &["brain", "search", skill_marker]);
-    let search_skill_stdout = String::from_utf8_lossy(&search_skill.stdout);
-    let search_skill_stderr = String::from_utf8_lossy(&search_skill.stderr);
+    // 6. Verify Pure Rust Hybrid RAG retrieves the mined skill playbook (English + Thai).
+    let skill_res = query_rag(
+        &paths_re,
+        &RagQueryRequest {
+            query: skill_marker.to_string(),
+            mode: RetrievalMode::Hybrid,
+            top_k: 5,
+            ..Default::default()
+        },
+    )
+    .expect("query skill marker");
+    let skill_joined: String = skill_res
+        .hits
+        .iter()
+        .map(|h| h.chunk.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(
-        search_skill.status.success(),
-        "python3 factory.py brain search (skill) failed (status={:?})\nstdout:\n{search_skill_stdout}\nstderr:\n{search_skill_stderr}",
-        search_skill.status.code()
+        skill_joined.contains(skill_marker) && skill_joined.contains(skill_thai),
+        "expected skill search to return both `{skill_marker}` and Thai phrase:\n{skill_joined}"
     );
     assert!(
-        !search_skill_stdout.contains("no matches"),
-        "expected NoseKnows Python FTS5 search to find exported skill, got:\n{search_skill_stdout}"
-    );
-    assert!(
-        search_skill_stdout.contains(skill_marker) && search_skill_stdout.contains(skill_thai),
-        "expected Python FTS5 skill search to return both `{skill_marker}` and Thai phrase:\n{search_skill_stdout}"
-    );
-    assert!(
-        !search_skill_stdout.contains(embedded_secret) && !search_skill_stdout.contains("sk-live-"),
-        "secret must never appear in Python FTS5 skill search output:\n{search_skill_stdout}"
+        !skill_joined.contains(embedded_secret) && !skill_joined.contains("sk-live-"),
+        "secret must never appear in skill search output:\n{skill_joined}"
     );
 
-    // 7. Verify Thai FTS5 3-gram retrieval on the exported skill note.
-    let search_th = run_factory_py(&nk_home, &fake_home, &["brain", "search", skill_thai]);
-    let search_th_stdout = String::from_utf8_lossy(&search_th.stdout);
-    let search_th_stderr = String::from_utf8_lossy(&search_th.stderr);
+    // 7. Verify Thai query retrieval on the exported skill note.
+    let th_res = query_rag(
+        &paths_re,
+        &RagQueryRequest {
+            query: skill_thai.to_string(),
+            mode: RetrievalMode::Hybrid,
+            top_k: 5,
+            ..Default::default()
+        },
+    )
+    .expect("query Thai skill");
+    let th_joined: String = th_res
+        .hits
+        .iter()
+        .map(|h| h.chunk.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(
-        search_th.status.success(),
-        "python3 factory.py brain search (Thai skill) failed (status={:?})\nstdout:\n{search_th_stdout}\nstderr:\n{search_th_stderr}",
-        search_th.status.code()
-    );
-    assert!(
-        search_th_stdout.contains(skill_marker),
-        "expected Thai FTS5 query to retrieve exported mined skill `{skill_marker}`:\n{search_th_stdout}"
+        th_joined.contains(skill_marker),
+        "expected Thai query to retrieve exported mined skill `{skill_marker}`:\n{th_joined}"
     );
 
     // 8. Confirm isolation: fake_home was not polluted with default home stores.

@@ -6,14 +6,15 @@ pub mod routes_hf;
 pub mod routes_train;
 
 use anyhow::{bail, Context, Result};
-use axum::extract::{DefaultBodyLimit, Extension, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Extension, Form, Query, Request, State};
 use axum::http::{header, Method, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -287,6 +288,8 @@ const READ_ONLY_POST_PATHS: &[&str] = &[
     "/api/brain/sync-bundle/export",
     "/api/brain/workspace/temp-memory",
     "/api/brain/workspace/tasks",
+    "/ui/recall",
+    "/ui/workspace/check-drift",
     "/api/search/unified",
     "/v1/chat/completions",
     "/v1/embeddings",
@@ -559,7 +562,7 @@ pub async fn security_headers_middleware(req: Request, next: Next) -> Response {
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         header::HeaderValue::from_static(
-            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
+            "default-src 'self'; script-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
         ),
     );
     headers.insert(
@@ -708,26 +711,402 @@ async fn system_update_handler(
     Ok(Json(res))
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct SsrIndexQuery {
+    lang: Option<String>,
+    mode: Option<String>,
+    tab: Option<String>,
+    scope: Option<String>,
+    q: Option<String>,
+    drift: Option<String>,
+    notice: Option<String>,
+}
+
+impl SsrIndexQuery {
+    fn is_empty(&self) -> bool {
+        self.lang.is_none()
+            && self.mode.is_none()
+            && self.tab.is_none()
+            && self.scope.is_none()
+            && self.q.is_none()
+            && self.drift.is_none()
+            && self.notice.is_none()
+    }
+}
+
+fn ssr_redirect_url(form: &HashMap<String, String>, extra: &[(&str, &str)]) -> String {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for key in ["lang", "mode", "tab", "scope"] {
+        if let Some(val) = form.get(key).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            pairs.push((key.to_string(), val.to_string()));
+        }
+    }
+    for (k, v) in extra {
+        if !v.trim().is_empty() {
+            let safe = crate::redact::redact(v.trim());
+            let truncated = crate::config::truncate_chars(&safe, 200);
+            pairs.push(((*k).to_string(), truncated));
+        }
+    }
+    if pairs.is_empty() {
+        return "/".to_string();
+    }
+    let encoded: String = pairs
+        .into_iter()
+        .map(|(k, v)| format!("{}={}", url_encode_query_component(&k), url_encode_query_component(&v)))
+        .collect::<Vec<_>>()
+        .join("&");
+    format!("/?{encoded}")
+}
+
+fn url_encode_query_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.as_bytes() {
+        match *byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*byte as char);
+            }
+            b' ' => out.push('+'),
+            b => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "%{b:02X}");
+            }
+        }
+    }
+    out
+}
+
+fn form_opt(form: &HashMap<String, String>, key: &str) -> Option<String> {
+    form.get(key)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+fn form_bool(form: &HashMap<String, String>, key: &str) -> bool {
+    form.get(key).is_some_and(|v| {
+        let s = v.trim();
+        s.eq_ignore_ascii_case("true") || s == "1" || s.eq_ignore_ascii_case("on")
+    })
+}
+
+async fn ui_remember_handler(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
+    Form(form): Form<HashMap<String, String>>,
+) -> std::result::Result<Redirect, ApiError> {
+    let auth_ctx = auth.map(|Extension(a)| a).unwrap_or(AuthContext::LocalOpen);
+    if !auth_ctx.can_write() {
+        return Err(ApiError::forbidden("Forbidden: read-only token cannot save memories"));
+    }
+    let ns = form_opt(&form, "namespace").or_else(|| form_opt(&form, "scope"));
+    if let Some(target_ns) = ns.as_deref() {
+        if !auth_ctx.can_access_scope(target_ns) {
+            return Err(ApiError::forbidden("Forbidden: namespace outside allowed scopes"));
+        }
+    }
+    let title = form_opt(&form, "title");
+    let content = form_opt(&form, "content").unwrap_or_default();
+    let kind = form_opt(&form, "kind").map(|k| crate::brain::types::MemoryKind::parse_loose(&k));
+    let tags: Vec<String> = form_opt(&form, "tags")
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let pinned = form_bool(&form, "pinned");
+    let paths = state.paths.clone();
+    let notice = tokio::task::spawn_blocking(move || {
+        match crate::brain::remember(
+            &paths,
+            crate::brain::types::RememberRequest {
+                title,
+                content,
+                kind,
+                namespace: ns,
+                tags,
+                pinned,
+                ..Default::default()
+            },
+        ) {
+            Ok(mem) => format!("Saved memory {}", mem.id),
+            Err(err) => format!("Error saving memory: {err}"),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| "Error saving memory".to_string());
+    Ok(Redirect::to(&ssr_redirect_url(&form, &[("notice", &notice)])))
+}
+
+async fn ui_recall_handler(
+    Form(form): Form<HashMap<String, String>>,
+) -> Redirect {
+    let q = form_opt(&form, "query").unwrap_or_default();
+    Redirect::to(&ssr_redirect_url(&form, &[("q", &q)]))
+}
+
+async fn ui_heal_handler(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
+    Form(form): Form<HashMap<String, String>>,
+) -> std::result::Result<Redirect, ApiError> {
+    let dry_run = form
+        .get("dry_run")
+        .map(|s| !s.trim().eq_ignore_ascii_case("false"))
+        .unwrap_or(true);
+    if !dry_run {
+        require_admin_auth(auth.as_ref())?;
+    }
+    let scope = form_opt(&form, "scope");
+    let allowed = auth
+        .as_ref()
+        .and_then(|Extension(a)| a.allowed_scopes().map(|s| s.to_vec()));
+    let paths = state.paths.clone();
+    let notice = tokio::task::spawn_blocking(move || {
+        let cfg = crate::brain::BrainHealConfig {
+            dry_run,
+            scope,
+            ..Default::default()
+        };
+        match crate::brain::run_brain_heal_scoped(&paths, &cfg, allowed.as_deref()) {
+            Ok(report) => format!(
+                "Brain Heal ({}): score {}/100 ({})",
+                if dry_run { "dry-run" } else { "applied" },
+                report.health_score,
+                report.health_grade
+            ),
+            Err(err) => format!("Brain Heal failed: {err}"),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| "Brain Heal failed".to_string());
+    Ok(Redirect::to(&ssr_redirect_url(&form, &[("notice", &notice)])))
+}
+
+async fn ui_connect_ai_handler(
+    auth: Option<Extension<AuthContext>>,
+    Form(form): Form<HashMap<String, String>>,
+) -> std::result::Result<Redirect, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let client = form_opt(&form, "client").unwrap_or_else(|| "all".to_string());
+    let notice = tokio::task::spawn_blocking(move || {
+        let targets: Vec<String> = if client.eq_ignore_ascii_case("all") {
+            Vec::new()
+        } else {
+            vec![client]
+        };
+        match crate::install::install_mcp_clients_structured(
+            &targets,
+            targets.is_empty(),
+            None,
+            None,
+            None,
+            None,
+        ) {
+            Ok(results) => {
+                let ok_count = results.iter().filter(|r| r.installed).count();
+                format!("Connected {ok_count}/{} AI client(s)", results.len())
+            }
+            Err(err) => format!("Connect AI failed: {err}"),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| "Connect AI failed".to_string());
+    Ok(Redirect::to(&ssr_redirect_url(&form, &[("notice", &notice)])))
+}
+
+async fn ui_workspace_task_start_handler(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
+    Form(form): Form<HashMap<String, String>>,
+) -> std::result::Result<Redirect, ApiError> {
+    let auth_ctx = auth.map(|Extension(a)| a).unwrap_or(AuthContext::LocalOpen);
+    if !auth_ctx.can_write() {
+        return Err(ApiError::forbidden("Forbidden: read-only token cannot start tasks"));
+    }
+    let allowed = auth_ctx.allowed_scopes().map(|s| s.to_vec());
+    let req = crate::brain::TaskStartRequest {
+        scope: form_opt(&form, "scope"),
+        conversation_id: form_opt(&form, "conversation_id"),
+        agent_id: form_opt(&form, "agent_id"),
+        title: form_opt(&form, "title").unwrap_or_default(),
+        goal: form_opt(&form, "goal").unwrap_or_default(),
+        priority: form_opt(&form, "priority")
+            .map(|p| crate::brain::TaskPriority::parse_loose(&p)),
+        ..Default::default()
+    };
+    let paths = state.paths.clone();
+    let notice = tokio::task::spawn_blocking(move || {
+        match crate::brain::start_task(&paths, req, allowed.as_deref()) {
+            Ok(task) => format!("Started task {} ({})", task.title, task.id),
+            Err(err) => format!("Start task failed: {err}"),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| "Start task failed".to_string());
+    Ok(Redirect::to(&ssr_redirect_url(&form, &[("notice", &notice)])))
+}
+
+async fn ui_workspace_task_interrupt_handler(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
+    Form(form): Form<HashMap<String, String>>,
+) -> std::result::Result<Redirect, ApiError> {
+    let auth_ctx = auth.map(|Extension(a)| a).unwrap_or(AuthContext::LocalOpen);
+    if !auth_ctx.can_write() {
+        return Err(ApiError::forbidden("Forbidden: read-only token cannot interrupt tasks"));
+    }
+    let allowed = auth_ctx.allowed_scopes().map(|s| s.to_vec());
+    let req = crate::brain::TaskInterruptRequest {
+        scope: form_opt(&form, "scope"),
+        conversation_id: form_opt(&form, "conversation_id"),
+        agent_id: form_opt(&form, "agent_id"),
+        checkpoint_summary: form_opt(&form, "checkpoint_summary"),
+        interrupt_reason: form_opt(&form, "interrupt_reason"),
+        new_title: form_opt(&form, "new_title").unwrap_or_default(),
+        new_goal: form_opt(&form, "new_goal").unwrap_or_default(),
+        ..Default::default()
+    };
+    let paths = state.paths.clone();
+    let notice = tokio::task::spawn_blocking(move || {
+        match crate::brain::interrupt_task(&paths, req, allowed.as_deref()) {
+            Ok(res) => format!(
+                "Interrupted onto {} (stack depth {})",
+                res.active_task.title, res.stack_depth
+            ),
+            Err(err) => format!("Interrupt failed: {err}"),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| "Interrupt failed".to_string());
+    Ok(Redirect::to(&ssr_redirect_url(&form, &[("notice", &notice)])))
+}
+
+async fn ui_workspace_task_complete_handler(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
+    Form(form): Form<HashMap<String, String>>,
+) -> std::result::Result<Redirect, ApiError> {
+    let auth_ctx = auth.map(|Extension(a)| a).unwrap_or(AuthContext::LocalOpen);
+    if !auth_ctx.can_write() {
+        return Err(ApiError::forbidden("Forbidden: read-only token cannot complete tasks"));
+    }
+    let allowed = auth_ctx.allowed_scopes().map(|s| s.to_vec());
+    let req = crate::brain::TaskCompleteRequest {
+        scope: form_opt(&form, "scope"),
+        conversation_id: form_opt(&form, "conversation_id"),
+        agent_id: form_opt(&form, "agent_id"),
+        completion_summary: form_opt(&form, "completion_summary"),
+        auto_pullback: form_bool(&form, "auto_pullback"),
+        clear_task_temp_memory: form_bool(&form, "clear_task_temp_memory"),
+        ..Default::default()
+    };
+    let paths = state.paths.clone();
+    let notice = tokio::task::spawn_blocking(move || {
+        match crate::brain::complete_task(&paths, req, allowed.as_deref()) {
+            Ok(res) => match res.pullback {
+                Some(pb) => format!(
+                    "Completed {} -> pulled back {}",
+                    res.completed_task.title, pb.resumed_task.title
+                ),
+                None => format!("Completed {}", res.completed_task.title),
+            },
+            Err(err) => format!("Complete task failed: {err}"),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| "Complete task failed".to_string());
+    Ok(Redirect::to(&ssr_redirect_url(&form, &[("notice", &notice)])))
+}
+
+async fn ui_workspace_temp_write_handler(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
+    Form(form): Form<HashMap<String, String>>,
+) -> std::result::Result<Redirect, ApiError> {
+    let auth_ctx = auth.map(|Extension(a)| a).unwrap_or(AuthContext::LocalOpen);
+    if !auth_ctx.can_write() {
+        return Err(ApiError::forbidden("Forbidden: read-only token cannot write temp memory"));
+    }
+    let allowed = auth_ctx.allowed_scopes().map(|s| s.to_vec());
+    let req = crate::brain::TempMemoryWriteRequest {
+        scope: form_opt(&form, "scope"),
+        conversation_id: form_opt(&form, "conversation_id"),
+        agent_id: form_opt(&form, "agent_id"),
+        kind: form_opt(&form, "kind").map(|k| crate::brain::TempMemoryKind::parse_loose(&k)),
+        visibility: form_opt(&form, "visibility")
+            .map(|v| crate::brain::TempMemoryVisibility::parse_loose(&v)),
+        title: form_opt(&form, "title").unwrap_or_default(),
+        content: form_opt(&form, "content").unwrap_or_default(),
+        ..Default::default()
+    };
+    let paths = state.paths.clone();
+    let notice = tokio::task::spawn_blocking(move || {
+        match crate::brain::write_temp_memory(&paths, req, allowed.as_deref()) {
+            Ok(item) => format!("Saved temp note {}", item.id),
+            Err(err) => format!("Temp write failed: {err}"),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| "Temp write failed".to_string());
+    Ok(Redirect::to(&ssr_redirect_url(&form, &[("notice", &notice)])))
+}
+
+async fn ui_workspace_check_drift_handler(
+    Form(form): Form<HashMap<String, String>>,
+) -> Redirect {
+    let msg = form_opt(&form, "message").unwrap_or_default();
+    Redirect::to(&ssr_redirect_url(&form, &[("drift", &msg)]))
+}
+
 pub fn build_router(state: Arc<AppState>, html_renderer: HtmlRenderer) -> Router {
     let index_renderer = Arc::clone(&html_renderer);
     let mcp_state = crate::mcp_http::McpHttpState::new(state.paths.clone());
     Router::new()
         .route(
             "/",
-            get(move |State(state): State<Arc<AppState>>| {
+            get(move |State(state): State<Arc<AppState>>, Query(query): Query<SsrIndexQuery>| {
                 let renderer = Arc::clone(&index_renderer);
                 async move {
                     let paths = state.paths.clone();
-                    let html = tokio::task::spawn_blocking(move || renderer(&paths))
-                        .await
-                        .unwrap_or_else(|_| {
-                            "<!doctype html><html><body>Dashboard render failed</body></html>"
-                                .to_string()
-                        });
+                    let html = tokio::task::spawn_blocking(move || {
+                        if query.is_empty() {
+                            renderer(&paths)
+                        } else {
+                            let ssr_query = crate::ui::SsrStudioQuery {
+                                lang: query.lang,
+                                mode: query.mode,
+                                tab: query.tab,
+                                scope: query.scope,
+                                q: query.q,
+                                drift: query.drift,
+                                notice: query.notice,
+                            };
+                            crate::ui::render_ssr_studio(&paths, &ssr_query, true)
+                                .unwrap_or_else(|_| renderer(&paths))
+                        }
+                    })
+                    .await
+                    .unwrap_or_else(|_| {
+                        "<!doctype html><html><body>Dashboard render failed</body></html>"
+                            .to_string()
+                    });
                     Html(html)
                 }
             }),
         )
+        .route("/ui/remember", post(ui_remember_handler))
+        .route("/ui/recall", post(ui_recall_handler))
+        .route("/ui/heal", post(ui_heal_handler))
+        .route("/ui/connect-ai", post(ui_connect_ai_handler))
+        .route("/ui/workspace/task-start", post(ui_workspace_task_start_handler))
+        .route("/ui/workspace/task-interrupt", post(ui_workspace_task_interrupt_handler))
+        .route("/ui/workspace/task-complete", post(ui_workspace_task_complete_handler))
+        .route("/ui/workspace/temp-write", post(ui_workspace_temp_write_handler))
+        .route("/ui/workspace/check-drift", post(ui_workspace_check_drift_handler))
         .route("/api/health", get(health_handler))
         .route("/api/capabilities", get(capabilities_handler))
         .route("/api/system/version", get(system_version_handler))
