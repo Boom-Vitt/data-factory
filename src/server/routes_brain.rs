@@ -26,10 +26,20 @@ use crate::brain::types::{
     BrainIngestConfig, BrainIngestReport, BrainOverviewExtended, BrainProxyChatRequest,
     EmbeddingConfig, EntityType, GraphBuildReport, GraphCommunity, GraphPathResult,
     GraphQueryRequest, GraphQueryResponse, IdeaStatus, KnowledgeGraphSnapshot, MemoryItem,
-    RagEvalCase, RagEvalReport, RagIndexStats, RagQueryRequest, RagQueryResponse, RecallQuery,
-    RememberRequest, RetrievalMode,
+    MemoryKind, RagEvalCase, RagEvalReport, RagIndexStats, RagQueryRequest, RagQueryResponse,
+    RecallQuery, RememberRequest, RetrievalMode,
 };
 use crate::brain::workflows::{detect_knowledge_gaps_scoped, mine_recurring_workflows_scoped};
+use crate::brain::workspace::{
+    check_topic_drift_scoped, checkpoint_task, clear_temp_memories, complete_agent, complete_task,
+    get_task_stack_scoped, interrupt_task, promote_temp_memory, read_temp_memories_scoped,
+    register_agent, resume_task, start_task, workspace_overview_scoped, write_temp_memory,
+    AgentCompleteRequest, AgentRegisterRequest, AgentStatus, TaskCheckpointRequest,
+    TaskCompleteRequest, TaskInterruptRequest, TaskPriority, TaskResumeRequest, TaskStartRequest,
+    TaskStep, TempMemoryClearRequest, TempMemoryKind, TempMemoryPromoteRequest,
+    TempMemoryReadQuery, TempMemoryVisibility, TempMemoryWriteRequest, TopicDriftRequest,
+    WorkspaceOverview,
+};
 use crate::brain::{
     BlackboardEntry, BlackboardPostRequest, ConsolidationConfig, ConsolidationReport,
     NoseKnowsExportConfig, NoseKnowsExportReport, WatchConfig, WatchState, WatchSyncReport,
@@ -346,6 +356,20 @@ where
         .route("/api/brain/telemetry", get(get_brain_telemetry))
         .route("/api/brain/heal", post(post_brain_heal))
         .route("/api/brain/sync/delta", post(post_sync_delta))
+        // Multi-Agent Workspace, Ephemeral Temp Memory & Interruptible Task Stack
+        .route("/api/brain/workspace", get(get_brain_workspace))
+        .route(
+            "/api/brain/workspace/agents",
+            post(post_brain_workspace_agents),
+        )
+        .route(
+            "/api/brain/workspace/temp-memory",
+            post(post_brain_workspace_temp_memory),
+        )
+        .route(
+            "/api/brain/workspace/tasks",
+            post(post_brain_workspace_tasks),
+        )
         .route("/api/rag/budget-pack", post(post_rag_budget_pack))
         // Phase 34: RAG Answer Groundedness & Claim Verifier
         .route("/api/rag/verify-answer", post(post_rag_verify_answer))
@@ -4913,6 +4937,806 @@ async fn post_sync_delta(
     }
 }
 
+// --- Multi-Agent Workspace, Temp Memory & Interruptible Task Stack ----------
+
+#[derive(Debug, Default, Deserialize)]
+struct BrainWorkspaceQuery {
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    namespace: Option<String>,
+    #[serde(default)]
+    conversation_id: Option<String>,
+}
+
+async fn get_brain_workspace(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Query(q): Query<BrainWorkspaceQuery>,
+) -> Result<Json<WorkspaceOverview>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let raw_scope = q.scope.as_deref().or(q.namespace.as_deref());
+    let scope = validate_optional_namespace_field(raw_scope, "scope")?;
+    let conversation_id = validate_optional_single_line_field(
+        q.conversation_id.as_deref(),
+        MAX_ID_LEN,
+        "conversation_id",
+    )?;
+    require_guest_scope_access(auth.as_ref(), scope.as_deref())?;
+
+    let overview = run_blocking(move || {
+        workspace_overview_scoped(
+            &paths,
+            scope.as_deref(),
+            conversation_id.as_deref(),
+            allowed_scopes.as_deref(),
+        )
+        .map_err(classify_workspace_error)
+    })
+    .await?;
+
+    Ok(Json(overview))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WorkspaceAgentsHttpRequest {
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    namespace: Option<String>,
+    #[serde(default)]
+    conversation_id: Option<String>,
+    #[serde(default)]
+    agent_id: Option<String>,
+    #[serde(default)]
+    parent_agent_id: Option<String>,
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default)]
+    worktree: Option<String>,
+    #[serde(default)]
+    owned_paths: Vec<String>,
+    #[serde(default)]
+    ttl_minutes: Option<u32>,
+    #[serde(default)]
+    handoff_summary: Option<String>,
+    #[serde(default)]
+    status: Option<AgentStatus>,
+    #[serde(default)]
+    transfer_temp_to_parent: Option<bool>,
+    #[serde(default)]
+    promote_temp_ids: Vec<String>,
+}
+
+async fn post_brain_workspace_agents(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    require_write_auth(auth.as_ref())?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let req: WorkspaceAgentsHttpRequest = parse_optional_json(&body)?;
+    let action = req
+        .action
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ApiError::bad_request(
+                "action is required for /api/brain/workspace/agents; valid values: register, complete",
+            )
+        })?;
+    let raw_scope = req.scope.as_deref().or(req.namespace.as_deref());
+    let scope = validate_optional_namespace_field(raw_scope, "scope")?;
+    require_guest_scope_access(auth.as_ref(), scope.as_deref())?;
+
+    match action.as_str() {
+        "register" => {
+            require_guest_scope_access(auth.as_ref(), Some(scope.as_deref().unwrap_or("default")))?;
+            let agent_id = req
+                .agent_id
+                .as_deref()
+                .ok_or_else(|| ApiError::bad_request("agent_id is required for action='register'"))?;
+            validate_single_line_field(agent_id, MAX_ID_LEN, "agent_id")?;
+            let agent_id = agent_id.trim().to_string();
+            if agent_id.is_empty() {
+                return Err(ApiError::bad_request("agent_id must not be empty"));
+            }
+            let conversation_id = validate_optional_single_line_field(
+                req.conversation_id.as_deref(),
+                MAX_ID_LEN,
+                "conversation_id",
+            )?;
+            let parent_agent_id = validate_optional_single_line_field(
+                req.parent_agent_id.as_deref(),
+                MAX_ID_LEN,
+                "parent_agent_id",
+            )?;
+            let role = validate_optional_single_line_field(
+                req.role.as_deref(),
+                MAX_SHORT_TEXT_LEN,
+                "role",
+            )?;
+            let worktree = validate_optional_single_line_field(
+                req.worktree.as_deref(),
+                MAX_EXPORT_DIR_LEN,
+                "worktree",
+            )?;
+            for owned in &req.owned_paths {
+                validate_single_line_field(owned, MAX_EXPORT_DIR_LEN, "owned_paths")?;
+            }
+            let register_req = AgentRegisterRequest {
+                scope,
+                conversation_id,
+                agent_id,
+                parent_agent_id,
+                role,
+                worktree,
+                owned_paths: req.owned_paths,
+                ttl_minutes: req.ttl_minutes,
+            };
+            let result = run_blocking(move || {
+                register_agent(&paths, register_req, allowed_scopes.as_deref())
+                    .map_err(classify_workspace_error)
+            })
+            .await?;
+            Ok(Json(json!({
+                "ok": true,
+                "action": "register",
+                "agent": result.agent,
+                "ownership_conflicts": result.ownership_conflicts,
+            })))
+        }
+        "complete" => {
+            let agent_id = req
+                .agent_id
+                .as_deref()
+                .ok_or_else(|| ApiError::bad_request("agent_id is required for action='complete'"))?;
+            validate_single_line_field(agent_id, MAX_ID_LEN, "agent_id")?;
+            let agent_id = agent_id.trim().to_string();
+            if agent_id.is_empty() {
+                return Err(ApiError::bad_request("agent_id must not be empty"));
+            }
+            let handoff_summary = validate_optional_text_field(
+                req.handoff_summary.as_deref(),
+                MAX_CONTENT_LEN,
+                "handoff_summary",
+            )?;
+            if req.promote_temp_ids.len() > MAX_TAGS {
+                return Err(ApiError::bad_request(format!(
+                    "promote_temp_ids exceeds maximum of {MAX_TAGS} entries"
+                )));
+            }
+            for tid in &req.promote_temp_ids {
+                validate_single_line_field(tid, MAX_ID_LEN, "promote_temp_ids")?;
+            }
+            let complete_req = AgentCompleteRequest {
+                scope,
+                agent_id,
+                handoff_summary,
+                status: req.status,
+                transfer_temp_to_parent: req.transfer_temp_to_parent.unwrap_or(false),
+                promote_temp_ids: req.promote_temp_ids,
+            };
+            let result = run_blocking(move || {
+                complete_agent(&paths, complete_req, allowed_scopes.as_deref())
+                    .map_err(classify_workspace_error)
+            })
+            .await?;
+            Ok(Json(json!({
+                "ok": true,
+                "action": "complete",
+                "agent": result.agent,
+                "transferred_temp_count": result.transferred_temp_count,
+                "promoted_memory_ids": result.promoted_memory_ids,
+            })))
+        }
+        other => Err(ApiError::bad_request(format!(
+            "unknown workspace agents action '{}'; valid values: register, complete",
+            crate::redact::redact(other)
+        ))),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WorkspaceTempMemoryHttpRequest {
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    namespace: Option<String>,
+    #[serde(default)]
+    conversation_id: Option<String>,
+    #[serde(default)]
+    agent_id: Option<String>,
+    #[serde(default)]
+    requester_agent_id: Option<String>,
+    #[serde(default)]
+    task_id: Option<String>,
+    #[serde(default)]
+    temp_id: Option<String>,
+    #[serde(default)]
+    kind: Option<TempMemoryKind>,
+    #[serde(default)]
+    visibility: Option<TempMemoryVisibility>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    ttl_minutes: Option<u32>,
+    #[serde(default)]
+    include_promoted: Option<bool>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    memory_kind: Option<MemoryKind>,
+    #[serde(default)]
+    pinned: Option<bool>,
+    #[serde(default)]
+    importance: Option<f32>,
+}
+
+async fn post_brain_workspace_temp_memory(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let req: WorkspaceTempMemoryHttpRequest = parse_optional_json(&body)?;
+    let action = req
+        .action
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "read".to_string());
+
+    match action.as_str() {
+        "read" => {
+            let raw_scope = req.scope.as_deref().or(req.namespace.as_deref());
+            let scope = validate_optional_namespace_field(raw_scope, "scope")?;
+            require_guest_scope_access(auth.as_ref(), scope.as_deref())?;
+            let conversation_id = validate_optional_single_line_field(
+                req.conversation_id.as_deref(),
+                MAX_ID_LEN,
+                "conversation_id",
+            )?;
+            let agent_id = validate_optional_single_line_field(
+                req.agent_id.as_deref(),
+                MAX_ID_LEN,
+                "agent_id",
+            )?;
+            let requester_agent_id = validate_optional_single_line_field(
+                req.requester_agent_id.as_deref(),
+                MAX_ID_LEN,
+                "requester_agent_id",
+            )?;
+            let task_id = validate_optional_single_line_field(
+                req.task_id.as_deref(),
+                MAX_ID_LEN,
+                "task_id",
+            )?;
+            let query = TempMemoryReadQuery {
+                scope,
+                conversation_id,
+                agent_id,
+                requester_agent_id,
+                task_id,
+                kind: req.kind,
+                include_promoted: req.include_promoted.unwrap_or(false),
+                limit: req.limit.map(|n| n.clamp(1, MAX_LIMIT)),
+            };
+            let items = run_blocking(move || {
+                read_temp_memories_scoped(&paths, &query, allowed_scopes.as_deref())
+                    .map_err(classify_workspace_error)
+            })
+            .await?;
+            Ok(Json(json!({
+                "ok": true,
+                "action": "read",
+                "count": items.len(),
+                "items": items,
+            })))
+        }
+        "write" => {
+            require_write_auth(auth.as_ref())?;
+            let raw_scope = req.scope.as_deref().or(req.namespace.as_deref());
+            let scope = validate_optional_namespace_field(raw_scope, "scope")?;
+            require_guest_scope_access(auth.as_ref(), Some(scope.as_deref().unwrap_or("default")))?;
+            let title = req
+                .title
+                .as_deref()
+                .ok_or_else(|| ApiError::bad_request("title is required for action='write'"))?;
+            validate_text_field(title, MAX_TITLE_LEN, "title")?;
+            let content = req
+                .content
+                .as_deref()
+                .ok_or_else(|| ApiError::bad_request("content is required for action='write'"))?;
+            validate_text_field(content, MAX_CONTENT_LEN, "content")?;
+            let conversation_id = validate_optional_single_line_field(
+                req.conversation_id.as_deref(),
+                MAX_ID_LEN,
+                "conversation_id",
+            )?;
+            let agent_id = validate_optional_single_line_field(
+                req.agent_id.as_deref(),
+                MAX_ID_LEN,
+                "agent_id",
+            )?;
+            let task_id = validate_optional_single_line_field(
+                req.task_id.as_deref(),
+                MAX_ID_LEN,
+                "task_id",
+            )?;
+            if req.tags.len() > MAX_TAGS {
+                return Err(ApiError::bad_request(format!(
+                    "tags exceeds maximum of {MAX_TAGS} entries"
+                )));
+            }
+            for tag in &req.tags {
+                validate_single_line_field(tag, MAX_SHORT_TEXT_LEN, "tags")?;
+            }
+            let write_req = TempMemoryWriteRequest {
+                scope,
+                conversation_id,
+                agent_id,
+                task_id,
+                kind: req.kind,
+                visibility: req.visibility,
+                title: title.to_string(),
+                content: content.to_string(),
+                tags: req.tags,
+                ttl_minutes: req.ttl_minutes,
+            };
+            let item = run_blocking(move || {
+                write_temp_memory(&paths, write_req, allowed_scopes.as_deref())
+                    .map_err(classify_workspace_error)
+            })
+            .await?;
+            Ok(Json(json!({
+                "ok": true,
+                "action": "write",
+                "item": item,
+            })))
+        }
+        "promote" => {
+            require_write_auth(auth.as_ref())?;
+            let temp_id = req
+                .temp_id
+                .as_deref()
+                .ok_or_else(|| ApiError::bad_request("temp_id is required for action='promote'"))?;
+            let temp_id = validate_id(temp_id, "temp_id")?;
+            let raw_ns = req.namespace.as_deref().or(req.scope.as_deref());
+            let namespace = validate_optional_namespace_field(raw_ns, "namespace")?;
+            require_guest_scope_access(auth.as_ref(), namespace.as_deref())?;
+            if req.importance.is_some_and(|v| !v.is_finite()) {
+                return Err(ApiError::bad_request("importance must be a finite number"));
+            }
+            let promote_req = TempMemoryPromoteRequest {
+                temp_id,
+                namespace,
+                memory_kind: req.memory_kind,
+                pinned: req.pinned,
+                importance: req.importance,
+            };
+            let result = run_blocking(move || {
+                promote_temp_memory(&paths, promote_req, allowed_scopes.as_deref())
+                    .map_err(classify_workspace_error)
+            })
+            .await?;
+            Ok(Json(json!({
+                "ok": true,
+                "action": "promote",
+                "temp_item": result.temp_item,
+                "memory_id": result.memory_id,
+                "namespace": result.namespace,
+            })))
+        }
+        "clear" => {
+            require_write_auth(auth.as_ref())?;
+            let raw_scope = req.scope.as_deref().or(req.namespace.as_deref());
+            let scope = validate_optional_namespace_field(raw_scope, "scope")?;
+            require_guest_scope_access(auth.as_ref(), scope.as_deref())?;
+            let conversation_id = validate_optional_single_line_field(
+                req.conversation_id.as_deref(),
+                MAX_ID_LEN,
+                "conversation_id",
+            )?;
+            let agent_id = validate_optional_single_line_field(
+                req.agent_id.as_deref(),
+                MAX_ID_LEN,
+                "agent_id",
+            )?;
+            let task_id = validate_optional_single_line_field(
+                req.task_id.as_deref(),
+                MAX_ID_LEN,
+                "task_id",
+            )?;
+            let temp_id = validate_optional_single_line_field(
+                req.temp_id.as_deref(),
+                MAX_ID_LEN,
+                "temp_id",
+            )?;
+            let clear_req = TempMemoryClearRequest {
+                scope,
+                conversation_id,
+                agent_id,
+                task_id,
+                temp_id,
+            };
+            let result = run_blocking(move || {
+                clear_temp_memories(&paths, clear_req, allowed_scopes.as_deref())
+                    .map_err(classify_workspace_error)
+            })
+            .await?;
+            Ok(Json(json!({
+                "ok": true,
+                "action": "clear",
+                "removed_count": result.removed_count,
+            })))
+        }
+        other => Err(ApiError::bad_request(format!(
+            "unknown temp memory action '{}'; valid values: write, read, promote, clear",
+            crate::redact::redact(other)
+        ))),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WorkspaceTasksHttpRequest {
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    namespace: Option<String>,
+    #[serde(default)]
+    conversation_id: Option<String>,
+    #[serde(default)]
+    agent_id: Option<String>,
+    #[serde(default)]
+    task_id: Option<String>,
+    #[serde(default)]
+    parent_task_id: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    goal: Option<String>,
+    #[serde(default)]
+    steps: Option<Vec<TaskStep>>,
+    #[serde(default)]
+    priority: Option<TaskPriority>,
+    #[serde(default)]
+    checkpoint_summary: Option<String>,
+    #[serde(default)]
+    current_checkpoint_summary: Option<String>,
+    #[serde(default)]
+    pin_temp_memory_ids: Vec<String>,
+    #[serde(default)]
+    attach_subagent_ids: Vec<String>,
+    #[serde(default)]
+    interrupt_reason: Option<String>,
+    #[serde(default)]
+    new_title: Option<String>,
+    #[serde(default)]
+    new_goal: Option<String>,
+    #[serde(default)]
+    new_steps: Vec<TaskStep>,
+    #[serde(default)]
+    completion_summary: Option<String>,
+    #[serde(default)]
+    auto_pullback: Option<bool>,
+    #[serde(default)]
+    clear_task_temp_memory: Option<bool>,
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    lang: Option<String>,
+}
+
+async fn post_brain_workspace_tasks(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let req: WorkspaceTasksHttpRequest = parse_optional_json(&body)?;
+    let action = req
+        .action
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "status".to_string());
+
+    let raw_scope = req.scope.as_deref().or(req.namespace.as_deref());
+    let scope = validate_optional_namespace_field(raw_scope, "scope")?;
+    require_guest_scope_access(auth.as_ref(), scope.as_deref())?;
+    let conversation_id = validate_optional_single_line_field(
+        req.conversation_id.as_deref(),
+        MAX_ID_LEN,
+        "conversation_id",
+    )?;
+    let agent_id = validate_optional_single_line_field(
+        req.agent_id.as_deref(),
+        MAX_ID_LEN,
+        "agent_id",
+    )?;
+
+    match action.as_str() {
+        "status" => {
+            let stack = run_blocking(move || {
+                get_task_stack_scoped(
+                    &paths,
+                    scope.as_deref(),
+                    conversation_id.as_deref(),
+                    agent_id.as_deref(),
+                    allowed_scopes.as_deref(),
+                )
+                .map_err(classify_workspace_error)
+            })
+            .await?;
+            Ok(Json(json!({
+                "ok": true,
+                "action": "status",
+                "stack": stack,
+            })))
+        }
+        "check_drift" => {
+            let message = req
+                .message
+                .as_deref()
+                .ok_or_else(|| {
+                    ApiError::bad_request("message is required for action='check_drift'")
+                })?;
+            validate_text_field(message, MAX_CONTENT_LEN, "message")?;
+            let lang = validate_optional_single_line_field(
+                req.lang.as_deref(),
+                MAX_SHORT_TEXT_LEN,
+                "lang",
+            )?;
+            let drift_req = TopicDriftRequest {
+                scope,
+                conversation_id,
+                agent_id,
+                message: message.to_string(),
+                lang,
+            };
+            let assessment = run_blocking(move || {
+                check_topic_drift_scoped(&paths, &drift_req, allowed_scopes.as_deref())
+                    .map_err(classify_workspace_error)
+            })
+            .await?;
+            Ok(Json(json!({
+                "ok": true,
+                "action": "check_drift",
+                "assessment": assessment,
+            })))
+        }
+        "start" => {
+            require_write_auth(auth.as_ref())?;
+            require_guest_scope_access(auth.as_ref(), Some(scope.as_deref().unwrap_or("default")))?;
+            let title = req
+                .title
+                .as_deref()
+                .ok_or_else(|| ApiError::bad_request("title is required for action='start'"))?;
+            validate_text_field(title, MAX_TITLE_LEN, "title")?;
+            let goal = req
+                .goal
+                .as_deref()
+                .ok_or_else(|| ApiError::bad_request("goal is required for action='start'"))?;
+            validate_text_field(goal, MAX_CONTENT_LEN, "goal")?;
+            let parent_task_id = validate_optional_single_line_field(
+                req.parent_task_id.as_deref(),
+                MAX_ID_LEN,
+                "parent_task_id",
+            )?;
+            let start_req = TaskStartRequest {
+                scope,
+                conversation_id,
+                agent_id,
+                parent_task_id,
+                title: title.to_string(),
+                goal: goal.to_string(),
+                steps: req.steps.unwrap_or_default(),
+                priority: req.priority,
+            };
+            let task = run_blocking(move || {
+                start_task(&paths, start_req, allowed_scopes.as_deref())
+                    .map_err(classify_workspace_error)
+            })
+            .await?;
+            Ok(Json(json!({
+                "ok": true,
+                "action": "start",
+                "task": task,
+            })))
+        }
+        "checkpoint" => {
+            require_write_auth(auth.as_ref())?;
+            require_guest_scope_access(auth.as_ref(), Some(scope.as_deref().unwrap_or("default")))?;
+            let task_id = validate_optional_single_line_field(
+                req.task_id.as_deref(),
+                MAX_ID_LEN,
+                "task_id",
+            )?;
+            let checkpoint_summary = validate_optional_text_field(
+                req.checkpoint_summary.as_deref(),
+                MAX_CONTENT_LEN,
+                "checkpoint_summary",
+            )?;
+            for tid in &req.pin_temp_memory_ids {
+                validate_single_line_field(tid, MAX_ID_LEN, "pin_temp_memory_ids")?;
+            }
+            for sid in &req.attach_subagent_ids {
+                validate_single_line_field(sid, MAX_ID_LEN, "attach_subagent_ids")?;
+            }
+            let cp_req = TaskCheckpointRequest {
+                scope,
+                conversation_id,
+                agent_id,
+                task_id,
+                checkpoint_summary,
+                steps: req.steps,
+                pin_temp_memory_ids: req.pin_temp_memory_ids,
+                attach_subagent_ids: req.attach_subagent_ids,
+            };
+            let task = run_blocking(move || {
+                checkpoint_task(&paths, cp_req, allowed_scopes.as_deref())
+                    .map_err(classify_workspace_error)
+            })
+            .await?;
+            Ok(Json(json!({
+                "ok": true,
+                "action": "checkpoint",
+                "task": task,
+            })))
+        }
+        "interrupt" => {
+            require_write_auth(auth.as_ref())?;
+            require_guest_scope_access(auth.as_ref(), Some(scope.as_deref().unwrap_or("default")))?;
+            let new_title = req
+                .new_title
+                .as_deref()
+                .or(req.title.as_deref())
+                .ok_or_else(|| {
+                    ApiError::bad_request("new_title is required for action='interrupt'")
+                })?;
+            validate_text_field(new_title, MAX_TITLE_LEN, "new_title")?;
+            let new_goal = req
+                .new_goal
+                .as_deref()
+                .or(req.goal.as_deref())
+                .ok_or_else(|| {
+                    ApiError::bad_request("new_goal is required for action='interrupt'")
+                })?;
+            validate_text_field(new_goal, MAX_CONTENT_LEN, "new_goal")?;
+            let checkpoint_summary = validate_optional_text_field(
+                req.checkpoint_summary.as_deref(),
+                MAX_CONTENT_LEN,
+                "checkpoint_summary",
+            )?;
+            let interrupt_reason = validate_optional_text_field(
+                req.interrupt_reason.as_deref(),
+                MAX_TITLE_LEN,
+                "interrupt_reason",
+            )?;
+            for tid in &req.pin_temp_memory_ids {
+                validate_single_line_field(tid, MAX_ID_LEN, "pin_temp_memory_ids")?;
+            }
+            let new_steps = if !req.new_steps.is_empty() {
+                req.new_steps
+            } else {
+                req.steps.unwrap_or_default()
+            };
+            let interrupt_req = TaskInterruptRequest {
+                scope,
+                conversation_id,
+                agent_id,
+                checkpoint_summary,
+                interrupt_reason,
+                new_title: new_title.to_string(),
+                new_goal: new_goal.to_string(),
+                new_steps,
+                priority: req.priority,
+                pin_temp_memory_ids: req.pin_temp_memory_ids,
+            };
+            let result = run_blocking(move || {
+                interrupt_task(&paths, interrupt_req, allowed_scopes.as_deref())
+                    .map_err(classify_workspace_error)
+            })
+            .await?;
+            Ok(Json(json!({
+                "ok": true,
+                "action": "interrupt",
+                "suspended_task": result.suspended_task,
+                "active_task": result.active_task,
+                "stack_depth": result.stack_depth,
+            })))
+        }
+        "resume" => {
+            require_write_auth(auth.as_ref())?;
+            require_guest_scope_access(auth.as_ref(), Some(scope.as_deref().unwrap_or("default")))?;
+            let task_id = validate_optional_single_line_field(
+                req.task_id.as_deref(),
+                MAX_ID_LEN,
+                "task_id",
+            )?;
+            let current_checkpoint_summary = validate_optional_text_field(
+                req.current_checkpoint_summary
+                    .as_deref()
+                    .or(req.checkpoint_summary.as_deref()),
+                MAX_CONTENT_LEN,
+                "current_checkpoint_summary",
+            )?;
+            let resume_req = TaskResumeRequest {
+                scope,
+                conversation_id,
+                agent_id,
+                task_id,
+                current_checkpoint_summary,
+            };
+            let briefing = run_blocking(move || {
+                resume_task(&paths, resume_req, allowed_scopes.as_deref())
+                    .map_err(classify_workspace_error)
+            })
+            .await?;
+            Ok(Json(json!({
+                "ok": true,
+                "action": "resume",
+                "pullback": briefing,
+            })))
+        }
+        "complete" => {
+            require_write_auth(auth.as_ref())?;
+            require_guest_scope_access(auth.as_ref(), Some(scope.as_deref().unwrap_or("default")))?;
+            let task_id = validate_optional_single_line_field(
+                req.task_id.as_deref(),
+                MAX_ID_LEN,
+                "task_id",
+            )?;
+            let completion_summary = validate_optional_text_field(
+                req.completion_summary.as_deref(),
+                MAX_CONTENT_LEN,
+                "completion_summary",
+            )?;
+            let complete_req = TaskCompleteRequest {
+                scope,
+                conversation_id,
+                agent_id,
+                task_id,
+                completion_summary,
+                auto_pullback: req.auto_pullback.unwrap_or(true),
+                clear_task_temp_memory: req.clear_task_temp_memory.unwrap_or(false),
+            };
+            let result = run_blocking(move || {
+                complete_task(&paths, complete_req, allowed_scopes.as_deref())
+                    .map_err(classify_workspace_error)
+            })
+            .await?;
+            Ok(Json(json!({
+                "ok": true,
+                "action": "complete",
+                "completed_task": result.completed_task,
+                "cleared_temp_count": result.cleared_temp_count,
+                "pullback": result.pullback,
+            })))
+        }
+        other => Err(ApiError::bad_request(format!(
+            "unknown workspace tasks action '{}'; valid values: start, checkpoint, interrupt, resume, complete, status, check_drift",
+            crate::redact::redact(other)
+        ))),
+    }
+}
+
 async fn post_rag_budget_pack(
     State(BrainState(paths)): State<BrainState>,
     auth: Option<Extension<AuthContext>>,
@@ -6480,6 +7304,35 @@ fn classify_scoped_error(err: anyhow::Error) -> ApiError {
     let lower = msg.to_ascii_lowercase();
     if is_forbidden_scope_error(&lower) {
         ApiError::forbidden(msg)
+    } else {
+        ApiError::internal(msg)
+    }
+}
+
+fn classify_workspace_error(err: anyhow::Error) -> ApiError {
+    let msg = sanitize_error_message(&format!("{err:#}"));
+    let lower = msg.to_ascii_lowercase();
+    if is_forbidden_scope_error(&lower) || lower.contains("forbidden") {
+        ApiError::forbidden(msg)
+    } else if lower.contains("not found")
+        || lower.contains("no matching active task")
+        || lower.contains("no suspended task available")
+    {
+        ApiError::not_found(msg)
+    } else if lower.contains("must not")
+        || lower.contains("cannot be its own parent")
+        || lower.contains("cycle detected")
+        || lower.contains("nesting depth exceeds")
+        || lower.contains("exceeds maximum")
+        || lower.contains("has expired")
+        || lower.contains("at least one filter")
+        || lower.contains("invalid")
+        || lower.contains("out of range")
+        || lower.contains("overflow")
+        || lower.contains("nul")
+        || lower.contains("empty")
+    {
+        ApiError::bad_request(msg)
     } else {
         ApiError::internal(msg)
     }
@@ -15094,5 +15947,407 @@ mod tests {
         assert!(!err500.message.contains("/Users/alice"));
         assert!(err500.message.contains("[PATH]"));
         assert!(err500.message.contains("permission denied"));
+    }
+
+    #[tokio::test]
+    async fn test_workspace_http_routes_scoped_and_fail_closed() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        let master = Some(Extension(AuthContext::Master));
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let alpha_rw = guest_auth(&["alpha"], TokenPermission::ReadWrite);
+        let empty_guest = guest_auth(&[], TokenPermission::ReadWrite);
+
+        let json_bytes = |v: Value| Bytes::from(serde_json::to_vec(&v).unwrap());
+
+        // 1. Seed a secret record in `beta` via master so we can verify cross-scope isolation.
+        let Json(beta_agent) = post_brain_workspace_agents(
+            State(state.clone()),
+            master.clone(),
+            json_bytes(json!({
+                "action": "register",
+                "scope": "beta",
+                "conversation_id": "conv-beta",
+                "agent_id": "beta-root",
+                "role": "coordinator",
+                "owned_paths": ["src/beta.rs"]
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(beta_agent["ok"], true);
+        assert_eq!(beta_agent["action"], "register");
+
+        let Json(beta_tmp) = post_brain_workspace_temp_memory(
+            State(state.clone()),
+            master.clone(),
+            json_bytes(json!({
+                "action": "write",
+                "scope": "beta",
+                "conversation_id": "conv-beta",
+                "agent_id": "beta-root",
+                "title": "Beta Secret",
+                "content": "Confidential beta scratchpad"
+            })),
+        )
+        .await
+        .unwrap();
+        let beta_temp_id = beta_tmp["item"]["id"].as_str().unwrap().to_string();
+
+        // 2. Empty-scope guest fails closed with 403 on all 4 routes.
+        assert_eq!(
+            get_brain_workspace(
+                State(state.clone()),
+                empty_guest.clone(),
+                Query(BrainWorkspaceQuery::default()),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_brain_workspace_agents(
+                State(state.clone()),
+                empty_guest.clone(),
+                json_bytes(json!({ "action": "register", "agent_id": "x" })),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_brain_workspace_temp_memory(
+                State(state.clone()),
+                empty_guest.clone(),
+                json_bytes(json!({ "action": "read" })),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_brain_workspace_tasks(
+                State(state.clone()),
+                empty_guest,
+                json_bytes(json!({ "action": "status" })),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+
+        // 3. ReadWrite guest in `alpha` runs full lifecycle (agents, temp-memory, task stack + pullback).
+        let Json(reg) = post_brain_workspace_agents(
+            State(state.clone()),
+            alpha_rw.clone(),
+            json_bytes(json!({
+                "action": "register",
+                "scope": "alpha",
+                "conversation_id": "conv-1",
+                "agent_id": "alpha-root",
+                "role": "lead",
+                "owned_paths": ["src/alpha.rs"]
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reg["ok"], true);
+        assert_eq!(reg["agent"]["agent_id"], "alpha-root");
+
+        let Json(started) = post_brain_workspace_tasks(
+            State(state.clone()),
+            alpha_rw.clone(),
+            json_bytes(json!({
+                "action": "start",
+                "scope": "alpha",
+                "conversation_id": "conv-1",
+                "agent_id": "alpha-root",
+                "title": "Build OAuth login",
+                "goal": "Implement OAuth login flow and token verification"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(started["ok"], true);
+        assert_eq!(started["action"], "start");
+
+        let Json(cp) = post_brain_workspace_tasks(
+            State(state.clone()),
+            alpha_rw.clone(),
+            json_bytes(json!({
+                "action": "checkpoint",
+                "scope": "alpha",
+                "conversation_id": "conv-1",
+                "agent_id": "alpha-root",
+                "checkpoint_summary": "Finished PKCE verifier"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(cp["task"]["checkpoint_summary"], "Finished PKCE verifier");
+
+        let Json(written_tmp) = post_brain_workspace_temp_memory(
+            State(state.clone()),
+            alpha_rw.clone(),
+            json_bytes(json!({
+                "action": "write",
+                "scope": "alpha",
+                "conversation_id": "conv-1",
+                "agent_id": "alpha-root",
+                "title": "OAuth Redirect Note",
+                "content": "Callback must use exact loopback URI"
+            })),
+        )
+        .await
+        .unwrap();
+        let alpha_temp_id = written_tmp["item"]["id"].as_str().unwrap().to_string();
+
+        let Json(interrupted) = post_brain_workspace_tasks(
+            State(state.clone()),
+            alpha_rw.clone(),
+            json_bytes(json!({
+                "action": "interrupt",
+                "scope": "alpha",
+                "conversation_id": "conv-1",
+                "agent_id": "alpha-root",
+                "interrupt_reason": "Urgent hotfix",
+                "new_title": "Fix Docker port",
+                "new_goal": "Repair nginx upstream port mismatch"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(interrupted["stack_depth"], 2);
+        assert_eq!(interrupted["suspended_task"]["title"], "Build OAuth login");
+
+        let Json(completed) = post_brain_workspace_tasks(
+            State(state.clone()),
+            alpha_rw.clone(),
+            json_bytes(json!({
+                "action": "complete",
+                "scope": "alpha",
+                "conversation_id": "conv-1",
+                "agent_id": "alpha-root",
+                "completion_summary": "Updated port to 7860",
+                "auto_pullback": true
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(completed["completed_task"]["title"], "Fix Docker port");
+        assert_eq!(
+            completed["pullback"]["resumed_task"]["title"],
+            "Build OAuth login"
+        );
+
+        let Json(promoted) = post_brain_workspace_temp_memory(
+            State(state.clone()),
+            alpha_rw.clone(),
+            json_bytes(json!({
+                "action": "promote",
+                "temp_id": alpha_temp_id,
+                "namespace": "alpha"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(promoted["ok"], true);
+        assert_eq!(promoted["namespace"], "alpha");
+
+        let Json(cleared) = post_brain_workspace_temp_memory(
+            State(state.clone()),
+            alpha_rw.clone(),
+            json_bytes(json!({
+                "action": "clear",
+                "scope": "alpha",
+                "conversation_id": "conv-1"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(cleared["ok"], true);
+
+        let Json(done_agent) = post_brain_workspace_agents(
+            State(state.clone()),
+            alpha_rw.clone(),
+            json_bytes(json!({
+                "action": "complete",
+                "scope": "alpha",
+                "agent_id": "alpha-root",
+                "handoff_summary": "All done"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(done_agent["agent"]["status"], "completed");
+
+        // 4. ReadOnly guest in `alpha` is allowed on read/status/check_drift/overview and sees ONLY `alpha`.
+        let Json(overview) = get_brain_workspace(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Query(BrainWorkspaceQuery::default()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(overview.total_agents_count, 1);
+        assert_eq!(overview.agent_tree[0].agent.scope, "alpha");
+
+        let Json(read_res) = post_brain_workspace_temp_memory(
+            State(state.clone()),
+            alpha_ro.clone(),
+            json_bytes(json!({ "action": "read" })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(read_res["ok"], true);
+        assert_eq!(read_res["count"], 0);
+
+        let Json(status_res) = post_brain_workspace_tasks(
+            State(state.clone()),
+            alpha_ro.clone(),
+            json_bytes(json!({ "action": "status", "scope": "alpha", "conversation_id": "conv-1" })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status_res["stack"]["active_task"]["title"], "Build OAuth login");
+
+        let Json(drift_res) = post_brain_workspace_tasks(
+            State(state.clone()),
+            alpha_ro.clone(),
+            json_bytes(json!({
+                "action": "check_drift",
+                "scope": "alpha",
+                "conversation_id": "conv-1",
+                "agent_id": "alpha-root",
+                "message": "by the way what should we eat for dinner tonight"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(drift_res["ok"], true);
+        assert_eq!(drift_res["assessment"]["on_topic"], false);
+
+        // 5. ReadOnly guest is rejected with 403 on ALL mutating actions.
+        for payload in [
+            json!({ "action": "register", "scope": "alpha", "agent_id": "ro-agent" }),
+            json!({ "action": "complete", "scope": "alpha", "agent_id": "alpha-root" }),
+        ] {
+            let err = post_brain_workspace_agents(
+                State(state.clone()),
+                alpha_ro.clone(),
+                json_bytes(payload),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
+        }
+        for payload in [
+            json!({ "action": "write", "scope": "alpha", "title": "t", "content": "c" }),
+            json!({ "action": "promote", "temp_id": beta_temp_id }),
+            json!({ "action": "clear", "scope": "alpha", "conversation_id": "conv-1" }),
+        ] {
+            let err = post_brain_workspace_temp_memory(
+                State(state.clone()),
+                alpha_ro.clone(),
+                json_bytes(payload),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
+        }
+        for payload in [
+            json!({ "action": "start", "scope": "alpha", "title": "t", "goal": "g" }),
+            json!({ "action": "checkpoint", "scope": "alpha", "checkpoint_summary": "x" }),
+            json!({ "action": "interrupt", "scope": "alpha", "new_title": "t", "new_goal": "g" }),
+            json!({ "action": "resume", "scope": "alpha" }),
+            json!({ "action": "complete", "scope": "alpha" }),
+        ] {
+            let err = post_brain_workspace_tasks(
+                State(state.clone()),
+                alpha_ro.clone(),
+                json_bytes(payload),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
+        }
+
+        // 6. Cross-scope requests are rejected with 403 for both ReadOnly and ReadWrite guests.
+        assert_eq!(
+            get_brain_workspace(
+                State(state.clone()),
+                alpha_ro.clone(),
+                Query(BrainWorkspaceQuery {
+                    scope: Some("beta".to_string()),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_brain_workspace_agents(
+                State(state.clone()),
+                alpha_rw.clone(),
+                json_bytes(json!({ "action": "register", "scope": "beta", "agent_id": "x" })),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_brain_workspace_agents(
+                State(state.clone()),
+                alpha_rw.clone(),
+                json_bytes(json!({ "action": "complete", "agent_id": "beta-root" })),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_brain_workspace_temp_memory(
+                State(state.clone()),
+                alpha_rw.clone(),
+                json_bytes(json!({ "action": "promote", "temp_id": beta_temp_id })),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_brain_workspace_tasks(
+                State(state.clone()),
+                alpha_rw.clone(),
+                json_bytes(json!({ "action": "start", "scope": "beta", "title": "t", "goal": "g" })),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_brain_workspace_tasks(
+                State(state),
+                alpha_rw,
+                json_bytes(json!({ "action": "unknown_op", "scope": "alpha" })),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::BAD_REQUEST
+        );
     }
 }
