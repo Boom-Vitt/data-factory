@@ -1993,11 +1993,13 @@ mod tests {
 
     #[test]
     fn config_validation_rejects_invalid_thresholds_and_quotas() {
-        let mut cfg = CurriculumConfig::default();
-        cfg.stage_thresholds = StageThresholds {
-            stage2_min: 0.60,
-            stage3_min: 0.50,
-            stage4_min: 0.80,
+        let cfg = CurriculumConfig {
+            stage_thresholds: StageThresholds {
+                stage2_min: 0.60,
+                stage3_min: 0.50,
+                stage4_min: 0.80,
+            },
+            ..Default::default()
         };
         assert!(cfg.validate().is_err());
 
@@ -2005,8 +2007,10 @@ mod tests {
         cfg2.domain_quotas.insert(DomainClass::English, -0.1);
         assert!(cfg2.validate().is_err());
 
-        let mut cfg3 = CurriculumConfig::default();
-        cfg3.min_quality_score = f64::NAN;
+        let cfg3 = CurriculumConfig {
+            min_quality_score: f64::NAN,
+            ..Default::default()
+        };
         assert!(cfg3.validate().is_err());
     }
 

@@ -189,13 +189,13 @@ panyaforge update --check                # ตรวจสอบหรืออ�
 
 <!-- AUTO:TECH_SPECS:START -->
 <details>
-<summary>สำหรับนักพัฒนาและรายละเอียดเชิงเทคนิค (<code>v0.6.1</code> · 100% Pure Rust · 62 MCP Tools · 12 OpenAI Models · 15 Fine-Tuning · 9 Serving Engines · คู่มือ 16 ฉบับ)</summary>
+<summary>สำหรับนักพัฒนาและรายละเอียดเชิงเทคนิค (<code>v0.6.1</code> · 100% Pure Rust · 62 MCP Tools · 12 OpenAI Models · 15 Fine-Tuning · 9 Serving Engines · คู่มือ 17 ฉบับ)</summary>
 
 ### ข้อมูลจำเพาะจากซอร์สโค้ดปัจจุบัน (ซิงก์อัตโนมัติด้วย Rust ล้วน)
 
 | รายการ | ข้อมูลที่ตรวจสอบจากซอร์สโค้ด |
 | --- | --- |
-| **เวอร์ชันและสแตกเทคโนโลยี** | `v0.6.1` (`Cargo.toml` · **100% Pure Rust: Zero JS, Zero Python** · 144 ไฟล์ซอร์ส · 22 Rust runtime crates) |
+| **เวอร์ชันและสแตกเทคโนโลยี** | `v0.6.1` (`Cargo.toml` · **100% Pure Rust: Zero JS, Zero Python** · 173 ไฟล์ซอร์ส · 22 Rust runtime crates) |
 | **Pure Rust SSR Studio** | **0 bytes JS** · Server-Side Rendering สองภาษา EN↔TH (โหมด Simple/Pro) · ภาพ **Living Cortex แบบ inline SVG** |
 | **Multi-Agent Workspace** | **Subagent Tree & File Ownership** · Ephemeral Temp Memory (`private` / `subtree` / `shared`) · **Interruptible LIFO Task Stack** + ตัวตรวจจับการหลุดประเด็น EN↔TH (Pullback) |
 | **MCP Surface** | **62 Tools** (12 core + 50 brain) · **31 Static Resources** (+5 URI Templates) · **19 Prompts** |
@@ -204,14 +204,14 @@ panyaforge update --check                # ตรวจสอบหรืออ�
 | **CLI & HTTP API** | **27 CLI Subcommands** · **185 HTTP/SSE/MCP Routes** |
 | **Cross-Lingual Retrieval** | **147 กลุ่มแนวคิด EN↔TH** (`xl:<concept>`) ใน Rust ล้วนระดับต่ำกว่ามิลลิวินาที |
 | **Model Foundry** | **15 Fine-Tuning Paradigms** (LoRA, QLoRA, DoRA, Full · 9 Backends: MLX, TRL, Unsloth, LLaMA-Factory, Axolotl, torchtune, veRL, DeepSpeed, MS-Swift) · **9 Serving Engines** (vLLM, SGLang, TensorRT-LLM, MLX, llama.cpp, Ollama, ExLlamaV2, ONNX GenAI, OpenVINO) |
-| **ชุดทดสอบอัตโนมัติ** | **45 Rust Integration Suites** (`tests/*.rs`) + Unit Tests ครบทุกโมดูลใน Rust ล้วน |
+| **ชุดทดสอบอัตโนมัติ** | **65 Rust Integration Suites** (`tests/*.rs`) + Unit Tests ครบทุกโมดูลใน Rust ล้วน |
 
 ### ภาพรวมสถาปัตยกรรมภายในไบนารี Rust
 - **Second Brain & Neuro-Hippocampal GraphRAG:** Bipartite Dual-Graph + Synonymy, Recognition Memory, Dual-Seeded PPR, Bi-Temporal `valid_from`/`valid_until`/`as_of` Time-Travel, Hebbian Plasticity (LTP/LTD + Ebbinghaus decay), Wave-2 Inhibitory PPR, Prospective Prefetch, Deterministic Citation Verifier และ AST Code Impact
 - **Memory Maintenance, Multi-Agent Workspace & Self-Healing:** KV-Cache-Stable Stratified Packer (`panyaforge-kvcache`), Surprise-Gated Memory & Concept Lineage (`Falsified` records), MemShift Stale Repair, FlexA-Mem Timeline/Expansion, LongMemEval Calibrated Abstention + EN/TH Calendar Anchoring, MemLeak Correlation Forgetting, SeCom Bilingual TextTiling, Cursor Delta Sync, 147 EN↔TH Concept Groups, Multi-Agent Workspace (Subagent Tree, Ephemeral Temp Memory, Interruptible Task Stack & Off-Topic Pullback) และ Zero-LLM Deterministic Self-Healing Engine
 - **Pure Rust SSR Studio & Model Foundry:** หน้าเว็บ SSR สองภาษา EN↔TH (`0 bytes JS`) พร้อม Living Cortex แบบ inline SVG, การสังเคราะห์ชุดข้อมูล 6 แนวทางจากคลังความจำ, การประเมินผลด้วย RAGAS, การดาวน์โหลดโมเดลจาก HuggingFace พร้อมตรวจสอบ SHA-256 และตัวรันงานเทรน/เสิร์ฟแบบเนทีฟใน Rust
 
-### เอกสารคู่มือเชิงเทคนิคทั้งหมด (16 ฉบับ)
+### เอกสารคู่มือเชิงเทคนิคทั้งหมด (17 ฉบับ)
 - [Beyond-Paper Architecture](docs/BEYOND_PAPER_ARCHITECTURE.md)
 - [Second Brain & Universal MCP Hub](docs/SECOND_BRAIN_MCP.md)
 - [Hybrid RAG & Knowledge Graph (GraphRAG)](docs/HYBRID_RAG_AND_GRAPHRAG.md)
@@ -224,6 +224,7 @@ panyaforge update --check                # ตรวจสอบหรืออ�
 - [Multi-Platform Serving Guide](docs/MULTI_PLATFORM_SERVING.md)
 - [HuggingFace Hub Guide](docs/HUGGINGFACE_HUB.md)
 - **คู่มือภาษาไทย:** [คู่มือระบบความจำกลาง (Second Brain)](docs/brain.md) · [คู่มือการเชื่อมต่อ AI Agents](docs/agents.md) · [คู่มือการจัดเก็บ ค้นหา และส่งออกบทสนทนา](docs/conversations.md) · [คู่มือการจัดการ Corpus และ License Gate](docs/corpus.md) · [คู่มือการติดตั้งบน VPS](docs/vps.md)
+- [PanyaForge Phases 51–80: Pure Rust Living Brain OS Architecture Reference](docs/PHASES_51_80_LIVING_BRAIN_OS.md)
 
 ### การทดสอบและการตรวจสอบความสอดคล้องของเอกสาร
 ```bash

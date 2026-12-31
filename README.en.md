@@ -202,13 +202,13 @@ panyaforge update --check                # Check for or install SHA-256-verified
 
 <!-- AUTO:TECH_SPECS:START -->
 <details>
-<summary>Technical Specifications &amp; Documentation (16 Guides · <code>v0.6.1</code> · 100% Pure Rust · 62 MCP Tools · 12 OpenAI Models · 15 Fine-Tuning · 9 Serving Engines)</summary>
+<summary>Technical Specifications &amp; Documentation (17 Guides · <code>v0.6.1</code> · 100% Pure Rust · 62 MCP Tools · 12 OpenAI Models · 15 Fine-Tuning · 9 Serving Engines)</summary>
 
 ### Codebase Inventory (Auto-Synced from Pure Rust Source)
 
 | Component | Verified Value |
 | --- | --- |
-| **Version & Stack** | `v0.6.1` (`Cargo.toml` · **100% Pure Rust: Zero JS, Zero Python** · 144 Rust source files · 22 runtime crates) |
+| **Version & Stack** | `v0.6.1` (`Cargo.toml` · **100% Pure Rust: Zero JS, Zero Python** · 173 Rust source files · 22 runtime crates) |
 | **Pure Rust SSR Studio** | **0 bytes JS** · Bilingual EN↔TH Server-Side Rendering (Simple/Pro modes) · **Inline SVG Living Cortex** |
 | **Multi-Agent Workspace** | **Subagent Tree & File Ownership** · Ephemeral Temp Memory (`private` / `subtree` / `shared`) · **Interruptible LIFO Task Stack** + Bilingual EN↔TH Off-Topic Pullback |
 | **MCP Surface** | **62 Tools** (12 core + 50 brain) · **31 Static Resources** (+5 URI Templates) · **19 Prompts** |
@@ -217,10 +217,10 @@ panyaforge update --check                # Check for or install SHA-256-verified
 | **CLI & HTTP API** | **27 CLI Subcommands** · **185 HTTP/SSE/MCP Routes** |
 | **Cross-Lingual Retrieval** | **147 EN↔TH Concept Groups** (`xl:<concept>`) in sub-millisecond pure Rust |
 | **Model Foundry** | **15 Fine-Tuning Paradigms** (LoRA, QLoRA, DoRA, Full · 9 Backends: MLX, TRL, Unsloth, LLaMA-Factory, Axolotl, torchtune, veRL, DeepSpeed, MS-Swift) · **9 Serving Engines** (vLLM, SGLang, TensorRT-LLM, MLX, llama.cpp, Ollama, ExLlamaV2, ONNX GenAI, OpenVINO) |
-| **Automated Verification** | **45 Rust Integration Suites** (`tests/*.rs`) + native Rust unit tests |
+| **Automated Verification** | **65 Rust Integration Suites** (`tests/*.rs`) + native Rust unit tests |
 
 - **Architecture:** 100% Pure Rust Neuro-Hippocampal Dual-Graph + Synonymy, Recognition Memory, Dual-Seeded PPR, Bi-Temporal `valid_from`/`valid_until`/`as_of` Time-Travel, Hebbian Plasticity (LTP/LTD + Ebbinghaus decay), Wave-2 Inhibitory PPR, Prospective Prefetch, Deterministic Citation Verifier, AST Code Impact, KV-Cache-Stable Stratified Packer (`panyaforge-kvcache`), Surprise-Gated Memory & Concept Lineage (`Falsified` records), MemShift Stale Repair, FlexA-Mem Timeline/Expansion, LongMemEval Calibrated Abstention + EN/TH Calendar Anchoring, MemLeak Selective Forgetting, SeCom Bilingual TextTiling, Cursor Delta Sync, Multi-Agent Workspace (Subagent Tree, Ephemeral Temp Memory, Interruptible Task Stack & Off-Topic Pullback), Pure Rust SSR Studio (`0 bytes JS`, EN↔TH, inline SVG Living Cortex), and Deterministic Self-Healing Engine.
-- **Guides (16 total):** [Beyond-Paper Architecture (Phases 1–50)](docs/BEYOND_PAPER_ARCHITECTURE.md) · [Second Brain & MCP](docs/SECOND_BRAIN_MCP.md) · [Hybrid RAG & GraphRAG](docs/HYBRID_RAG_AND_GRAPHRAG.md) · [VPS & Guest Tokens](docs/VPS_AND_GUEST_TOKENS.md) · [Brain-to-Fine-Tune Bridge](docs/BRAIN_TO_FINETUNE_BRIDGE.md) · [System Architecture](docs/ARCHITECTURE.md) · [MCP & Migration](docs/MCP_AND_MIGRATION.md) · [Pre/Post-Processing](docs/PRE_POST_PROCESSING.md) · [Fine-Tuning](docs/FINETUNING_GUIDE.md) · [Multi-Platform Serving](docs/MULTI_PLATFORM_SERVING.md) · [HuggingFace Hub](docs/HUGGINGFACE_HUB.md) · [Second Brain Guide (TH)](docs/brain.md) · [Connecting AI Agents (TH)](docs/agents.md) · [Conversations & Export (TH)](docs/conversations.md) · [Corpus & License Gate (TH)](docs/corpus.md) · [VPS Hosting Guide (TH)](docs/vps.md)
+- **Guides (17 total):** [Beyond-Paper Architecture (Phases 1–50)](docs/BEYOND_PAPER_ARCHITECTURE.md) · [Second Brain & MCP](docs/SECOND_BRAIN_MCP.md) · [Hybrid RAG & GraphRAG](docs/HYBRID_RAG_AND_GRAPHRAG.md) · [VPS & Guest Tokens](docs/VPS_AND_GUEST_TOKENS.md) · [Brain-to-Fine-Tune Bridge](docs/BRAIN_TO_FINETUNE_BRIDGE.md) · [System Architecture](docs/ARCHITECTURE.md) · [MCP & Migration](docs/MCP_AND_MIGRATION.md) · [Pre/Post-Processing](docs/PRE_POST_PROCESSING.md) · [Fine-Tuning](docs/FINETUNING_GUIDE.md) · [Multi-Platform Serving](docs/MULTI_PLATFORM_SERVING.md) · [HuggingFace Hub](docs/HUGGINGFACE_HUB.md) · [Second Brain Guide (TH)](docs/brain.md) · [Connecting AI Agents (TH)](docs/agents.md) · [Conversations & Export (TH)](docs/conversations.md) · [Corpus & License Gate (TH)](docs/corpus.md) · [VPS Hosting Guide (TH)](docs/vps.md) · [PanyaForge Phases 51–80: Pure Rust Living Brain OS Architecture Reference](docs/PHASES_51_80_LIVING_BRAIN_OS.md)
 - **Verification & README Sync:** Run `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`, and `panyaforge sync-readme --check`.
 - **Backward Compatibility:** Preserves full data compatibility with existing `~/.data-factory` and `~/.noseknows` stores, `DATA_FACTORY_HOME` and `NOSEKNOWS_HOME` environment variables, and legacy `factory_*` MCP aliases.
 
