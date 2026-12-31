@@ -1,8 +1,10 @@
+pub mod belief_revision;
 pub mod blackboard;
 pub mod chunker;
 pub mod consolidate;
 pub mod episodic_replay;
 pub mod drift_guard;
+pub mod contradiction_matrix;
 pub mod exclude;
 pub mod export_noseknows;
 pub mod goal_dag;
