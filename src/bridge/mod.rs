@@ -21,6 +21,7 @@ pub mod benchmark_v5_report;
 pub mod benchmark_v5_runners;
 pub mod datasets;
 pub mod eval;
+pub mod eval_v6;
 pub mod flywheel;
 pub mod proxy;
 
