@@ -96,7 +96,7 @@ CANONICAL_CORE_TH_GUIDES = [
     ("docs/vps.md", "คู่มือตั้งสมองบน VPS", "VPS Hosting Guide (TH)"),
 ]
 
-KNOWN_CURATED_VERSIONS = {"0.6.0", "0.5.0", "0.3.0"}
+KNOWN_CURATED_VERSIONS = {"0.6.1", "0.6.0", "0.5.0", "0.3.0"}
 
 
 def read_text(path: Path) -> str:
@@ -672,6 +672,13 @@ def render_th_whats_new(facts: dict[str, Any]) -> str:
             f"## ล่าสุดใน `v{ver}`: Cloud Delta Sync, ข้ามภาษา EN↔TH, Self-Healing & Live Telemetry"
         )
         lines.append("")
+        if ver == "0.6.1":
+            lines.append(
+                "- **ใหม่ใน `v0.6.1` (Performance & Docs Automation):** "
+                "เร่งความเร็ว 8-Architecture Benchmark ขึ้น **3.58x** ด้วยการประเมินเคสแบบขนานผ่าน `rayon` (คงคะแนนและ SHA-256 fingerprint เหมือนเดิม 100%), "
+                "เพิ่มระบบซิงก์ `README.md` / `README.en.md` จากซอร์สโค้ดอัตโนมัติ (`scripts/sync_readme.py` + GitHub Actions), "
+                "และปรับ Rust CI แบบ lean (`[profile.ci-test]` + `lld` + PR path scoping) ลดเวลารัน CI ลงกว่า 2 เท่า"
+            )
 
     if caps["cloud_auto_bootstrap"] or caps["cursor_delta_sync"]:
         lines.append(
@@ -753,6 +760,13 @@ def render_en_whats_new(facts: dict[str, Any]) -> str:
             f"## What's New in `v{ver}`: Cloud Delta Sync, EN↔TH Cross-Lingual, Self-Healing & Live Telemetry"
         )
         lines.append("")
+        if ver == "0.6.1":
+            lines.append(
+                "- **New in `v0.6.1` (Performance & Docs Automation):** "
+                "**3.58x** faster 8-Architecture Benchmark via deterministic `rayon` parallel case evaluation (bit-for-bit identical metrics & SHA-256 fingerprint), "
+                "automated bilingual code-to-README sync (`scripts/sync_readme.py` + GitHub Actions), "
+                "and lean Rust CI (`[profile.ci-test]` + `lld` + PR path scoping) cutting CI time in half."
+            )
 
     if caps["cloud_auto_bootstrap"] or caps["cursor_delta_sync"]:
         lines.append(

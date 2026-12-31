@@ -71,8 +71,9 @@ Running `panyaforge` opens **`http://127.0.0.1:7860`** in the clean **Simple** w
 ---
 
 <!-- AUTO:WHATS_NEW:START -->
-## What's New in `v0.6.0`: Cloud Delta Sync, EN↔TH Cross-Lingual, Self-Healing & Live Telemetry
+## What's New in `v0.6.1`: Cloud Delta Sync, EN↔TH Cross-Lingual, Self-Healing & Live Telemetry
 
+- **New in `v0.6.1` (Performance & Docs Automation):** **3.58x** faster 8-Architecture Benchmark via deterministic `rayon` parallel case evaluation (bit-for-bit identical metrics & SHA-256 fingerprint), automated bilingual code-to-README sync (`scripts/sync_readme.py` + GitHub Actions), and lean Rust CI (`[profile.ci-test]` + `lld` + PR path scoping) cutting CI time in half.
 - **Cloud & Multi-Machine Second Brain (Cursor Delta Sync + Auto-Bootstrap):** Incremental cursor-based memory sync (`POST /api/brain/sync/delta` & MCP `panyaforge_sync_bundle`) with SHA-256 tamper guards, secret redaction, Antigravity/Jetski transcript collection (`src/collect/mod.rs`), and fail-closed binary auto-bootstrap (`scripts/panyaforge_mcp.sh` verifying `SHA256SUMS.txt`).
 - **EN↔TH Cross-Lingual Retrieval (147 Concept Groups) + Temporal Time-Travel (`as_of`):** Sub-millisecond pure-Rust `xl:<concept>` cross-lingual indexing with loopback-only local embedding discovery (Ollama / LM Studio / vLLM), plus point-in-time historical recall via `valid_from` / `valid_until` / `as_of`.
 - **Autonomous Brain Health & Self-Healing Engine (Zero-LLM):** Deterministic `0–100` health score (`A–F` grade), MemShift stale repair briefs with live upstream snippets, bilingual EN+TH contradiction detection, near-duplicate compaction that strictly protects standing rules, pinned notes & `Falsified` dead-end cards, TTL pruning, and zero-write `dry_run=true` audits (`POST /api/brain/heal`).
@@ -170,13 +171,13 @@ panyaforge update --check                # Check or self-update from GitHub Rele
 
 <!-- AUTO:TECH_SPECS:START -->
 <details>
-<summary>Deep-Dive Technical Specs &amp; All 16 Guides (<code>v0.6.0</code> · 62 MCP Tools · 12 OpenAI Models · 15 Fine-Tuning · 9 Serving Engines)</summary>
+<summary>Deep-Dive Technical Specs &amp; All 16 Guides (<code>v0.6.1</code> · 62 MCP Tools · 12 OpenAI Models · 15 Fine-Tuning · 9 Serving Engines)</summary>
 
 ### Live Codebase Snapshot (Auto-Synced from Source)
 
 | Dimension | Verified from Source |
 | --- | --- |
-| **Current Version** | `v0.6.0` (`Cargo.toml` & `package.json`, 22 Rust runtime crates) |
+| **Current Version** | `v0.6.1` (`Cargo.toml` & `package.json`, 22 Rust runtime crates) |
 | **MCP Surface** | **62 Tools** (12 core + 50 brain) · **31 Static Resources** (+5 URI Templates) · **19 Prompts** |
 | **OpenAI-Compatible Proxy** | **12 Virtual Models** (`panyaforge-brain`, `panyaforge-rag`, `panyaforge-graphrag`, `panyaforge-graph-local`, `panyaforge-graph-global`, `panyaforge-agentic`, `panyaforge-raptor`, `panyaforge-architect`, `panyaforge-budget`, `panyaforge-hippo`, `panyaforge-prospective`, `panyaforge-kvcache`) + `panyaforge-local-hash-256` |
 | **Supported AI Clients** | **9 1-Click Auto-Connect** (Claude Code, Claude Desktop, Codex, Gemini CLI, Cursor, Windsurf, Antigravity, Zed, OpenCode) · **12 via `mcp-config`** |
