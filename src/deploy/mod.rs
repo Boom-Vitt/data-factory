@@ -1,3 +1,4 @@
+pub mod artifact_gate;
 pub mod local_engines;
 pub mod runner;
 pub mod sglang;
