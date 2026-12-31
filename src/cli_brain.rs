@@ -514,348 +514,127 @@ pub enum BrainCommand {
     },
     /// Multi-agent workspace, subagent tree, ephemeral temp memory, interruptible task stack & topic-drift pullback
     Workspace {
-        #[command(subcommand)]
-        command: Box<WorkspaceCommand>,
+        #[command(flatten)]
+        args: Box<WorkspaceCliArgs>,
     },
 }
 
-#[derive(Subcommand, Debug)]
-pub enum WorkspaceCommand {
-    /// Show scoped multi-agent workspace status, agent tree, ownership conflicts, tasks, and temp memory counts
-    Status {
-        /// Optional scope/namespace filter
-        #[arg(long)]
-        scope: Option<String>,
-        /// Optional conversation ID filter
-        #[arg(long)]
-        conversation: Option<String>,
-        /// Emit workspace overview as JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Register or update an agent or nested subagent with optional file ownership and TTL
-    RegisterAgent {
-        /// Unique agent identifier
-        #[arg(long)]
-        agent: String,
-        /// Optional parent agent identifier (for nested subagent trees)
-        #[arg(long)]
-        parent: Option<String>,
-        /// Optional agent role label
-        #[arg(long)]
-        role: Option<String>,
-        /// Optional scope/namespace
-        #[arg(long)]
-        scope: Option<String>,
-        /// Optional conversation identifier
-        #[arg(long)]
-        conversation: Option<String>,
-        /// Optional git worktree or branch path
-        #[arg(long)]
-        worktree: Option<String>,
-        /// Owned file or directory path (repeatable)
-        #[arg(long)]
-        own: Vec<String>,
-        /// Optional lease TTL in minutes
-        #[arg(long)]
-        ttl_minutes: Option<u32>,
-        /// Emit registration result as JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Complete or cancel an agent/subagent with optional handoff summary and temp memory transfer/promotion
-    CompleteAgent {
-        /// Agent identifier to complete
-        #[arg(long)]
-        agent: String,
-        /// Optional scope/namespace
-        #[arg(long)]
-        scope: Option<String>,
-        /// Optional handoff summary
-        #[arg(long)]
-        summary: Option<String>,
-        /// Target status: completed, cancelled, paused, active
-        #[arg(long)]
-        status: Option<String>,
-        /// Transfer unpromoted temp memories to the parent agent
-        #[arg(long)]
-        transfer_temp_to_parent: bool,
-        /// Temp memory IDs to promote into permanent memories (repeatable)
-        #[arg(long)]
-        promote_temp: Vec<String>,
-        /// Emit completion result as JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Write a TTL-bounded, secret-redacted ephemeral temp memory item
-    TempWrite {
-        /// Short title for the temp memory
-        #[arg(long)]
-        title: String,
-        /// Content body for the temp memory
-        #[arg(long)]
-        content: String,
-        /// Optional scope/namespace
-        #[arg(long)]
-        scope: Option<String>,
-        /// Optional conversation identifier
-        #[arg(long)]
-        conversation: Option<String>,
-        /// Optional owning agent identifier
-        #[arg(long)]
-        agent: Option<String>,
-        /// Optional task ID to bind the temp memory to
-        #[arg(long)]
-        task_id: Option<String>,
-        /// Temp memory kind: scratch, hypothesis, observation, constraint, checkpoint_note, partial_result
-        #[arg(long)]
-        kind: Option<String>,
-        /// Visibility: private, subtree, shared
-        #[arg(long)]
-        visibility: Option<String>,
-        /// Optional tag (repeatable)
-        #[arg(long)]
-        tag: Vec<String>,
-        /// Optional TTL in minutes
-        #[arg(long)]
-        ttl_minutes: Option<u32>,
-        /// Emit saved temp memory as JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Read live temp memories respecting scope and agent visibility
-    TempRead {
-        /// Optional scope/namespace filter
-        #[arg(long)]
-        scope: Option<String>,
-        /// Optional conversation identifier filter
-        #[arg(long)]
-        conversation: Option<String>,
-        /// Optional owning agent filter
-        #[arg(long)]
-        agent: Option<String>,
-        /// Optional requesting agent ID used to enforce private/subtree/shared visibility
-        #[arg(long)]
-        requester: Option<String>,
-        /// Optional task ID filter
-        #[arg(long)]
-        task_id: Option<String>,
-        /// Optional temp memory kind filter
-        #[arg(long)]
-        kind: Option<String>,
-        /// Include items already promoted to permanent memory
-        #[arg(long)]
-        include_promoted: bool,
-        /// Maximum number of items to return
-        #[arg(long)]
-        limit: Option<usize>,
-        /// Emit temp memories as JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Promote a live temp memory item into a permanent Second Brain memory
-    TempPromote {
-        /// Temp memory ID to promote
-        #[arg(long)]
-        temp_id: String,
-        /// Optional target namespace for the permanent memory
-        #[arg(long)]
-        namespace: Option<String>,
-        /// Optional permanent memory kind: semantic, episodic, procedural, decision, preference, project_fact, bug_fix, bookmark
-        #[arg(long)]
-        kind: Option<String>,
-        /// Pin the promoted permanent memory
-        #[arg(long)]
-        pin: bool,
-        /// Optional importance score in [0.0, 1.0]
-        #[arg(long)]
-        importance: Option<f32>,
-        /// Emit promotion result as JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Clear/discard temp memories matching at least one filter
-    TempClear {
-        /// Optional scope/namespace filter
-        #[arg(long)]
-        scope: Option<String>,
-        /// Optional conversation identifier filter
-        #[arg(long)]
-        conversation: Option<String>,
-        /// Optional agent identifier filter
-        #[arg(long)]
-        agent: Option<String>,
-        /// Optional task ID filter
-        #[arg(long)]
-        task_id: Option<String>,
-        /// Optional specific temp memory ID to delete
-        #[arg(long)]
-        temp_id: Option<String>,
-        /// Emit clear result as JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Start a new active task frame on the conversation/agent task stack
-    TaskStart {
-        /// Task title
-        #[arg(long)]
-        title: String,
-        /// Task goal description
-        #[arg(long)]
-        goal: String,
-        /// Task step (repeatable; optionally prefixed with pending:|in_progress:|done:|blocked:)
-        #[arg(long)]
-        step: Vec<String>,
-        /// Task priority: normal, high, urgent
-        #[arg(long)]
-        priority: Option<String>,
-        /// Optional scope/namespace
-        #[arg(long)]
-        scope: Option<String>,
-        /// Optional conversation identifier
-        #[arg(long)]
-        conversation: Option<String>,
-        /// Optional agent identifier
-        #[arg(long)]
-        agent: Option<String>,
-        /// Optional parent task ID
-        #[arg(long)]
-        parent_task_id: Option<String>,
-        /// Emit started task frame as JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Checkpoint an active task's progress, steps, pinned temp memories, or subagent bindings
-    TaskCheckpoint {
-        /// Optional task ID (defaults to active task on the stack)
-        #[arg(long)]
-        task_id: Option<String>,
-        /// Optional checkpoint summary note
-        #[arg(long)]
-        summary: Option<String>,
-        /// Updated task steps (repeatable; optionally prefixed with pending:|in_progress:|done:|blocked:)
-        #[arg(long)]
-        step: Vec<String>,
-        /// Temp memory IDs to pin onto the task (repeatable)
-        #[arg(long)]
-        pin_temp: Vec<String>,
-        /// Subagent IDs to attach to the task (repeatable)
-        #[arg(long)]
-        subagent: Vec<String>,
-        /// Optional scope/namespace
-        #[arg(long)]
-        scope: Option<String>,
-        /// Optional conversation identifier
-        #[arg(long)]
-        conversation: Option<String>,
-        /// Optional agent identifier
-        #[arg(long)]
-        agent: Option<String>,
-        /// Emit updated task frame as JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Checkpoint and suspend the active task while pushing an interrupting task onto the stack
-    TaskInterrupt {
-        /// Title of the new interrupting task
-        #[arg(long)]
-        new_title: String,
-        /// Goal of the new interrupting task
-        #[arg(long)]
-        new_goal: String,
-        /// Steps for the interrupting task (repeatable)
-        #[arg(long)]
-        new_step: Vec<String>,
-        /// Checkpoint summary saved on the task being suspended
-        #[arg(long)]
-        checkpoint: Option<String>,
-        /// Optional reason for the interruption
-        #[arg(long)]
-        reason: Option<String>,
-        /// Priority for the interrupting task: normal, high, urgent
-        #[arg(long)]
-        priority: Option<String>,
-        /// Optional scope/namespace
-        #[arg(long)]
-        scope: Option<String>,
-        /// Optional conversation identifier
-        #[arg(long)]
-        conversation: Option<String>,
-        /// Optional agent identifier
-        #[arg(long)]
-        agent: Option<String>,
-        /// Emit interrupt result as JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Resume (pull back) a suspended task frame and restore its checkpoint, steps, temp notes, and subagents
-    TaskResume {
-        /// Optional specific suspended task ID (defaults to top of suspended stack)
-        #[arg(long)]
-        task_id: Option<String>,
-        /// Optional checkpoint summary to save onto any currently active task before suspending it
-        #[arg(long)]
-        current_checkpoint: Option<String>,
-        /// Optional scope/namespace
-        #[arg(long)]
-        scope: Option<String>,
-        /// Optional conversation identifier
-        #[arg(long)]
-        conversation: Option<String>,
-        /// Optional agent identifier
-        #[arg(long)]
-        agent: Option<String>,
-        /// Emit pullback briefing as JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Complete the active (or specified) task and optionally auto-pullback the top suspended task
-    TaskComplete {
-        /// Optional task ID (defaults to active task on the stack)
-        #[arg(long)]
-        task_id: Option<String>,
-        /// Optional completion summary
-        #[arg(long)]
-        summary: Option<String>,
-        /// Disable automatic pullback of the most recently suspended task
-        #[arg(long)]
-        no_auto_pullback: bool,
-        /// Discard unpromoted temp memories tied to the completed task
-        #[arg(long)]
-        clear_temp: bool,
-        /// Optional scope/namespace
-        #[arg(long)]
-        scope: Option<String>,
-        /// Optional conversation identifier
-        #[arg(long)]
-        conversation: Option<String>,
-        /// Optional agent identifier
-        #[arg(long)]
-        agent: Option<String>,
-        /// Emit completion result as JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Assess bilingual (EN/TH) topic drift against active and suspended tasks in the stack
-    CheckDrift {
-        /// Incoming user or agent message to evaluate for drift or return cues
-        message: String,
-        /// Optional scope/namespace
-        #[arg(long)]
-        scope: Option<String>,
-        /// Optional conversation identifier
-        #[arg(long)]
-        conversation: Option<String>,
-        /// Optional agent identifier
-        #[arg(long)]
-        agent: Option<String>,
-        /// Optional pullback prompt language ("en" or "th"; auto-detected when omitted)
-        #[arg(long)]
-        lang: Option<String>,
-        /// Emit drift assessment as JSON
-        #[arg(long)]
-        json: bool,
-    },
+#[derive(clap::Args, Debug, Default)]
+pub struct WorkspaceCliArgs {
+    /// Action: status, register-agent, complete-agent, temp-write, temp-read, temp-promote, temp-clear, task-start, task-checkpoint, task-interrupt, task-resume, task-complete, check-drift
+    #[arg(long, default_value = "status")]
+    pub action: String,
+    /// Optional scope/namespace
+    #[arg(long)]
+    pub scope: Option<String>,
+    /// Optional conversation identifier
+    #[arg(long)]
+    pub conversation: Option<String>,
+    /// Optional agent identifier
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// Optional parent agent identifier (for register-agent)
+    #[arg(long)]
+    pub parent: Option<String>,
+    /// Optional requester agent identifier (for temp-read visibility)
+    #[arg(long)]
+    pub requester: Option<String>,
+    /// Optional agent role label (for register-agent)
+    #[arg(long)]
+    pub role: Option<String>,
+    /// Optional git worktree or branch path (for register-agent)
+    #[arg(long)]
+    pub worktree: Option<String>,
+    /// Owned file or directory path (repeatable, for register-agent)
+    #[arg(long)]
+    pub own: Vec<String>,
+    /// Title (for temp-write, task-start, task-interrupt)
+    #[arg(long)]
+    pub title: Option<String>,
+    /// Content body (for temp-write)
+    #[arg(long)]
+    pub content: Option<String>,
+    /// Goal statement (for task-start, task-interrupt)
+    #[arg(long)]
+    pub goal: Option<String>,
+    /// Checkpoint, handoff, or completion summary
+    #[arg(long)]
+    pub summary: Option<String>,
+    /// Interrupt reason (for task-interrupt)
+    #[arg(long)]
+    pub reason: Option<String>,
+    /// Message text to evaluate (for check-drift)
+    #[arg(long)]
+    pub message: Option<String>,
+    /// Target temp memory ID (for temp-promote, temp-clear)
+    #[arg(long)]
+    pub temp_id: Option<String>,
+    /// Target task ID (for temp-write, temp-read, temp-clear, task-checkpoint, task-resume, task-complete)
+    #[arg(long)]
+    pub task_id: Option<String>,
+    /// Optional parent task ID (for task-start)
+    #[arg(long)]
+    pub parent_task_id: Option<String>,
+    /// Target namespace (for temp-promote)
+    #[arg(long)]
+    pub namespace: Option<String>,
+    /// Kind (for temp-write, temp-read, temp-promote)
+    #[arg(long)]
+    pub kind: Option<String>,
+    /// Visibility: private, subtree, shared (for temp-write)
+    #[arg(long)]
+    pub visibility: Option<String>,
+    /// Target agent status: completed, cancelled, paused, active (for complete-agent)
+    #[arg(long)]
+    pub status: Option<String>,
+    /// Task priority: normal, high, urgent (for task-start, task-interrupt)
+    #[arg(long)]
+    pub priority: Option<String>,
+    /// Pullback prompt language: en or th (for check-drift)
+    #[arg(long)]
+    pub lang: Option<String>,
+    /// Task step title (repeatable; optional status prefix pending:/in_progress:/done:/blocked:)
+    #[arg(long)]
+    pub step: Vec<String>,
+    /// Tag (repeatable, for temp-write)
+    #[arg(long)]
+    pub tag: Vec<String>,
+    /// Temp memory ID to pin onto a task (repeatable, for task-checkpoint)
+    #[arg(long)]
+    pub pin_temp: Vec<String>,
+    /// Subagent ID to attach to a task (repeatable, for task-checkpoint)
+    #[arg(long)]
+    pub subagent: Vec<String>,
+    /// Temp memory ID to promote on agent completion (repeatable, for complete-agent)
+    #[arg(long)]
+    pub promote_temp: Vec<String>,
+    /// Lease/expiry TTL in minutes
+    #[arg(long)]
+    pub ttl_minutes: Option<u32>,
+    /// Maximum items to return (for temp-read)
+    #[arg(long)]
+    pub limit: Option<usize>,
+    /// Optional importance score in [0.0, 1.0] (for temp-promote)
+    #[arg(long)]
+    pub importance: Option<f32>,
+    /// Pin promoted permanent memory (for temp-promote)
+    #[arg(long)]
+    pub pin: bool,
+    /// Include already-promoted items (for temp-read)
+    #[arg(long)]
+    pub include_promoted: bool,
+    /// Transfer unpromoted temp memories to parent agent (for complete-agent)
+    #[arg(long)]
+    pub transfer_temp_to_parent: bool,
+    /// Skip automatic pullback of suspended task (for task-complete)
+    #[arg(long)]
+    pub no_auto_pullback: bool,
+    /// Clear unpromoted temp memories of completed task (for task-complete)
+    #[arg(long)]
+    pub clear_temp: bool,
+    /// Emit output as JSON
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -3144,11 +2923,12 @@ pub fn run_brain_command(paths: &StorePaths, cmd: BrainCommand) -> Result<()> {
             print_value_summary(&value);
             Ok(())
         }
-        BrainCommand::Workspace { command } => run_workspace_command(paths, *command),
+        BrainCommand::Workspace { args } => run_workspace_command(paths, args),
     }
 }
 
-fn run_workspace_command(paths: &StorePaths, cmd: WorkspaceCommand) -> Result<()> {
+#[inline(never)]
+fn run_workspace_command(paths: &StorePaths, args: Box<WorkspaceCliArgs>) -> Result<()> {
     use crate::brain::workspace::{
         check_topic_drift_scoped, checkpoint_task, clear_temp_memories, complete_agent,
         complete_task, interrupt_task, promote_temp_memory, read_temp_memories_scoped,
@@ -3159,16 +2939,16 @@ fn run_workspace_command(paths: &StorePaths, cmd: WorkspaceCommand) -> Result<()
         TempMemoryReadQuery, TempMemoryVisibility, TempMemoryWriteRequest, TopicDriftRequest,
     };
 
-    match cmd {
-        WorkspaceCommand::Status {
-            scope,
-            conversation,
-            json,
-        } => {
+    let args = *args;
+    let action = args.action.trim().to_ascii_lowercase().replace('_', "-");
+    let json = args.json;
+
+    match action.as_str() {
+        "status" => {
             let overview = workspace_overview_scoped(
                 paths,
-                scope.as_deref(),
-                conversation.as_deref(),
+                args.scope.as_deref(),
+                args.conversation.as_deref(),
                 None,
             )?;
             if json {
@@ -3236,28 +3016,21 @@ fn run_workspace_command(paths: &StorePaths, cmd: WorkspaceCommand) -> Result<()
             }
             Ok(())
         }
-        WorkspaceCommand::RegisterAgent {
-            agent,
-            parent,
-            role,
-            scope,
-            conversation,
-            worktree,
-            own,
-            ttl_minutes,
-            json,
-        } => {
+        "register-agent" => {
+            let agent = args
+                .agent
+                .ok_or_else(|| anyhow::anyhow!("--agent is required for --action register-agent"))?;
             let result = register_agent(
                 paths,
                 AgentRegisterRequest {
-                    scope,
-                    conversation_id: conversation,
+                    scope: args.scope,
+                    conversation_id: args.conversation,
                     agent_id: agent,
-                    parent_agent_id: parent,
-                    role,
-                    worktree,
-                    owned_paths: own,
-                    ttl_minutes,
+                    parent_agent_id: args.parent,
+                    role: args.role,
+                    worktree: args.worktree,
+                    owned_paths: args.own,
+                    ttl_minutes: args.ttl_minutes,
                 },
                 None,
             )?;
@@ -3296,24 +3069,19 @@ fn run_workspace_command(paths: &StorePaths, cmd: WorkspaceCommand) -> Result<()
             }
             Ok(())
         }
-        WorkspaceCommand::CompleteAgent {
-            agent,
-            scope,
-            summary,
-            status,
-            transfer_temp_to_parent,
-            promote_temp,
-            json,
-        } => {
+        "complete-agent" => {
+            let agent = args
+                .agent
+                .ok_or_else(|| anyhow::anyhow!("--agent is required for --action complete-agent"))?;
             let result = complete_agent(
                 paths,
                 AgentCompleteRequest {
-                    scope,
+                    scope: args.scope,
                     agent_id: agent,
-                    handoff_summary: summary,
-                    status: status.as_deref().map(AgentStatus::parse_loose),
-                    transfer_temp_to_parent,
-                    promote_temp_ids: promote_temp,
+                    handoff_summary: args.summary,
+                    status: args.status.as_deref().map(AgentStatus::parse_loose),
+                    transfer_temp_to_parent: args.transfer_temp_to_parent,
+                    promote_temp_ids: args.promote_temp,
                 },
                 None,
             )?;
@@ -3336,32 +3104,29 @@ fn run_workspace_command(paths: &StorePaths, cmd: WorkspaceCommand) -> Result<()
             }
             Ok(())
         }
-        WorkspaceCommand::TempWrite {
-            title,
-            content,
-            scope,
-            conversation,
-            agent,
-            task_id,
-            kind,
-            visibility,
-            tag,
-            ttl_minutes,
-            json,
-        } => {
+        "temp-write" => {
+            let title = args
+                .title
+                .ok_or_else(|| anyhow::anyhow!("--title is required for --action temp-write"))?;
+            let content = args
+                .content
+                .ok_or_else(|| anyhow::anyhow!("--content is required for --action temp-write"))?;
             let item = write_temp_memory(
                 paths,
                 TempMemoryWriteRequest {
-                    scope,
-                    conversation_id: conversation,
-                    agent_id: agent,
-                    task_id,
-                    kind: kind.as_deref().map(TempMemoryKind::parse_loose),
-                    visibility: visibility.as_deref().map(TempMemoryVisibility::parse_loose),
+                    scope: args.scope,
+                    conversation_id: args.conversation,
+                    agent_id: args.agent,
+                    task_id: args.task_id,
+                    kind: args.kind.as_deref().map(TempMemoryKind::parse_loose),
+                    visibility: args
+                        .visibility
+                        .as_deref()
+                        .map(TempMemoryVisibility::parse_loose),
                     title,
                     content,
-                    tags: tag,
-                    ttl_minutes,
+                    tags: args.tag,
+                    ttl_minutes: args.ttl_minutes,
                 },
                 None,
             )?;
@@ -3383,28 +3148,18 @@ fn run_workspace_command(paths: &StorePaths, cmd: WorkspaceCommand) -> Result<()
             println!("  {}", one_line_snippet(&item.content, SNIPPET_MAX_CHARS));
             Ok(())
         }
-        WorkspaceCommand::TempRead {
-            scope,
-            conversation,
-            agent,
-            requester,
-            task_id,
-            kind,
-            include_promoted,
-            limit,
-            json,
-        } => {
+        "temp-read" => {
             let items = read_temp_memories_scoped(
                 paths,
                 &TempMemoryReadQuery {
-                    scope,
-                    conversation_id: conversation,
-                    agent_id: agent,
-                    requester_agent_id: requester,
-                    task_id,
-                    kind: kind.as_deref().map(TempMemoryKind::parse_loose),
-                    include_promoted,
-                    limit,
+                    scope: args.scope,
+                    conversation_id: args.conversation,
+                    agent_id: args.agent,
+                    requester_agent_id: args.requester,
+                    task_id: args.task_id,
+                    kind: args.kind.as_deref().map(TempMemoryKind::parse_loose),
+                    include_promoted: args.include_promoted,
+                    limit: args.limit,
                 },
                 None,
             )?;
@@ -3438,22 +3193,18 @@ fn run_workspace_command(paths: &StorePaths, cmd: WorkspaceCommand) -> Result<()
             }
             Ok(())
         }
-        WorkspaceCommand::TempPromote {
-            temp_id,
-            namespace,
-            kind,
-            pin,
-            importance,
-            json,
-        } => {
+        "temp-promote" => {
+            let temp_id = args
+                .temp_id
+                .ok_or_else(|| anyhow::anyhow!("--temp-id is required for --action temp-promote"))?;
             let result = promote_temp_memory(
                 paths,
                 TempMemoryPromoteRequest {
                     temp_id,
-                    namespace,
-                    memory_kind: kind.as_deref().map(MemoryKind::parse_loose),
-                    pinned: Some(pin),
-                    importance,
+                    namespace: args.namespace,
+                    memory_kind: args.kind.as_deref().map(MemoryKind::parse_loose),
+                    pinned: Some(args.pin),
+                    importance: args.importance,
                 },
                 None,
             )?;
@@ -3466,22 +3217,15 @@ fn run_workspace_command(paths: &StorePaths, cmd: WorkspaceCommand) -> Result<()
             );
             Ok(())
         }
-        WorkspaceCommand::TempClear {
-            scope,
-            conversation,
-            agent,
-            task_id,
-            temp_id,
-            json,
-        } => {
+        "temp-clear" => {
             let result = clear_temp_memories(
                 paths,
                 TempMemoryClearRequest {
-                    scope,
-                    conversation_id: conversation,
-                    agent_id: agent,
-                    task_id,
-                    temp_id,
+                    scope: args.scope,
+                    conversation_id: args.conversation,
+                    agent_id: args.agent,
+                    task_id: args.task_id,
+                    temp_id: args.temp_id,
                 },
                 None,
             )?;
@@ -3491,28 +3235,24 @@ fn run_workspace_command(paths: &StorePaths, cmd: WorkspaceCommand) -> Result<()
             println!("Cleared {} temp memor(ies).", result.removed_count);
             Ok(())
         }
-        WorkspaceCommand::TaskStart {
-            title,
-            goal,
-            step,
-            priority,
-            scope,
-            conversation,
-            agent,
-            parent_task_id,
-            json,
-        } => {
+        "task-start" => {
+            let title = args
+                .title
+                .ok_or_else(|| anyhow::anyhow!("--title is required for --action task-start"))?;
+            let goal = args
+                .goal
+                .ok_or_else(|| anyhow::anyhow!("--goal is required for --action task-start"))?;
             let frame = start_task(
                 paths,
                 TaskStartRequest {
-                    scope,
-                    conversation_id: conversation,
-                    agent_id: agent,
-                    parent_task_id,
+                    scope: args.scope,
+                    conversation_id: args.conversation,
+                    agent_id: args.agent,
+                    parent_task_id: args.parent_task_id,
                     title,
                     goal,
-                    steps: parse_cli_task_steps(&step),
-                    priority: priority.as_deref().map(TaskPriority::parse_loose),
+                    steps: parse_cli_task_steps(&args.step),
+                    priority: args.priority.as_deref().map(TaskPriority::parse_loose),
                 },
                 None,
             )?;
@@ -3534,33 +3274,23 @@ fn run_workspace_command(paths: &StorePaths, cmd: WorkspaceCommand) -> Result<()
             println!("  goal: {}", one_line_snippet(&frame.goal, SNIPPET_MAX_CHARS));
             Ok(())
         }
-        WorkspaceCommand::TaskCheckpoint {
-            task_id,
-            summary,
-            step,
-            pin_temp,
-            subagent,
-            scope,
-            conversation,
-            agent,
-            json,
-        } => {
-            let steps = if step.is_empty() {
+        "task-checkpoint" => {
+            let steps = if args.step.is_empty() {
                 None
             } else {
-                Some(parse_cli_task_steps(&step))
+                Some(parse_cli_task_steps(&args.step))
             };
             let frame = checkpoint_task(
                 paths,
                 TaskCheckpointRequest {
-                    scope,
-                    conversation_id: conversation,
-                    agent_id: agent,
-                    task_id,
-                    checkpoint_summary: summary,
+                    scope: args.scope,
+                    conversation_id: args.conversation,
+                    agent_id: args.agent,
+                    task_id: args.task_id,
+                    checkpoint_summary: args.summary,
                     steps,
-                    pin_temp_memory_ids: pin_temp,
-                    attach_subagent_ids: subagent,
+                    pin_temp_memory_ids: args.pin_temp,
+                    attach_subagent_ids: args.subagent,
                 },
                 None,
             )?;
@@ -3581,31 +3311,26 @@ fn run_workspace_command(paths: &StorePaths, cmd: WorkspaceCommand) -> Result<()
             }
             Ok(())
         }
-        WorkspaceCommand::TaskInterrupt {
-            new_title,
-            new_goal,
-            new_step,
-            checkpoint,
-            reason,
-            priority,
-            scope,
-            conversation,
-            agent,
-            json,
-        } => {
+        "task-interrupt" => {
+            let new_title = args
+                .title
+                .ok_or_else(|| anyhow::anyhow!("--title is required for --action task-interrupt"))?;
+            let new_goal = args
+                .goal
+                .ok_or_else(|| anyhow::anyhow!("--goal is required for --action task-interrupt"))?;
             let result = interrupt_task(
                 paths,
                 TaskInterruptRequest {
-                    scope,
-                    conversation_id: conversation,
-                    agent_id: agent,
-                    checkpoint_summary: checkpoint,
-                    interrupt_reason: reason,
+                    scope: args.scope,
+                    conversation_id: args.conversation,
+                    agent_id: args.agent,
+                    checkpoint_summary: args.summary,
+                    interrupt_reason: args.reason,
                     new_title,
                     new_goal,
-                    new_steps: parse_cli_task_steps(&new_step),
-                    priority: priority.as_deref().map(TaskPriority::parse_loose),
-                    pin_temp_memory_ids: Vec::new(),
+                    new_steps: parse_cli_task_steps(&args.step),
+                    priority: args.priority.as_deref().map(TaskPriority::parse_loose),
+                    pin_temp_memory_ids: args.pin_temp,
                 },
                 None,
             )?;
@@ -3627,22 +3352,15 @@ fn run_workspace_command(paths: &StorePaths, cmd: WorkspaceCommand) -> Result<()
             }
             Ok(())
         }
-        WorkspaceCommand::TaskResume {
-            task_id,
-            current_checkpoint,
-            scope,
-            conversation,
-            agent,
-            json,
-        } => {
+        "task-resume" => {
             let briefing = resume_task(
                 paths,
                 TaskResumeRequest {
-                    scope,
-                    conversation_id: conversation,
-                    agent_id: agent,
-                    task_id,
-                    current_checkpoint_summary: current_checkpoint,
+                    scope: args.scope,
+                    conversation_id: args.conversation,
+                    agent_id: args.agent,
+                    task_id: args.task_id,
+                    current_checkpoint_summary: args.summary,
                 },
                 None,
             )?;
@@ -3662,26 +3380,17 @@ fn run_workspace_command(paths: &StorePaths, cmd: WorkspaceCommand) -> Result<()
             println!("  {}", briefing.pullback_prompt_en);
             Ok(())
         }
-        WorkspaceCommand::TaskComplete {
-            task_id,
-            summary,
-            no_auto_pullback,
-            clear_temp,
-            scope,
-            conversation,
-            agent,
-            json,
-        } => {
+        "task-complete" => {
             let result = complete_task(
                 paths,
                 TaskCompleteRequest {
-                    scope,
-                    conversation_id: conversation,
-                    agent_id: agent,
-                    task_id,
-                    completion_summary: summary,
-                    auto_pullback: !no_auto_pullback,
-                    clear_task_temp_memory: clear_temp,
+                    scope: args.scope,
+                    conversation_id: args.conversation,
+                    agent_id: args.agent,
+                    task_id: args.task_id,
+                    completion_summary: args.summary,
+                    auto_pullback: !args.no_auto_pullback,
+                    clear_task_temp_memory: args.clear_temp,
                 },
                 None,
             )?;
@@ -3703,22 +3412,18 @@ fn run_workspace_command(paths: &StorePaths, cmd: WorkspaceCommand) -> Result<()
             }
             Ok(())
         }
-        WorkspaceCommand::CheckDrift {
-            message,
-            scope,
-            conversation,
-            agent,
-            lang,
-            json,
-        } => {
+        "check-drift" => {
+            let message = args
+                .message
+                .ok_or_else(|| anyhow::anyhow!("--message is required for --action check-drift"))?;
             let assessment = check_topic_drift_scoped(
                 paths,
                 &TopicDriftRequest {
-                    scope,
-                    conversation_id: conversation,
-                    agent_id: agent,
+                    scope: args.scope,
+                    conversation_id: args.conversation,
+                    agent_id: args.agent,
                     message,
-                    lang,
+                    lang: args.lang,
                 },
                 None,
             )?;
@@ -3744,6 +3449,9 @@ fn run_workspace_command(paths: &StorePaths, cmd: WorkspaceCommand) -> Result<()
             }
             Ok(())
         }
+        other => bail!(
+            "unknown workspace action '{other}'; valid: status, register-agent, complete-agent, temp-write, temp-read, temp-promote, temp-clear, task-start, task-checkpoint, task-interrupt, task-resume, task-complete, check-drift"
+        ),
     }
 }
 
@@ -14283,12 +13991,12 @@ mod tests {
     }
 
     #[test]
-    fn cli_brain_workspace_parse_and_roundtrip() {
-        // Parse all 13 workspace subcommands via clap.
+    fn cli_brain_workspace_clap_parsing() {
         let parsed_status = TestCli::try_parse_from([
             "panyaforge",
             "brain",
             "workspace",
+            "--action",
             "status",
             "--scope",
             "proj",
@@ -14308,6 +14016,7 @@ mod tests {
             "panyaforge",
             "brain",
             "workspace",
+            "--action",
             "register-agent",
             "--agent",
             "cli-eng",
@@ -14332,24 +14041,15 @@ mod tests {
         .unwrap();
         match parsed_reg.cmd {
             TestRoot::Brain {
-                cmd: BrainCommand::Workspace { command },
-            } => match *command {
-                WorkspaceCommand::RegisterAgent {
-                    agent,
-                    parent,
-                    own,
-                    ttl_minutes,
-                    json,
-                    ..
-                } => {
-                    assert_eq!(agent, "cli-eng");
-                    assert_eq!(parent.as_deref(), Some("main"));
-                    assert_eq!(own, vec!["src/cli_brain.rs", "src/cli_extra.rs"]);
-                    assert_eq!(ttl_minutes, Some(120));
-                    assert!(json);
-                }
-                other => panic!("unexpected workspace command: {other:?}"),
-            },
+                cmd: BrainCommand::Workspace { args },
+            } => {
+                assert_eq!(args.action, "register-agent");
+                assert_eq!(args.agent.as_deref(), Some("cli-eng"));
+                assert_eq!(args.parent.as_deref(), Some("main"));
+                assert_eq!(args.own, vec!["src/cli_brain.rs", "src/cli_extra.rs"]);
+                assert_eq!(args.ttl_minutes, Some(120));
+                assert!(args.json);
+            }
             other => panic!("unexpected root command: {other:?}"),
         }
 
@@ -14357,7 +14057,9 @@ mod tests {
             "panyaforge",
             "brain",
             "workspace",
+            "--action",
             "check-drift",
+            "--message",
             "by the way what is for lunch?",
             "--scope",
             "proj",
@@ -14372,105 +14074,94 @@ mod tests {
         .unwrap();
         match parsed_drift.cmd {
             TestRoot::Brain {
-                cmd: BrainCommand::Workspace { command },
-            } => match *command {
-                WorkspaceCommand::CheckDrift {
-                    message,
-                    lang,
-                    json,
-                    ..
-                } => {
-                    assert_eq!(message, "by the way what is for lunch?");
-                    assert_eq!(lang.as_deref(), Some("en"));
-                    assert!(json);
-                }
-                other => panic!("unexpected workspace command: {other:?}"),
-            },
+                cmd: BrainCommand::Workspace { args },
+            } => {
+                assert_eq!(args.action, "check-drift");
+                assert_eq!(args.message.as_deref(), Some("by the way what is for lunch?"));
+                assert_eq!(args.lang.as_deref(), Some("en"));
+                assert!(args.json);
+            }
             other => panic!("unexpected root command: {other:?}"),
         }
+    }
 
-        // End-to-end execution across all 13 workspace subcommands.
+    #[test]
+    fn cli_brain_workspace_parse_and_roundtrip() {
+        #[inline(never)]
+        fn exec_ws(paths: &StorePaths, args: WorkspaceCliArgs) {
+            run_workspace_command(paths, Box::new(args)).unwrap();
+        }
+
         let dir = tempdir().unwrap();
         let paths = StorePaths::from_root(dir.path().join("store"));
 
         // 1. Register root & child agent
-        run_brain_command(
+        exec_ws(
             &paths,
-            BrainCommand::Workspace {
-                command: Box::new(WorkspaceCommand::RegisterAgent {
-                    agent: "main".to_string(),
-                    parent: None,
-                    role: Some("coordinator".to_string()),
-                    scope: Some("proj".to_string()),
-                    conversation: Some("conv-1".to_string()),
-                    worktree: None,
-                    own: vec!["Cargo.toml".to_string()],
-                    ttl_minutes: Some(60),
-                    json: false,
-                }),
+            WorkspaceCliArgs {
+                action: "register-agent".to_string(),
+                agent: Some("main".to_string()),
+                role: Some("coordinator".to_string()),
+                scope: Some("proj".to_string()),
+                conversation: Some("conv-1".to_string()),
+                own: vec!["Cargo.toml".to_string()],
+                ttl_minutes: Some(60),
+                ..Default::default()
             },
-        )
-        .unwrap();
-        run_brain_command(
+        );
+        exec_ws(
             &paths,
-            BrainCommand::Workspace {
-                command: Box::new(WorkspaceCommand::RegisterAgent {
-                    agent: "cli-eng".to_string(),
-                    parent: Some("main".to_string()),
-                    role: Some("cli".to_string()),
-                    scope: Some("proj".to_string()),
-                    conversation: Some("conv-1".to_string()),
-                    worktree: Some("work/wire-cli-workspace".to_string()),
-                    own: vec!["src/cli_brain.rs".to_string()],
-                    ttl_minutes: Some(60),
-                    json: true,
-                }),
+            WorkspaceCliArgs {
+                action: "register-agent".to_string(),
+                agent: Some("cli-eng".to_string()),
+                parent: Some("main".to_string()),
+                role: Some("cli".to_string()),
+                scope: Some("proj".to_string()),
+                conversation: Some("conv-1".to_string()),
+                worktree: Some("work/wire-cli-workspace".to_string()),
+                own: vec!["src/cli_brain.rs".to_string()],
+                ttl_minutes: Some(60),
+                json: true,
+                ..Default::default()
             },
-        )
-        .unwrap();
+        );
 
-        // 2. Start task, checkpoint, interrupt, check-drift, resume, complete
-        run_brain_command(
+        // 2. Start task
+        exec_ws(
             &paths,
-            BrainCommand::Workspace {
-                command: Box::new(WorkspaceCommand::TaskStart {
-                    title: "Wire CLI workspace".to_string(),
-                    goal: "Add brain workspace subcommands to cli_brain.rs".to_string(),
-                    step: vec![
-                        "in_progress:Add WorkspaceCommand enum".to_string(),
-                        "Run clippy".to_string(),
-                    ],
-                    priority: Some("high".to_string()),
-                    scope: Some("proj".to_string()),
-                    conversation: Some("conv-1".to_string()),
-                    agent: Some("main".to_string()),
-                    parent_task_id: None,
-                    json: false,
-                }),
+            WorkspaceCliArgs {
+                action: "task-start".to_string(),
+                title: Some("Wire CLI workspace".to_string()),
+                goal: Some("Add brain workspace actions to cli_brain.rs".to_string()),
+                step: vec![
+                    "in_progress:Add WorkspaceCliArgs".to_string(),
+                    "Run clippy".to_string(),
+                ],
+                priority: Some("high".to_string()),
+                scope: Some("proj".to_string()),
+                conversation: Some("conv-1".to_string()),
+                agent: Some("main".to_string()),
+                ..Default::default()
             },
-        )
-        .unwrap();
+        );
 
-        // 3. Temp write, read, promote, clear
-        run_brain_command(
+        // 3. Temp write, read, checkpoint, interrupt, check-drift, status, complete, resume, promote, clear, complete-agent
+        exec_ws(
             &paths,
-            BrainCommand::Workspace {
-                command: Box::new(WorkspaceCommand::TempWrite {
-                    title: "CLI flag checklist".to_string(),
-                    content: "All 13 workspace subcommands support --json.".to_string(),
-                    scope: Some("proj".to_string()),
-                    conversation: Some("conv-1".to_string()),
-                    agent: Some("cli-eng".to_string()),
-                    task_id: None,
-                    kind: Some("observation".to_string()),
-                    visibility: Some("subtree".to_string()),
-                    tag: vec!["cli".to_string()],
-                    ttl_minutes: Some(30),
-                    json: false,
-                }),
+            WorkspaceCliArgs {
+                action: "temp-write".to_string(),
+                title: Some("CLI flag checklist".to_string()),
+                content: Some("All 13 workspace actions support --json.".to_string()),
+                scope: Some("proj".to_string()),
+                conversation: Some("conv-1".to_string()),
+                agent: Some("cli-eng".to_string()),
+                kind: Some("observation".to_string()),
+                visibility: Some("subtree".to_string()),
+                tag: vec!["cli".to_string()],
+                ttl_minutes: Some(30),
+                ..Default::default()
             },
-        )
-        .unwrap();
+        );
 
         let temps = crate::brain::workspace::read_temp_memories_scoped(
             &paths,
@@ -14484,187 +14175,150 @@ mod tests {
         assert_eq!(temps.len(), 1);
         let temp_id = temps[0].id.clone();
 
-        run_brain_command(
+        exec_ws(
             &paths,
-            BrainCommand::Workspace {
-                command: Box::new(WorkspaceCommand::TempRead {
-                    scope: Some("proj".to_string()),
-                    conversation: Some("conv-1".to_string()),
-                    agent: None,
-                    requester: Some("main".to_string()),
-                    task_id: None,
-                    kind: Some("observation".to_string()),
-                    include_promoted: false,
-                    limit: Some(10),
-                    json: false,
-                }),
+            WorkspaceCliArgs {
+                action: "temp-read".to_string(),
+                scope: Some("proj".to_string()),
+                conversation: Some("conv-1".to_string()),
+                requester: Some("main".to_string()),
+                kind: Some("observation".to_string()),
+                limit: Some(10),
+                ..Default::default()
             },
-        )
-        .unwrap();
+        );
 
-        run_brain_command(
+        exec_ws(
             &paths,
-            BrainCommand::Workspace {
-                command: Box::new(WorkspaceCommand::TaskCheckpoint {
-                    task_id: None,
-                    summary: Some("Enum wired, verifying handlers".to_string()),
-                    step: vec![
-                        "done:Add WorkspaceCommand enum".to_string(),
-                        "in_progress:Run clippy".to_string(),
-                    ],
-                    pin_temp: vec![temp_id.clone()],
-                    subagent: vec!["cli-eng".to_string()],
-                    scope: Some("proj".to_string()),
-                    conversation: Some("conv-1".to_string()),
-                    agent: Some("main".to_string()),
-                    json: false,
-                }),
+            WorkspaceCliArgs {
+                action: "task-checkpoint".to_string(),
+                summary: Some("Args wired, verifying handlers".to_string()),
+                step: vec![
+                    "done:Add WorkspaceCliArgs".to_string(),
+                    "in_progress:Run clippy".to_string(),
+                ],
+                pin_temp: vec![temp_id.clone()],
+                subagent: vec!["cli-eng".to_string()],
+                scope: Some("proj".to_string()),
+                conversation: Some("conv-1".to_string()),
+                agent: Some("main".to_string()),
+                ..Default::default()
             },
-        )
-        .unwrap();
+        );
 
-        run_brain_command(
+        exec_ws(
             &paths,
-            BrainCommand::Workspace {
-                command: Box::new(WorkspaceCommand::TaskInterrupt {
-                    new_title: "Hotfix build".to_string(),
-                    new_goal: "Fix urgent CI warning".to_string(),
-                    new_step: vec!["Check logs".to_string()],
-                    checkpoint: Some("Paused before clippy".to_string()),
-                    reason: Some("CI red".to_string()),
-                    priority: Some("urgent".to_string()),
-                    scope: Some("proj".to_string()),
-                    conversation: Some("conv-1".to_string()),
-                    agent: Some("main".to_string()),
-                    json: false,
-                }),
+            WorkspaceCliArgs {
+                action: "task-interrupt".to_string(),
+                title: Some("Hotfix build".to_string()),
+                goal: Some("Fix urgent CI warning".to_string()),
+                step: vec!["Check logs".to_string()],
+                summary: Some("Paused before clippy".to_string()),
+                reason: Some("CI red".to_string()),
+                priority: Some("urgent".to_string()),
+                scope: Some("proj".to_string()),
+                conversation: Some("conv-1".to_string()),
+                agent: Some("main".to_string()),
+                ..Default::default()
             },
-        )
-        .unwrap();
+        );
 
-        run_brain_command(
+        exec_ws(
             &paths,
-            BrainCommand::Workspace {
-                command: Box::new(WorkspaceCommand::CheckDrift {
-                    message: "back to Wire CLI workspace".to_string(),
-                    scope: Some("proj".to_string()),
-                    conversation: Some("conv-1".to_string()),
-                    agent: Some("main".to_string()),
-                    lang: Some("en".to_string()),
-                    json: false,
-                }),
+            WorkspaceCliArgs {
+                action: "check-drift".to_string(),
+                message: Some("back to Wire CLI workspace".to_string()),
+                scope: Some("proj".to_string()),
+                conversation: Some("conv-1".to_string()),
+                agent: Some("main".to_string()),
+                lang: Some("en".to_string()),
+                ..Default::default()
             },
-        )
-        .unwrap();
+        );
 
-        run_brain_command(
+        exec_ws(
             &paths,
-            BrainCommand::Workspace {
-                command: Box::new(WorkspaceCommand::Status {
-                    scope: Some("proj".to_string()),
-                    conversation: Some("conv-1".to_string()),
-                    json: false,
-                }),
+            WorkspaceCliArgs {
+                action: "status".to_string(),
+                scope: Some("proj".to_string()),
+                conversation: Some("conv-1".to_string()),
+                ..Default::default()
             },
-        )
-        .unwrap();
+        );
 
-        run_brain_command(
+        exec_ws(
             &paths,
-            BrainCommand::Workspace {
-                command: Box::new(WorkspaceCommand::TaskComplete {
-                    task_id: None,
-                    summary: Some("CI green".to_string()),
-                    no_auto_pullback: false,
-                    clear_temp: false,
-                    scope: Some("proj".to_string()),
-                    conversation: Some("conv-1".to_string()),
-                    agent: Some("main".to_string()),
-                    json: false,
-                }),
+            WorkspaceCliArgs {
+                action: "task-complete".to_string(),
+                summary: Some("CI green".to_string()),
+                scope: Some("proj".to_string()),
+                conversation: Some("conv-1".to_string()),
+                agent: Some("main".to_string()),
+                ..Default::default()
             },
-        )
-        .unwrap();
+        );
 
-        // Interrupt again and explicitly test task-resume
-        run_brain_command(
+        exec_ws(
             &paths,
-            BrainCommand::Workspace {
-                command: Box::new(WorkspaceCommand::TaskInterrupt {
-                    new_title: "Side quest".to_string(),
-                    new_goal: "Inspect logs".to_string(),
-                    new_step: vec![],
-                    checkpoint: Some("Paused again".to_string()),
-                    reason: None,
-                    priority: None,
-                    scope: Some("proj".to_string()),
-                    conversation: Some("conv-1".to_string()),
-                    agent: Some("main".to_string()),
-                    json: true,
-                }),
+            WorkspaceCliArgs {
+                action: "task-interrupt".to_string(),
+                title: Some("Side quest".to_string()),
+                goal: Some("Inspect logs".to_string()),
+                summary: Some("Paused again".to_string()),
+                scope: Some("proj".to_string()),
+                conversation: Some("conv-1".to_string()),
+                agent: Some("main".to_string()),
+                json: true,
+                ..Default::default()
             },
-        )
-        .unwrap();
+        );
 
-        run_brain_command(
+        exec_ws(
             &paths,
-            BrainCommand::Workspace {
-                command: Box::new(WorkspaceCommand::TaskResume {
-                    task_id: None,
-                    current_checkpoint: Some("Side quest paused".to_string()),
-                    scope: Some("proj".to_string()),
-                    conversation: Some("conv-1".to_string()),
-                    agent: Some("main".to_string()),
-                    json: false,
-                }),
+            WorkspaceCliArgs {
+                action: "task-resume".to_string(),
+                summary: Some("Side quest paused".to_string()),
+                scope: Some("proj".to_string()),
+                conversation: Some("conv-1".to_string()),
+                agent: Some("main".to_string()),
+                ..Default::default()
             },
-        )
-        .unwrap();
+        );
 
-        run_brain_command(
+        exec_ws(
             &paths,
-            BrainCommand::Workspace {
-                command: Box::new(WorkspaceCommand::TempPromote {
-                    temp_id: temp_id.clone(),
-                    namespace: Some("proj".to_string()),
-                    kind: Some("project_fact".to_string()),
-                    pin: true,
-                    importance: Some(0.85),
-                    json: false,
-                }),
+            WorkspaceCliArgs {
+                action: "temp-promote".to_string(),
+                temp_id: Some(temp_id.clone()),
+                namespace: Some("proj".to_string()),
+                kind: Some("project_fact".to_string()),
+                pin: true,
+                importance: Some(0.85),
+                ..Default::default()
             },
-        )
-        .unwrap();
+        );
 
-        run_brain_command(
+        exec_ws(
             &paths,
-            BrainCommand::Workspace {
-                command: Box::new(WorkspaceCommand::TempClear {
-                    scope: Some("proj".to_string()),
-                    conversation: None,
-                    agent: None,
-                    task_id: None,
-                    temp_id: Some(temp_id),
-                    json: false,
-                }),
+            WorkspaceCliArgs {
+                action: "temp-clear".to_string(),
+                scope: Some("proj".to_string()),
+                temp_id: Some(temp_id),
+                ..Default::default()
             },
-        )
-        .unwrap();
+        );
 
-        run_brain_command(
+        exec_ws(
             &paths,
-            BrainCommand::Workspace {
-                command: Box::new(WorkspaceCommand::CompleteAgent {
-                    agent: "cli-eng".to_string(),
-                    scope: Some("proj".to_string()),
-                    summary: Some("All CLI workspace commands wired".to_string()),
-                    status: Some("completed".to_string()),
-                    transfer_temp_to_parent: true,
-                    promote_temp: vec![],
-                    json: false,
-                }),
+            WorkspaceCliArgs {
+                action: "complete-agent".to_string(),
+                agent: Some("cli-eng".to_string()),
+                scope: Some("proj".to_string()),
+                summary: Some("All CLI workspace actions wired".to_string()),
+                status: Some("completed".to_string()),
+                transfer_temp_to_parent: true,
+                ..Default::default()
             },
-        )
-        .unwrap();
+        );
     }
 }

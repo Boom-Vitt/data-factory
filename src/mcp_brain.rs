@@ -1555,7 +1555,14 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
-        blackboard_post_tool_definition(),
+        json!({
+            "name": "panyaforge_blackboard_post",
+            "description": "Coordinate multi-agent workspaces and shared working memory. Default action='post' posts a temporary finding, task claim, warning, artifact pointer, or question to the shared blackboard. Additional workspace actions: 'register_agent' (register/update agent or nested subagent with file ownership & conflict detection), 'complete_agent' (handoff + optional temp transfer/promotion), 'temp_write' / 'temp_promote' / 'temp_clear' (ephemeral scratchpad with private|subtree|shared visibility & promotion to permanent memory), and 'task_start' / 'task_checkpoint' / 'task_interrupt' / 'task_resume' / 'task_complete' (interruptible LIFO task stack with automatic pullback).",
+            "inputSchema": {
+                "type": "object",
+                "properties": blackboard_post_input_properties()
+            }
+        }),
         json!({
             "name": "panyaforge_blackboard_read",
             "description": "Read active live entries from the multi-agent shared working-memory blackboard (default action='read', optionally resolving via resolve_id) or inspect the multi-agent workspace via action='workspace_status' (full overview), 'agent_tree' (hierarchical subagent tree & ownership conflicts), 'temp_read' (visibility-aware ephemeral temp memories), 'task_status' (active + suspended LIFO task stack), or 'check_drift' (bilingual EN/TH off-topic drift detector & pullback advisor).",
@@ -2564,7 +2571,7 @@ pub fn brain_tool_definitions() -> Vec<Value> {
     ]
 }
 
-fn blackboard_post_tool_definition() -> Value {
+fn blackboard_post_input_properties() -> Value {
     let mut props = Map::new();
     props.insert(
         "action".to_string(),
@@ -2877,14 +2884,7 @@ fn blackboard_post_tool_definition() -> Value {
         }),
     );
 
-    json!({
-        "name": "panyaforge_blackboard_post",
-        "description": "Coordinate multi-agent workspaces and shared working memory. Default action='post' posts a temporary finding, task claim, warning, artifact pointer, or question to the shared blackboard. Additional workspace actions: 'register_agent' (register/update agent or nested subagent with file ownership & conflict detection), 'complete_agent' (handoff + optional temp transfer/promotion), 'temp_write' / 'temp_promote' / 'temp_clear' (ephemeral scratchpad with private|subtree|shared visibility & promotion to permanent memory), and 'task_start' / 'task_checkpoint' / 'task_interrupt' / 'task_resume' / 'task_complete' (interruptible LIFO task stack with automatic pullback).",
-        "inputSchema": {
-            "type": "object",
-            "properties": Value::Object(props)
-        }
-    })
+    Value::Object(props)
 }
 
 fn is_admin_only_tool(name: &str) -> bool {
@@ -13596,7 +13596,8 @@ mod tests {
             .unwrap()
             .to_string();
 
-        // coord-1 sees subtree item, NOT sub-mcp's private scratch.
+        // Parent coordinator (coord-1) sees its subagent's subtree + private items,
+        // while an unrelated peer agent sees neither.
         let coord_temp = call_ok(
             &paths,
             "panyaforge_blackboard_read",
@@ -13607,8 +13608,18 @@ mod tests {
                 "requester_agent_id": "coord-1"
             }),
         );
-        assert_eq!(coord_temp["structuredContent"]["count"], 1);
-        assert_eq!(coord_temp["structuredContent"]["items"][0]["id"], tmp_sub_id);
+        assert_eq!(coord_temp["structuredContent"]["count"], 2);
+        let peer_temp = call_ok(
+            &paths,
+            "panyaforge_blackboard_read",
+            json!({
+                "action": "temp_read",
+                "scope": "work",
+                "conversation_id": "conv-ws",
+                "requester_agent_id": "unrelated-peer"
+            }),
+        );
+        assert_eq!(peer_temp["structuredContent"]["count"], 0);
 
         // Checkpoint with object steps.
         let cp = call_ok(
