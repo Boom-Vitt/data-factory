@@ -9,6 +9,7 @@
 pub mod bm25;
 pub mod budget;
 pub mod crosslingual;
+pub mod glossary_expand;
 pub mod packer;
 pub mod planner;
 pub mod prospective;
@@ -17,6 +18,7 @@ pub mod raptor;
 pub mod reranker;
 pub mod retriever;
 pub mod sufficiency;
+pub mod thai_morph;
 pub mod tokenizer;
 pub mod vector;
 pub mod verifier;
