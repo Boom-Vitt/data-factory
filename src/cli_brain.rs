@@ -530,108 +530,45 @@ pub struct WorkspaceCliArgs {
     /// Optional conversation identifier
     #[arg(long)]
     pub conversation: Option<String>,
-    /// Optional agent identifier
+    /// Agent identifier (or requester for temp-read)
     #[arg(long)]
     pub agent: Option<String>,
-    /// Optional parent agent identifier (for register-agent)
+    /// Parent agent identifier, requester agent, or worktree/branch ref
     #[arg(long)]
     pub parent: Option<String>,
-    /// Optional requester agent identifier (for temp-read visibility)
+    /// Role, worktree, reason, or language tag (e.g. en/th)
     #[arg(long)]
-    pub requester: Option<String>,
-    /// Optional agent role label (for register-agent)
-    #[arg(long)]
-    pub role: Option<String>,
-    /// Optional git worktree or branch path (for register-agent)
-    #[arg(long)]
-    pub worktree: Option<String>,
-    /// Owned file or directory path (repeatable, for register-agent)
-    #[arg(long)]
-    pub own: Vec<String>,
+    pub meta: Option<String>,
     /// Title (for temp-write, task-start, task-interrupt)
     #[arg(long)]
     pub title: Option<String>,
-    /// Content body (for temp-write)
+    /// Body text: content (temp-write), goal (task-start/interrupt), or message (check-drift)
     #[arg(long)]
     pub content: Option<String>,
-    /// Goal statement (for task-start, task-interrupt)
-    #[arg(long)]
-    pub goal: Option<String>,
     /// Checkpoint, handoff, or completion summary
     #[arg(long)]
     pub summary: Option<String>,
-    /// Interrupt reason (for task-interrupt)
+    /// Target ID: temp_id (temp-promote/clear) or task_id (task-*, temp-write/read/clear)
     #[arg(long)]
-    pub reason: Option<String>,
-    /// Message text to evaluate (for check-drift)
-    #[arg(long)]
-    pub message: Option<String>,
-    /// Target temp memory ID (for temp-promote, temp-clear)
-    #[arg(long)]
-    pub temp_id: Option<String>,
-    /// Target task ID (for temp-write, temp-read, temp-clear, task-checkpoint, task-resume, task-complete)
-    #[arg(long)]
-    pub task_id: Option<String>,
-    /// Optional parent task ID (for task-start)
-    #[arg(long)]
-    pub parent_task_id: Option<String>,
-    /// Target namespace (for temp-promote)
-    #[arg(long)]
-    pub namespace: Option<String>,
-    /// Kind (for temp-write, temp-read, temp-promote)
+    pub id: Option<String>,
+    /// Kind or mode: temp kind, visibility (private/subtree/shared), priority (normal/high/urgent), or agent status
     #[arg(long)]
     pub kind: Option<String>,
-    /// Visibility: private, subtree, shared (for temp-write)
+    /// Secondary mode: visibility (temp-write), priority, status, or lang
     #[arg(long)]
-    pub visibility: Option<String>,
-    /// Target agent status: completed, cancelled, paused, active (for complete-agent)
+    pub mode: Option<String>,
+    /// Repeatable items: owned paths (register-agent), steps (task-*), tags (temp-write), or IDs (promote/pin)
     #[arg(long)]
-    pub status: Option<String>,
-    /// Task priority: normal, high, urgent (for task-start, task-interrupt)
-    #[arg(long)]
-    pub priority: Option<String>,
-    /// Pullback prompt language: en or th (for check-drift)
-    #[arg(long)]
-    pub lang: Option<String>,
-    /// Task step title (repeatable; optional status prefix pending:/in_progress:/done:/blocked:)
-    #[arg(long)]
-    pub step: Vec<String>,
-    /// Tag (repeatable, for temp-write)
-    #[arg(long)]
-    pub tag: Vec<String>,
-    /// Temp memory ID to pin onto a task (repeatable, for task-checkpoint)
-    #[arg(long)]
-    pub pin_temp: Vec<String>,
-    /// Subagent ID to attach to a task (repeatable, for task-checkpoint)
-    #[arg(long)]
-    pub subagent: Vec<String>,
-    /// Temp memory ID to promote on agent completion (repeatable, for complete-agent)
-    #[arg(long)]
-    pub promote_temp: Vec<String>,
-    /// Lease/expiry TTL in minutes
+    pub item: Vec<String>,
+    /// Lease/expiry TTL in minutes or read limit
     #[arg(long)]
     pub ttl_minutes: Option<u32>,
-    /// Maximum items to return (for temp-read)
+    /// Toggle flag: pin (temp-promote), include_promoted (temp-read), transfer_temp_to_parent (complete-agent), or clear_temp (task-complete)
     #[arg(long)]
-    pub limit: Option<usize>,
-    /// Optional importance score in [0.0, 1.0] (for temp-promote)
+    pub flag: bool,
+    /// Optional JSON payload for advanced fields (worktree, subagent, pin_temp, no_auto_pullback, importance, etc.)
     #[arg(long)]
-    pub importance: Option<f32>,
-    /// Pin promoted permanent memory (for temp-promote)
-    #[arg(long)]
-    pub pin: bool,
-    /// Include already-promoted items (for temp-read)
-    #[arg(long)]
-    pub include_promoted: bool,
-    /// Transfer unpromoted temp memories to parent agent (for complete-agent)
-    #[arg(long)]
-    pub transfer_temp_to_parent: bool,
-    /// Skip automatic pullback of suspended task (for task-complete)
-    #[arg(long)]
-    pub no_auto_pullback: bool,
-    /// Clear unpromoted temp memories of completed task (for task-complete)
-    #[arg(long)]
-    pub clear_temp: bool,
+    pub payload: Option<String>,
     /// Emit output as JSON
     #[arg(long)]
     pub json: bool,
@@ -2942,6 +2879,23 @@ fn run_workspace_command(paths: &StorePaths, args: Box<WorkspaceCliArgs>) -> Res
     let args = *args;
     let action = args.action.trim().to_ascii_lowercase().replace('_', "-");
     let json = args.json;
+    let extra: serde_json::Value = match args.payload.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => serde_json::from_str(raw)
+            .with_context(|| "invalid JSON passed to --payload")?,
+        _ => serde_json::json!({}),
+    };
+    let extra_str = |k: &str| extra.get(k).and_then(|v| v.as_str()).map(ToString::to_string);
+    let extra_str_vec = |k: &str| -> Vec<String> {
+        extra
+            .get(k)
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(ToString::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
 
     match action.as_str() {
         "status" => {
@@ -3027,9 +2981,9 @@ fn run_workspace_command(paths: &StorePaths, args: Box<WorkspaceCliArgs>) -> Res
                     conversation_id: args.conversation,
                     agent_id: agent,
                     parent_agent_id: args.parent,
-                    role: args.role,
-                    worktree: args.worktree,
-                    owned_paths: args.own,
+                    role: args.meta.or_else(|| extra_str("role")),
+                    worktree: args.mode.or_else(|| extra_str("worktree")),
+                    owned_paths: args.item,
                     ttl_minutes: args.ttl_minutes,
                 },
                 None,
@@ -3079,9 +3033,9 @@ fn run_workspace_command(paths: &StorePaths, args: Box<WorkspaceCliArgs>) -> Res
                     scope: args.scope,
                     agent_id: agent,
                     handoff_summary: args.summary,
-                    status: args.status.as_deref().map(AgentStatus::parse_loose),
-                    transfer_temp_to_parent: args.transfer_temp_to_parent,
-                    promote_temp_ids: args.promote_temp,
+                    status: args.mode.as_deref().map(AgentStatus::parse_loose),
+                    transfer_temp_to_parent: args.flag,
+                    promote_temp_ids: args.item,
                 },
                 None,
             )?;
@@ -3117,15 +3071,15 @@ fn run_workspace_command(paths: &StorePaths, args: Box<WorkspaceCliArgs>) -> Res
                     scope: args.scope,
                     conversation_id: args.conversation,
                     agent_id: args.agent,
-                    task_id: args.task_id,
+                    task_id: args.id,
                     kind: args.kind.as_deref().map(TempMemoryKind::parse_loose),
                     visibility: args
-                        .visibility
+                        .mode
                         .as_deref()
                         .map(TempMemoryVisibility::parse_loose),
                     title,
                     content,
-                    tags: args.tag,
+                    tags: args.item,
                     ttl_minutes: args.ttl_minutes,
                 },
                 None,
@@ -3155,11 +3109,11 @@ fn run_workspace_command(paths: &StorePaths, args: Box<WorkspaceCliArgs>) -> Res
                     scope: args.scope,
                     conversation_id: args.conversation,
                     agent_id: args.agent,
-                    requester_agent_id: args.requester,
-                    task_id: args.task_id,
+                    requester_agent_id: args.parent,
+                    task_id: args.id,
                     kind: args.kind.as_deref().map(TempMemoryKind::parse_loose),
-                    include_promoted: args.include_promoted,
-                    limit: args.limit,
+                    include_promoted: args.flag,
+                    limit: args.ttl_minutes.map(|n| n as usize),
                 },
                 None,
             )?;
@@ -3195,16 +3149,20 @@ fn run_workspace_command(paths: &StorePaths, args: Box<WorkspaceCliArgs>) -> Res
         }
         "temp-promote" => {
             let temp_id = args
-                .temp_id
-                .ok_or_else(|| anyhow::anyhow!("--temp-id is required for --action temp-promote"))?;
+                .id
+                .ok_or_else(|| anyhow::anyhow!("--id is required for --action temp-promote"))?;
+            let importance = extra
+                .get("importance")
+                .and_then(|v| v.as_f64())
+                .map(|v| v as f32);
             let result = promote_temp_memory(
                 paths,
                 TempMemoryPromoteRequest {
                     temp_id,
-                    namespace: args.namespace,
+                    namespace: args.scope,
                     memory_kind: args.kind.as_deref().map(MemoryKind::parse_loose),
-                    pinned: Some(args.pin),
-                    importance: args.importance,
+                    pinned: Some(args.flag),
+                    importance,
                 },
                 None,
             )?;
@@ -3218,14 +3176,18 @@ fn run_workspace_command(paths: &StorePaths, args: Box<WorkspaceCliArgs>) -> Res
             Ok(())
         }
         "temp-clear" => {
+            let (temp_id, task_id) = match args.id {
+                Some(id) if id.starts_with("tsk-") => (None, Some(id)),
+                other => (other, extra_str("task_id")),
+            };
             let result = clear_temp_memories(
                 paths,
                 TempMemoryClearRequest {
                     scope: args.scope,
                     conversation_id: args.conversation,
                     agent_id: args.agent,
-                    task_id: args.task_id,
-                    temp_id: args.temp_id,
+                    task_id,
+                    temp_id,
                 },
                 None,
             )?;
@@ -3240,19 +3202,19 @@ fn run_workspace_command(paths: &StorePaths, args: Box<WorkspaceCliArgs>) -> Res
                 .title
                 .ok_or_else(|| anyhow::anyhow!("--title is required for --action task-start"))?;
             let goal = args
-                .goal
-                .ok_or_else(|| anyhow::anyhow!("--goal is required for --action task-start"))?;
+                .content
+                .ok_or_else(|| anyhow::anyhow!("--content (goal) is required for --action task-start"))?;
             let frame = start_task(
                 paths,
                 TaskStartRequest {
                     scope: args.scope,
                     conversation_id: args.conversation,
                     agent_id: args.agent,
-                    parent_task_id: args.parent_task_id,
+                    parent_task_id: args.id,
                     title,
                     goal,
-                    steps: parse_cli_task_steps(&args.step),
-                    priority: args.priority.as_deref().map(TaskPriority::parse_loose),
+                    steps: parse_cli_task_steps(&args.item),
+                    priority: args.mode.as_deref().map(TaskPriority::parse_loose),
                 },
                 None,
             )?;
@@ -3275,10 +3237,10 @@ fn run_workspace_command(paths: &StorePaths, args: Box<WorkspaceCliArgs>) -> Res
             Ok(())
         }
         "task-checkpoint" => {
-            let steps = if args.step.is_empty() {
+            let steps = if args.item.is_empty() {
                 None
             } else {
-                Some(parse_cli_task_steps(&args.step))
+                Some(parse_cli_task_steps(&args.item))
             };
             let frame = checkpoint_task(
                 paths,
@@ -3286,11 +3248,11 @@ fn run_workspace_command(paths: &StorePaths, args: Box<WorkspaceCliArgs>) -> Res
                     scope: args.scope,
                     conversation_id: args.conversation,
                     agent_id: args.agent,
-                    task_id: args.task_id,
+                    task_id: args.id,
                     checkpoint_summary: args.summary,
                     steps,
-                    pin_temp_memory_ids: args.pin_temp,
-                    attach_subagent_ids: args.subagent,
+                    pin_temp_memory_ids: extra_str_vec("pin_temp"),
+                    attach_subagent_ids: extra_str_vec("subagents"),
                 },
                 None,
             )?;
@@ -3315,9 +3277,9 @@ fn run_workspace_command(paths: &StorePaths, args: Box<WorkspaceCliArgs>) -> Res
             let new_title = args
                 .title
                 .ok_or_else(|| anyhow::anyhow!("--title is required for --action task-interrupt"))?;
-            let new_goal = args
-                .goal
-                .ok_or_else(|| anyhow::anyhow!("--goal is required for --action task-interrupt"))?;
+            let new_goal = args.content.ok_or_else(|| {
+                anyhow::anyhow!("--content (goal) is required for --action task-interrupt")
+            })?;
             let result = interrupt_task(
                 paths,
                 TaskInterruptRequest {
@@ -3325,12 +3287,12 @@ fn run_workspace_command(paths: &StorePaths, args: Box<WorkspaceCliArgs>) -> Res
                     conversation_id: args.conversation,
                     agent_id: args.agent,
                     checkpoint_summary: args.summary,
-                    interrupt_reason: args.reason,
+                    interrupt_reason: args.meta,
                     new_title,
                     new_goal,
-                    new_steps: parse_cli_task_steps(&args.step),
-                    priority: args.priority.as_deref().map(TaskPriority::parse_loose),
-                    pin_temp_memory_ids: args.pin_temp,
+                    new_steps: parse_cli_task_steps(&args.item),
+                    priority: args.mode.as_deref().map(TaskPriority::parse_loose),
+                    pin_temp_memory_ids: extra_str_vec("pin_temp"),
                 },
                 None,
             )?;
@@ -3359,7 +3321,7 @@ fn run_workspace_command(paths: &StorePaths, args: Box<WorkspaceCliArgs>) -> Res
                     scope: args.scope,
                     conversation_id: args.conversation,
                     agent_id: args.agent,
-                    task_id: args.task_id,
+                    task_id: args.id,
                     current_checkpoint_summary: args.summary,
                 },
                 None,
@@ -3381,16 +3343,20 @@ fn run_workspace_command(paths: &StorePaths, args: Box<WorkspaceCliArgs>) -> Res
             Ok(())
         }
         "task-complete" => {
+            let auto_pullback = !extra
+                .get("no_auto_pullback")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             let result = complete_task(
                 paths,
                 TaskCompleteRequest {
                     scope: args.scope,
                     conversation_id: args.conversation,
                     agent_id: args.agent,
-                    task_id: args.task_id,
+                    task_id: args.id,
                     completion_summary: args.summary,
-                    auto_pullback: !args.no_auto_pullback,
-                    clear_task_temp_memory: args.clear_temp,
+                    auto_pullback,
+                    clear_task_temp_memory: args.flag,
                 },
                 None,
             )?;
@@ -3413,9 +3379,9 @@ fn run_workspace_command(paths: &StorePaths, args: Box<WorkspaceCliArgs>) -> Res
             Ok(())
         }
         "check-drift" => {
-            let message = args
-                .message
-                .ok_or_else(|| anyhow::anyhow!("--message is required for --action check-drift"))?;
+            let message = args.content.ok_or_else(|| {
+                anyhow::anyhow!("--content (message) is required for --action check-drift")
+            })?;
             let assessment = check_topic_drift_scoped(
                 paths,
                 &TopicDriftRequest {
@@ -3423,7 +3389,7 @@ fn run_workspace_command(paths: &StorePaths, args: Box<WorkspaceCliArgs>) -> Res
                     conversation_id: args.conversation,
                     agent_id: args.agent,
                     message,
-                    lang: args.lang,
+                    lang: args.meta.or(args.mode),
                 },
                 None,
             )?;
@@ -14022,17 +13988,17 @@ mod tests {
             "cli-eng",
             "--parent",
             "main",
-            "--role",
+            "--meta",
             "CLI Engineer",
             "--scope",
             "proj",
             "--conversation",
             "conv-1",
-            "--worktree",
+            "--mode",
             "work/wire-cli-workspace",
-            "--own",
+            "--item",
             "src/cli_brain.rs",
-            "--own",
+            "--item",
             "src/cli_extra.rs",
             "--ttl-minutes",
             "120",
@@ -14046,7 +14012,7 @@ mod tests {
                 assert_eq!(args.action, "register-agent");
                 assert_eq!(args.agent.as_deref(), Some("cli-eng"));
                 assert_eq!(args.parent.as_deref(), Some("main"));
-                assert_eq!(args.own, vec!["src/cli_brain.rs", "src/cli_extra.rs"]);
+                assert_eq!(args.item, vec!["src/cli_brain.rs", "src/cli_extra.rs"]);
                 assert_eq!(args.ttl_minutes, Some(120));
                 assert!(args.json);
             }
@@ -14059,7 +14025,7 @@ mod tests {
             "workspace",
             "--action",
             "check-drift",
-            "--message",
+            "--content",
             "by the way what is for lunch?",
             "--scope",
             "proj",
@@ -14067,7 +14033,7 @@ mod tests {
             "conv-1",
             "--agent",
             "main",
-            "--lang",
+            "--meta",
             "en",
             "--json",
         ])
@@ -14077,8 +14043,8 @@ mod tests {
                 cmd: BrainCommand::Workspace { args },
             } => {
                 assert_eq!(args.action, "check-drift");
-                assert_eq!(args.message.as_deref(), Some("by the way what is for lunch?"));
-                assert_eq!(args.lang.as_deref(), Some("en"));
+                assert_eq!(args.content.as_deref(), Some("by the way what is for lunch?"));
+                assert_eq!(args.meta.as_deref(), Some("en"));
                 assert!(args.json);
             }
             other => panic!("unexpected root command: {other:?}"),
@@ -14101,10 +14067,10 @@ mod tests {
             WorkspaceCliArgs {
                 action: "register-agent".to_string(),
                 agent: Some("main".to_string()),
-                role: Some("coordinator".to_string()),
+                meta: Some("coordinator".to_string()),
                 scope: Some("proj".to_string()),
                 conversation: Some("conv-1".to_string()),
-                own: vec!["Cargo.toml".to_string()],
+                item: vec!["Cargo.toml".to_string()],
                 ttl_minutes: Some(60),
                 ..Default::default()
             },
@@ -14115,11 +14081,11 @@ mod tests {
                 action: "register-agent".to_string(),
                 agent: Some("cli-eng".to_string()),
                 parent: Some("main".to_string()),
-                role: Some("cli".to_string()),
+                meta: Some("cli".to_string()),
                 scope: Some("proj".to_string()),
                 conversation: Some("conv-1".to_string()),
-                worktree: Some("work/wire-cli-workspace".to_string()),
-                own: vec!["src/cli_brain.rs".to_string()],
+                mode: Some("work/wire-cli-workspace".to_string()),
+                item: vec!["src/cli_brain.rs".to_string()],
                 ttl_minutes: Some(60),
                 json: true,
                 ..Default::default()
@@ -14132,12 +14098,12 @@ mod tests {
             WorkspaceCliArgs {
                 action: "task-start".to_string(),
                 title: Some("Wire CLI workspace".to_string()),
-                goal: Some("Add brain workspace actions to cli_brain.rs".to_string()),
-                step: vec![
+                content: Some("Add brain workspace actions to cli_brain.rs".to_string()),
+                item: vec![
                     "in_progress:Add WorkspaceCliArgs".to_string(),
                     "Run clippy".to_string(),
                 ],
-                priority: Some("high".to_string()),
+                mode: Some("high".to_string()),
                 scope: Some("proj".to_string()),
                 conversation: Some("conv-1".to_string()),
                 agent: Some("main".to_string()),
@@ -14156,8 +14122,8 @@ mod tests {
                 conversation: Some("conv-1".to_string()),
                 agent: Some("cli-eng".to_string()),
                 kind: Some("observation".to_string()),
-                visibility: Some("subtree".to_string()),
-                tag: vec!["cli".to_string()],
+                mode: Some("subtree".to_string()),
+                item: vec!["cli".to_string()],
                 ttl_minutes: Some(30),
                 ..Default::default()
             },
@@ -14181,9 +14147,9 @@ mod tests {
                 action: "temp-read".to_string(),
                 scope: Some("proj".to_string()),
                 conversation: Some("conv-1".to_string()),
-                requester: Some("main".to_string()),
+                parent: Some("main".to_string()),
                 kind: Some("observation".to_string()),
-                limit: Some(10),
+                ttl_minutes: Some(10),
                 ..Default::default()
             },
         );
@@ -14193,12 +14159,17 @@ mod tests {
             WorkspaceCliArgs {
                 action: "task-checkpoint".to_string(),
                 summary: Some("Args wired, verifying handlers".to_string()),
-                step: vec![
+                item: vec![
                     "done:Add WorkspaceCliArgs".to_string(),
                     "in_progress:Run clippy".to_string(),
                 ],
-                pin_temp: vec![temp_id.clone()],
-                subagent: vec!["cli-eng".to_string()],
+                payload: Some(
+                    serde_json::json!({
+                        "pin_temp": [&temp_id],
+                        "subagents": ["cli-eng"]
+                    })
+                    .to_string(),
+                ),
                 scope: Some("proj".to_string()),
                 conversation: Some("conv-1".to_string()),
                 agent: Some("main".to_string()),
@@ -14211,11 +14182,11 @@ mod tests {
             WorkspaceCliArgs {
                 action: "task-interrupt".to_string(),
                 title: Some("Hotfix build".to_string()),
-                goal: Some("Fix urgent CI warning".to_string()),
-                step: vec!["Check logs".to_string()],
+                content: Some("Fix urgent CI warning".to_string()),
+                item: vec!["Check logs".to_string()],
                 summary: Some("Paused before clippy".to_string()),
-                reason: Some("CI red".to_string()),
-                priority: Some("urgent".to_string()),
+                meta: Some("CI red".to_string()),
+                mode: Some("urgent".to_string()),
                 scope: Some("proj".to_string()),
                 conversation: Some("conv-1".to_string()),
                 agent: Some("main".to_string()),
@@ -14227,11 +14198,11 @@ mod tests {
             &paths,
             WorkspaceCliArgs {
                 action: "check-drift".to_string(),
-                message: Some("back to Wire CLI workspace".to_string()),
+                content: Some("back to Wire CLI workspace".to_string()),
                 scope: Some("proj".to_string()),
                 conversation: Some("conv-1".to_string()),
                 agent: Some("main".to_string()),
-                lang: Some("en".to_string()),
+                meta: Some("en".to_string()),
                 ..Default::default()
             },
         );
@@ -14263,7 +14234,7 @@ mod tests {
             WorkspaceCliArgs {
                 action: "task-interrupt".to_string(),
                 title: Some("Side quest".to_string()),
-                goal: Some("Inspect logs".to_string()),
+                content: Some("Inspect logs".to_string()),
                 summary: Some("Paused again".to_string()),
                 scope: Some("proj".to_string()),
                 conversation: Some("conv-1".to_string()),
@@ -14289,11 +14260,11 @@ mod tests {
             &paths,
             WorkspaceCliArgs {
                 action: "temp-promote".to_string(),
-                temp_id: Some(temp_id.clone()),
-                namespace: Some("proj".to_string()),
+                id: Some(temp_id.clone()),
+                scope: Some("proj".to_string()),
                 kind: Some("project_fact".to_string()),
-                pin: true,
-                importance: Some(0.85),
+                flag: true,
+                payload: Some(r#"{"importance": 0.85}"#.to_string()),
                 ..Default::default()
             },
         );
@@ -14303,7 +14274,7 @@ mod tests {
             WorkspaceCliArgs {
                 action: "temp-clear".to_string(),
                 scope: Some("proj".to_string()),
-                temp_id: Some(temp_id),
+                id: Some(temp_id),
                 ..Default::default()
             },
         );
@@ -14315,8 +14286,8 @@ mod tests {
                 agent: Some("cli-eng".to_string()),
                 scope: Some("proj".to_string()),
                 summary: Some("All CLI workspace actions wired".to_string()),
-                status: Some("completed".to_string()),
-                transfer_temp_to_parent: true,
+                mode: Some("completed".to_string()),
+                flag: true,
                 ..Default::default()
             },
         );
