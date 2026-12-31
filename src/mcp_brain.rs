@@ -10,6 +10,12 @@
 use crate::brain::blackboard::{
     BlackboardKind, BlackboardPostRequest, DEFAULT_TTL_MINUTES, MAX_TTL_MINUTES, MIN_TTL_MINUTES,
 };
+use crate::brain::workspace::{
+    AgentCompleteRequest, AgentRegisterRequest, AgentStatus, TaskCheckpointRequest,
+    TaskCompleteRequest, TaskInterruptRequest, TaskPriority, TaskResumeRequest, TaskStartRequest,
+    TaskStep, TaskStepStatus, TempMemoryClearRequest, TempMemoryKind, TempMemoryPromoteRequest,
+    TempMemoryReadQuery, TempMemoryVisibility, TempMemoryWriteRequest, TopicDriftRequest,
+};
 use crate::brain::heal::{run_brain_heal_scoped, BrainHealConfig};
 use crate::brain::start::BrainStartRequest;
 use crate::brain::sync_bundle::{
@@ -224,7 +230,54 @@ const FEEDBACK_KIND_ENUM: &[&str] = &[
     "positive_signal",
 ];
 
-const BLACKBOARD_KIND_ENUM: &[&str] = &["finding", "task_claim", "warning", "artifact", "question"];
+const BLACKBOARD_POST_ACTION_ENUM: &[&str] = &[
+    "post",
+    "register_agent",
+    "complete_agent",
+    "temp_write",
+    "temp_promote",
+    "temp_clear",
+    "task_start",
+    "task_checkpoint",
+    "task_interrupt",
+    "task_resume",
+    "task_complete",
+];
+const BLACKBOARD_READ_ACTION_ENUM: &[&str] = &[
+    "read",
+    "workspace_status",
+    "agent_tree",
+    "temp_read",
+    "task_status",
+    "check_drift",
+];
+const BLACKBOARD_POST_KIND_ENUM: &[&str] = &[
+    "finding",
+    "task_claim",
+    "warning",
+    "artifact",
+    "question",
+    "scratch",
+    "hypothesis",
+    "observation",
+    "constraint",
+    "checkpoint_note",
+    "partial_result",
+];
+const TEMP_MEMORY_KIND_ENUM: &[&str] = &[
+    "scratch",
+    "hypothesis",
+    "observation",
+    "constraint",
+    "checkpoint_note",
+    "partial_result",
+];
+const TEMP_MEMORY_VISIBILITY_ENUM: &[&str] = &["private", "subtree", "shared"];
+const AGENT_STATUS_ENUM: &[&str] = &["active", "paused", "completed", "cancelled"];
+const TASK_PRIORITY_ENUM: &[&str] = &["normal", "high", "urgent"];
+const MAX_WORKSPACE_STEPS: usize = 64;
+const MAX_WORKSPACE_OWNED_PATHS: usize = 128;
+const MAX_WORKSPACE_PINNED_IDS: usize = 64;
 
 const MEMORY_KIND_ENUM: &[&str] = &[
     "semantic",
@@ -1502,81 +1555,78 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
-        json!({
-            "name": "panyaforge_blackboard_post",
-            "description": "Post a temporary live finding, task claim, warning, artifact pointer, or question to the multi-agent shared working-memory blackboard so other connected AI agents (Claude, Codex, Cursor, Windsurf, Gemini CLI) coordinate without polluting long-term memories.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["title", "content"],
-                "properties": {
-                    "title": {
-                        "type": "string",
-                        "description": "Short summary title for the blackboard entry (max 240 chars; secrets are redacted automatically)"
-                    },
-                    "content": {
-                        "type": "string",
-                        "description": "Detailed finding, task claim, warning, artifact pointer, or question (max 16 KiB; secrets are redacted automatically)"
-                    },
-                    "scope": {
-                        "type": "string",
-                        "default": "default",
-                        "description": "Logical namespace / project scope (e.g. default, panyaforge, work)"
-                    },
-                    "agent": {
-                        "type": "string",
-                        "description": "Originating AI agent identifier (e.g. claude-code, codex, cursor, windsurf, gemini-cli)"
-                    },
-                    "kind": {
-                        "type": "string",
-                        "enum": BLACKBOARD_KIND_ENUM,
-                        "default": "finding",
-                        "description": "Entry category: finding, task_claim, warning, artifact, or question"
-                    },
-                    "tags": {
-                        "type": "array",
-                        "maxItems": MAX_BLACKBOARD_TAGS,
-                        "items": { "type": "string" },
-                        "description": "Optional list of tags for categorization and filtering (max 32 tags)"
-                    },
-                    "ttl_minutes": {
-                        "type": "integer",
-                        "minimum": MIN_TTL_MINUTES,
-                        "maximum": MAX_TTL_MINUTES,
-                        "default": DEFAULT_TTL_MINUTES,
-                        "description": "Optional lease time-to-live in minutes before automatic expiration (default 240; clamped to 1..=10080)"
-                    }
-                }
-            }
-        }),
+        blackboard_post_tool_definition(),
         json!({
             "name": "panyaforge_blackboard_read",
-            "description": "Read active live entries (findings, claimed tasks, warnings, questions) from the multi-agent shared working-memory blackboard, optionally resolving an entry when resolve_id is passed.",
+            "description": "Read active live entries from the multi-agent shared working-memory blackboard (default action='read', optionally resolving via resolve_id) or inspect the multi-agent workspace via action='workspace_status' (full overview), 'agent_tree' (hierarchical subagent tree & ownership conflicts), 'temp_read' (visibility-aware ephemeral temp memories), 'task_status' (active + suspended LIFO task stack), or 'check_drift' (bilingual EN/TH off-topic drift detector & pullback advisor).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": BLACKBOARD_READ_ACTION_ENUM,
+                        "default": "read",
+                        "description": "Read operation: 'read' (default blackboard entries), 'workspace_status', 'agent_tree', 'temp_read', 'task_status', or 'check_drift'"
+                    },
                     "scope": {
                         "type": "string",
                         "description": "Optional namespace / project scope filter"
                     },
+                    "conversation_id": {
+                        "type": "string",
+                        "description": "Optional conversation/session filter for workspace actions"
+                    },
+                    "agent_id": {
+                        "type": "string",
+                        "description": "Optional agent filter for 'temp_read', 'task_status', or 'check_drift'"
+                    },
+                    "requester_agent_id": {
+                        "type": "string",
+                        "description": "Optional requesting agent ID for enforcing private|subtree|shared visibility in action='temp_read'"
+                    },
+                    "task_id": {
+                        "type": "string",
+                        "description": "Optional task ID filter for action='temp_read'"
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": TEMP_MEMORY_KIND_ENUM,
+                        "description": "Optional temp memory kind filter for action='temp_read'"
+                    },
+                    "include_promoted": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "If true, include already-promoted temp memories in action='temp_read'"
+                    },
                     "include_resolved": {
                         "type": "boolean",
                         "default": false,
-                        "description": "If true, include already-resolved blackboard entries"
+                        "description": "If true, include already-resolved blackboard entries (action='read')"
                     },
                     "limit": {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": MAX_BLACKBOARD_LIMIT,
                         "default": DEFAULT_BLACKBOARD_LIMIT,
-                        "description": "Maximum number of blackboard entries to return (clamped to 1..=200)"
+                        "description": "Maximum number of blackboard or temp memory entries to return (clamped to 1..=200)"
                     },
                     "resolve_id": {
                         "type": "string",
-                        "description": "Optional blackboard entry ID to mark as resolved (requires write permission)"
+                        "description": "Optional blackboard entry ID to mark as resolved when action='read' (requires write permission)"
                     },
                     "resolved_by": {
                         "type": "string",
-                        "description": "Optional agent identifier recorded as the resolver when resolve_id is passed"
+                        "description": "Optional agent identifier recorded as the resolver when resolve_id is passed (action='read')"
+                    },
+                    "message": {
+                        "type": "string",
+                        "description": "Incoming user or agent message to evaluate for topic drift / return signals (required for action='check_drift')"
+                    },
+                    "lang": {
+                        "type": "string",
+                        "enum": ["auto", "en", "th"],
+                        "default": "auto",
+                        "description": "Optional response language for pullback prompts in action='check_drift' (auto, en, or th)"
                     }
                 }
             }
@@ -2514,6 +2564,329 @@ pub fn brain_tool_definitions() -> Vec<Value> {
     ]
 }
 
+fn blackboard_post_tool_definition() -> Value {
+    let mut props = Map::new();
+    props.insert(
+        "action".to_string(),
+        json!({
+            "type": "string",
+            "enum": BLACKBOARD_POST_ACTION_ENUM,
+            "default": "post",
+            "description": "Operation to perform: 'post' (default blackboard entry), 'register_agent', 'complete_agent', 'temp_write', 'temp_promote', 'temp_clear', 'task_start', 'task_checkpoint', 'task_interrupt', 'task_resume', or 'task_complete'"
+        }),
+    );
+    props.insert(
+        "title".to_string(),
+        json!({
+            "type": "string",
+            "description": "Summary title (required for action='post', 'temp_write', 'task_start'; max 240 chars; secrets are redacted automatically)"
+        }),
+    );
+    props.insert(
+        "content".to_string(),
+        json!({
+            "type": "string",
+            "description": "Detailed finding/note body (required for action='post' and 'temp_write'; max 16 KiB; secrets are redacted automatically)"
+        }),
+    );
+    props.insert(
+        "scope".to_string(),
+        json!({
+            "type": "string",
+            "default": "default",
+            "description": "Logical namespace / project scope (e.g. default, panyaforge, work)"
+        }),
+    );
+    props.insert(
+        "conversation_id".to_string(),
+        json!({
+            "type": "string",
+            "description": "Optional conversation or session identifier for workspace agents, temp memories, and task stacks (default 'default')"
+        }),
+    );
+    props.insert(
+        "agent".to_string(),
+        json!({
+            "type": "string",
+            "description": "Originating AI agent identifier for action='post' (e.g. claude-code, codex, cursor, windsurf, gemini-cli)"
+        }),
+    );
+    props.insert(
+        "agent_id".to_string(),
+        json!({
+            "type": "string",
+            "description": "Agent or subagent identifier (required for 'register_agent'/'complete_agent'; optional for temp memory & task actions, defaults to 'main')"
+        }),
+    );
+    props.insert(
+        "parent_agent_id".to_string(),
+        json!({
+            "type": "string",
+            "description": "Optional parent agent ID for hierarchical subagent registration (action='register_agent')"
+        }),
+    );
+    props.insert(
+        "role".to_string(),
+        json!({
+            "type": "string",
+            "description": "Agent role label for action='register_agent' (e.g. coordinator, mcp-wirer, reviewer)"
+        }),
+    );
+    props.insert(
+        "worktree".to_string(),
+        json!({
+            "type": "string",
+            "description": "Optional git worktree path or branch for action='register_agent'"
+        }),
+    );
+    props.insert(
+        "owned_paths".to_string(),
+        json!({
+            "type": "array",
+            "maxItems": MAX_WORKSPACE_OWNED_PATHS,
+            "items": { "type": "string" },
+            "description": "Optional file/directory ownership paths for action='register_agent' (checked for overlap conflicts against live sibling agents)"
+        }),
+    );
+    props.insert(
+        "handoff_summary".to_string(),
+        json!({
+            "type": "string",
+            "description": "Optional handoff summary recorded when completing or cancelling an agent (action='complete_agent')"
+        }),
+    );
+    props.insert(
+        "status".to_string(),
+        json!({
+            "type": "string",
+            "enum": AGENT_STATUS_ENUM,
+            "description": "Target agent status for action='complete_agent' (default 'completed')"
+        }),
+    );
+    props.insert(
+        "transfer_temp_to_parent".to_string(),
+        json!({
+            "type": "boolean",
+            "default": false,
+            "description": "When action='complete_agent', transfer unpromoted temp memories to the parent agent"
+        }),
+    );
+    props.insert(
+        "promote_temp_ids".to_string(),
+        json!({
+            "type": "array",
+            "maxItems": MAX_WORKSPACE_PINNED_IDS,
+            "items": { "type": "string" },
+            "description": "Optional list of temp memory IDs to promote into permanent memories during action='complete_agent'"
+        }),
+    );
+    props.insert(
+        "kind".to_string(),
+        json!({
+            "type": "string",
+            "enum": BLACKBOARD_POST_KIND_ENUM,
+            "default": "finding",
+            "description": "Entry category: for action='post' use finding|task_claim|warning|artifact|question; for action='temp_write' use scratch|hypothesis|observation|constraint|checkpoint_note|partial_result"
+        }),
+    );
+    props.insert(
+        "visibility".to_string(),
+        json!({
+            "type": "string",
+            "enum": TEMP_MEMORY_VISIBILITY_ENUM,
+            "default": "subtree",
+            "description": "Visibility scope for action='temp_write': private, subtree (default), or shared"
+        }),
+    );
+    props.insert(
+        "tags".to_string(),
+        json!({
+            "type": "array",
+            "maxItems": MAX_BLACKBOARD_TAGS,
+            "items": { "type": "string" },
+            "description": "Optional list of tags for categorization and filtering (max 32 tags)"
+        }),
+    );
+    props.insert(
+        "ttl_minutes".to_string(),
+        json!({
+            "type": "integer",
+            "minimum": MIN_TTL_MINUTES,
+            "maximum": MAX_TTL_MINUTES,
+            "default": DEFAULT_TTL_MINUTES,
+            "description": "Optional lease time-to-live in minutes before automatic expiration (clamped to 1..=10080)"
+        }),
+    );
+    props.insert(
+        "temp_id".to_string(),
+        json!({
+            "type": "string",
+            "description": "Temp memory ID (required for action='temp_promote'; optional filter for action='temp_clear')"
+        }),
+    );
+    props.insert(
+        "namespace".to_string(),
+        json!({
+            "type": "string",
+            "description": "Optional target permanent memory namespace for action='temp_promote' (defaults to temp item's scope)"
+        }),
+    );
+    props.insert(
+        "memory_kind".to_string(),
+        json!({
+            "type": "string",
+            "enum": MEMORY_KIND_ENUM,
+            "description": "Optional permanent memory kind for action='temp_promote' (default 'project_fact')"
+        }),
+    );
+    props.insert(
+        "pinned".to_string(),
+        json!({
+            "type": "boolean",
+            "description": "Optional pinned flag for the promoted permanent memory (action='temp_promote')"
+        }),
+    );
+    props.insert(
+        "importance".to_string(),
+        json!({
+            "type": "number",
+            "minimum": 0.0,
+            "maximum": 1.0,
+            "description": "Optional importance score in [0.0, 1.0] for the promoted permanent memory (action='temp_promote')"
+        }),
+    );
+    props.insert(
+        "task_id".to_string(),
+        json!({
+            "type": "string",
+            "description": "Optional task frame ID for 'temp_write', 'temp_clear', 'task_checkpoint', 'task_resume', or 'task_complete'"
+        }),
+    );
+    props.insert(
+        "parent_task_id".to_string(),
+        json!({
+            "type": "string",
+            "description": "Optional explicit parent task ID for action='task_start'"
+        }),
+    );
+    props.insert(
+        "goal".to_string(),
+        json!({
+            "type": "string",
+            "description": "Detailed task goal (required for action='task_start')"
+        }),
+    );
+    props.insert(
+        "steps".to_string(),
+        json!({
+            "type": "array",
+            "maxItems": MAX_WORKSPACE_STEPS,
+            "description": "Task step checklist for 'task_start' or 'task_checkpoint'; each item may be a string or { title, status?, owner_agent_id?, note? }"
+        }),
+    );
+    props.insert(
+        "priority".to_string(),
+        json!({
+            "type": "string",
+            "enum": TASK_PRIORITY_ENUM,
+            "description": "Task priority for 'task_start' or 'task_interrupt': normal, high, or urgent"
+        }),
+    );
+    props.insert(
+        "checkpoint_summary".to_string(),
+        json!({
+            "type": "string",
+            "description": "Progress checkpoint saved on the task for 'task_checkpoint' or the suspended task during 'task_interrupt'"
+        }),
+    );
+    props.insert(
+        "pin_temp_memory_ids".to_string(),
+        json!({
+            "type": "array",
+            "maxItems": MAX_WORKSPACE_PINNED_IDS,
+            "items": { "type": "string" },
+            "description": "Temp memory IDs to pin to the task for pullback restoration ('task_checkpoint' / 'task_interrupt')"
+        }),
+    );
+    props.insert(
+        "attach_subagent_ids".to_string(),
+        json!({
+            "type": "array",
+            "maxItems": MAX_WORKSPACE_PINNED_IDS,
+            "items": { "type": "string" },
+            "description": "Subagent IDs to attach to the task ('task_checkpoint')"
+        }),
+    );
+    props.insert(
+        "new_title".to_string(),
+        json!({
+            "type": "string",
+            "description": "Title of the new interrupting side-quest task (required for action='task_interrupt')"
+        }),
+    );
+    props.insert(
+        "new_goal".to_string(),
+        json!({
+            "type": "string",
+            "description": "Goal of the new interrupting side-quest task (required for action='task_interrupt')"
+        }),
+    );
+    props.insert(
+        "new_steps".to_string(),
+        json!({
+            "type": "array",
+            "maxItems": MAX_WORKSPACE_STEPS,
+            "description": "Optional checklist for the interrupting task in action='task_interrupt' (array of strings or { title, status?, owner_agent_id?, note? } objects)"
+        }),
+    );
+    props.insert(
+        "interrupt_reason".to_string(),
+        json!({
+            "type": "string",
+            "description": "Optional reason why the active task is being interrupted (action='task_interrupt')"
+        }),
+    );
+    props.insert(
+        "current_checkpoint_summary".to_string(),
+        json!({
+            "type": "string",
+            "description": "Optional checkpoint saved onto any currently active task before resuming another task (action='task_resume')"
+        }),
+    );
+    props.insert(
+        "completion_summary".to_string(),
+        json!({
+            "type": "string",
+            "description": "Optional completion summary recorded on the completed task (action='task_complete')"
+        }),
+    );
+    props.insert(
+        "auto_pullback".to_string(),
+        json!({
+            "type": "boolean",
+            "default": true,
+            "description": "When action='task_complete', automatically pull back the most recently suspended task (default true)"
+        }),
+    );
+    props.insert(
+        "clear_task_temp_memory".to_string(),
+        json!({
+            "type": "boolean",
+            "default": false,
+            "description": "When action='task_complete', discard unpromoted temp memories tied to the completed task (default false)"
+        }),
+    );
+
+    json!({
+        "name": "panyaforge_blackboard_post",
+        "description": "Coordinate multi-agent workspaces and shared working memory. Default action='post' posts a temporary finding, task claim, warning, artifact pointer, or question to the shared blackboard. Additional workspace actions: 'register_agent' (register/update agent or nested subagent with file ownership & conflict detection), 'complete_agent' (handoff + optional temp transfer/promotion), 'temp_write' / 'temp_promote' / 'temp_clear' (ephemeral scratchpad with private|subtree|shared visibility & promotion to permanent memory), and 'task_start' / 'task_checkpoint' / 'task_interrupt' / 'task_resume' / 'task_complete' (interruptible LIFO task stack with automatic pullback).",
+        "inputSchema": {
+            "type": "object",
+            "properties": Value::Object(props)
+        }
+    })
+}
+
 fn is_admin_only_tool(name: &str) -> bool {
     matches!(
         name,
@@ -2707,10 +3080,13 @@ fn is_mutating_brain_action(name: &str, args: &Map<String, Value>) -> bool {
             normalized_action_arg(args, "mine").as_deref(),
             Some("ingest_video" | "approve" | "report_outcome")
         ),
-        "panyaforge_blackboard_read" => args
-            .get("resolve_id")
-            .and_then(Value::as_str)
-            .is_some_and(|id| !id.contains('\0') && !id.trim().is_empty()),
+        "panyaforge_blackboard_read" => {
+            normalized_action_arg(args, "read").as_deref() == Some("read")
+                && args
+                    .get("resolve_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| !id.contains('\0') && !id.trim().is_empty())
+        }
         "panyaforge_feedback_log" => normalized_action_arg(args, "log").as_deref() == Some("log"),
         "panyaforge_sync_bundle" => matches!(
             normalized_action_arg(args, "export").as_deref(),
@@ -5055,70 +5431,405 @@ fn handle_blackboard_post(
     args: &Map<String, Value>,
     auth: &AuthContext,
 ) -> Result<Value, String> {
-    let title = require_non_empty_string(args, "title")?;
-    if title.chars().count() > MAX_BLACKBOARD_TITLE_CHARS {
-        return Err(format!(
-            "argument 'title' exceeds maximum length of {MAX_BLACKBOARD_TITLE_CHARS} characters"
-        ));
-    }
-    let content = require_non_empty_string(args, "content")?;
-    if content.len() > MAX_BLACKBOARD_CONTENT_BYTES {
-        return Err(format!(
-            "argument 'content' exceeds maximum size of {MAX_BLACKBOARD_CONTENT_BYTES} bytes"
-        ));
-    }
-    let scope = optional_string(args, "scope")?.map(str::to_string);
-    if scope
-        .as_deref()
-        .is_some_and(|s| s.chars().count() > MAX_BLACKBOARD_SCOPE_CHARS)
-    {
-        return Err(format!(
-            "argument 'scope' exceeds maximum length of {MAX_BLACKBOARD_SCOPE_CHARS} characters"
-        ));
-    }
-    let agent = optional_string(args, "agent")?.map(str::to_string);
-    if agent
-        .as_deref()
-        .is_some_and(|a| a.chars().count() > MAX_BLACKBOARD_AGENT_CHARS)
-    {
-        return Err(format!(
-            "argument 'agent' exceeds maximum length of {MAX_BLACKBOARD_AGENT_CHARS} characters"
-        ));
-    }
-    let kind = match optional_string(args, "kind")? {
-        Some(raw) => Some(parse_blackboard_kind(raw)?),
-        None => None,
+    let action = match optional_string(args, "action")? {
+        Some(raw) => parse_blackboard_post_action(raw)?,
+        None => "post",
     };
-    let tags = optional_string_vec_capped(args, "tags", MAX_BLACKBOARD_TAGS)?;
-    let ttl_minutes = optional_positive_u32_clamped(args, "ttl_minutes", MAX_TTL_MINUTES)?;
 
-    if matches!(auth, AuthContext::Guest { .. }) {
-        let target_scope = scope.as_deref().unwrap_or("default");
-        if !auth.can_access_scope(target_scope) {
-            return Err(format!(
-                "forbidden: scope '{}' is outside allowed token scopes",
-                crate::redact::redact(target_scope)
-            ));
+    match action {
+        "post" => {
+            let title = require_non_empty_string(args, "title")?;
+            if title.chars().count() > MAX_BLACKBOARD_TITLE_CHARS {
+                return Err(format!(
+                    "argument 'title' exceeds maximum length of {MAX_BLACKBOARD_TITLE_CHARS} characters"
+                ));
+            }
+            let content = require_non_empty_string(args, "content")?;
+            if content.len() > MAX_BLACKBOARD_CONTENT_BYTES {
+                return Err(format!(
+                    "argument 'content' exceeds maximum size of {MAX_BLACKBOARD_CONTENT_BYTES} bytes"
+                ));
+            }
+            let scope = optional_string(args, "scope")?.map(str::to_string);
+            if scope
+                .as_deref()
+                .is_some_and(|s| s.chars().count() > MAX_BLACKBOARD_SCOPE_CHARS)
+            {
+                return Err(format!(
+                    "argument 'scope' exceeds maximum length of {MAX_BLACKBOARD_SCOPE_CHARS} characters"
+                ));
+            }
+            let agent = optional_string(args, "agent")?.map(str::to_string);
+            if agent
+                .as_deref()
+                .is_some_and(|a| a.chars().count() > MAX_BLACKBOARD_AGENT_CHARS)
+            {
+                return Err(format!(
+                    "argument 'agent' exceeds maximum length of {MAX_BLACKBOARD_AGENT_CHARS} characters"
+                ));
+            }
+            let kind = match optional_string(args, "kind")? {
+                Some(raw) => Some(parse_blackboard_kind(raw)?),
+                None => None,
+            };
+            let tags = optional_string_vec_capped(args, "tags", MAX_BLACKBOARD_TAGS)?;
+            let ttl_minutes = optional_positive_u32_clamped(args, "ttl_minutes", MAX_TTL_MINUTES)?;
+
+            if matches!(auth, AuthContext::Guest { .. }) {
+                let target_scope = scope.as_deref().unwrap_or("default");
+                if !auth.can_access_scope(target_scope) {
+                    return Err(format!(
+                        "forbidden: scope '{}' is outside allowed token scopes",
+                        crate::redact::redact(target_scope)
+                    ));
+                }
+            }
+
+            let req = BlackboardPostRequest {
+                scope,
+                agent,
+                kind,
+                title: title.to_string(),
+                content: content.to_string(),
+                tags,
+                ttl_minutes,
+            };
+
+            let entry = crate::brain::post_blackboard(paths, req)
+                .map_err(|e| format!("blackboard post failed: {e}"))?;
+
+            tool_structured_result(json!({
+                "posted": true,
+                "entry": entry,
+            }))
         }
+        "register_agent" => {
+            let agent_id = require_non_empty_string(args, "agent_id")?.to_string();
+            let parent_agent_id = optional_string(args, "parent_agent_id")?.map(str::to_string);
+            let role = optional_string(args, "role")?.map(str::to_string);
+            let scope = optional_string(args, "scope")?.map(str::to_string);
+            let conversation_id = optional_string(args, "conversation_id")?.map(str::to_string);
+            let worktree = optional_string(args, "worktree")?.map(str::to_string);
+            let owned_paths =
+                optional_string_vec_capped(args, "owned_paths", MAX_WORKSPACE_OWNED_PATHS)?;
+            let ttl_minutes = optional_positive_u32_clamped(args, "ttl_minutes", MAX_TTL_MINUTES)?;
+
+            let req = AgentRegisterRequest {
+                scope,
+                conversation_id,
+                agent_id,
+                parent_agent_id,
+                role,
+                worktree,
+                owned_paths,
+                ttl_minutes,
+            };
+
+            let result = crate::brain::register_agent(paths, req, auth.allowed_scopes())
+                .map_err(|e| format!("register_agent failed: {e}"))?;
+
+            tool_structured_result(json!({
+                "action": "register_agent",
+                "agent": result.agent,
+                "ownership_conflicts": result.ownership_conflicts,
+            }))
+        }
+        "complete_agent" => {
+            let agent_id = require_non_empty_string(args, "agent_id")?.to_string();
+            let scope = optional_string(args, "scope")?.map(str::to_string);
+            let handoff_summary = optional_string(args, "handoff_summary")?.map(str::to_string);
+            let status = match optional_string(args, "status")? {
+                Some(raw) => Some(parse_agent_status(raw)?),
+                None => None,
+            };
+            let transfer_temp_to_parent = optional_bool(args, "transfer_temp_to_parent", false)?;
+            let promote_temp_ids =
+                optional_string_vec_capped(args, "promote_temp_ids", MAX_WORKSPACE_PINNED_IDS)?;
+
+            let req = AgentCompleteRequest {
+                scope,
+                agent_id,
+                handoff_summary,
+                status,
+                transfer_temp_to_parent,
+                promote_temp_ids,
+            };
+
+            let result = crate::brain::complete_agent(paths, req, auth.allowed_scopes())
+                .map_err(|e| format!("complete_agent failed: {e}"))?;
+
+            tool_structured_result(json!({
+                "action": "complete_agent",
+                "agent": result.agent,
+                "transferred_temp_count": result.transferred_temp_count,
+                "promoted_memory_ids": result.promoted_memory_ids,
+            }))
+        }
+        "temp_write" => {
+            let title = require_non_empty_string(args, "title")?.to_string();
+            let content = require_non_empty_string(args, "content")?.to_string();
+            let scope = optional_string(args, "scope")?.map(str::to_string);
+            let conversation_id = optional_string(args, "conversation_id")?.map(str::to_string);
+            let agent_id = match optional_string(args, "agent_id")? {
+                Some(a) => Some(a.to_string()),
+                None => optional_string(args, "agent")?.map(str::to_string),
+            };
+            let task_id = optional_string(args, "task_id")?.map(str::to_string);
+            let kind = match optional_string(args, "kind")? {
+                Some(raw) => Some(parse_temp_memory_kind(raw)?),
+                None => None,
+            };
+            let visibility = match optional_string(args, "visibility")? {
+                Some(raw) => Some(parse_temp_memory_visibility(raw)?),
+                None => None,
+            };
+            let tags = optional_string_vec_capped(args, "tags", MAX_BLACKBOARD_TAGS)?;
+            let ttl_minutes = optional_positive_u32_clamped(args, "ttl_minutes", MAX_TTL_MINUTES)?;
+
+            let req = TempMemoryWriteRequest {
+                scope,
+                conversation_id,
+                agent_id,
+                task_id,
+                kind,
+                visibility,
+                title,
+                content,
+                tags,
+                ttl_minutes,
+            };
+
+            let item = crate::brain::write_temp_memory(paths, req, auth.allowed_scopes())
+                .map_err(|e| format!("temp_write failed: {e}"))?;
+
+            tool_structured_result(json!({
+                "action": "temp_write",
+                "item": item,
+            }))
+        }
+        "temp_promote" => {
+            let temp_id = require_non_empty_string(args, "temp_id")?.to_string();
+            let namespace = optional_string(args, "namespace")?.map(str::to_string);
+            let memory_kind = match optional_string(args, "memory_kind")? {
+                Some(raw) => Some(parse_memory_kind(raw)?),
+                None => None,
+            };
+            let pinned = optional_opt_bool(args, "pinned")?;
+            let importance = optional_f32_clamped(args, "importance", 0.0, 1.0)?;
+
+            let req = TempMemoryPromoteRequest {
+                temp_id,
+                namespace,
+                memory_kind,
+                pinned,
+                importance,
+            };
+
+            let result = crate::brain::promote_temp_memory(paths, req, auth.allowed_scopes())
+                .map_err(|e| format!("temp_promote failed: {e}"))?;
+
+            tool_structured_result(json!({
+                "action": "temp_promote",
+                "temp_item": result.temp_item,
+                "memory_id": result.memory_id,
+                "namespace": result.namespace,
+            }))
+        }
+        "temp_clear" => {
+            let scope = optional_string(args, "scope")?.map(str::to_string);
+            let conversation_id = optional_string(args, "conversation_id")?.map(str::to_string);
+            let agent_id = optional_string(args, "agent_id")?.map(str::to_string);
+            let task_id = optional_string(args, "task_id")?.map(str::to_string);
+            let temp_id = optional_string(args, "temp_id")?.map(str::to_string);
+
+            let req = TempMemoryClearRequest {
+                scope,
+                conversation_id,
+                agent_id,
+                task_id,
+                temp_id,
+            };
+
+            let result = crate::brain::clear_temp_memories(paths, req, auth.allowed_scopes())
+                .map_err(|e| format!("temp_clear failed: {e}"))?;
+
+            tool_structured_result(json!({
+                "action": "temp_clear",
+                "removed_count": result.removed_count,
+            }))
+        }
+        "task_start" => {
+            let title = require_non_empty_string(args, "title")?.to_string();
+            let goal = require_non_empty_string(args, "goal")?.to_string();
+            let steps = parse_task_steps_arg(args, "steps")?.unwrap_or_default();
+            let priority = match optional_string(args, "priority")? {
+                Some(raw) => Some(parse_task_priority(raw)?),
+                None => None,
+            };
+            let scope = optional_string(args, "scope")?.map(str::to_string);
+            let conversation_id = optional_string(args, "conversation_id")?.map(str::to_string);
+            let agent_id = optional_string(args, "agent_id")?.map(str::to_string);
+            let parent_task_id = optional_string(args, "parent_task_id")?.map(str::to_string);
+
+            let req = TaskStartRequest {
+                scope,
+                conversation_id,
+                agent_id,
+                parent_task_id,
+                title,
+                goal,
+                steps,
+                priority,
+            };
+
+            let task = crate::brain::start_task(paths, req, auth.allowed_scopes())
+                .map_err(|e| format!("task_start failed: {e}"))?;
+
+            tool_structured_result(json!({
+                "action": "task_start",
+                "task": task,
+            }))
+        }
+        "task_checkpoint" => {
+            let task_id = optional_string(args, "task_id")?.map(str::to_string);
+            let checkpoint_summary =
+                optional_string(args, "checkpoint_summary")?.map(str::to_string);
+            let steps = parse_task_steps_arg(args, "steps")?;
+            let pin_temp_memory_ids =
+                optional_string_vec_capped(args, "pin_temp_memory_ids", MAX_WORKSPACE_PINNED_IDS)?;
+            let attach_subagent_ids =
+                optional_string_vec_capped(args, "attach_subagent_ids", MAX_WORKSPACE_PINNED_IDS)?;
+            let scope = optional_string(args, "scope")?.map(str::to_string);
+            let conversation_id = optional_string(args, "conversation_id")?.map(str::to_string);
+            let agent_id = optional_string(args, "agent_id")?.map(str::to_string);
+
+            let req = TaskCheckpointRequest {
+                scope,
+                conversation_id,
+                agent_id,
+                task_id,
+                checkpoint_summary,
+                steps,
+                pin_temp_memory_ids,
+                attach_subagent_ids,
+            };
+
+            let task = crate::brain::checkpoint_task(paths, req, auth.allowed_scopes())
+                .map_err(|e| format!("task_checkpoint failed: {e}"))?;
+
+            tool_structured_result(json!({
+                "action": "task_checkpoint",
+                "task": task,
+            }))
+        }
+        "task_interrupt" => {
+            let new_title = require_non_empty_string(args, "new_title")?.to_string();
+            let new_goal = require_non_empty_string(args, "new_goal")?.to_string();
+            let new_steps = match parse_task_steps_arg(args, "new_steps")? {
+                Some(s) => s,
+                None => parse_task_steps_arg(args, "steps")?.unwrap_or_default(),
+            };
+            let priority = match optional_string(args, "priority")? {
+                Some(raw) => Some(parse_task_priority(raw)?),
+                None => None,
+            };
+            let checkpoint_summary =
+                optional_string(args, "checkpoint_summary")?.map(str::to_string);
+            let interrupt_reason = optional_string(args, "interrupt_reason")?.map(str::to_string);
+            let pin_temp_memory_ids =
+                optional_string_vec_capped(args, "pin_temp_memory_ids", MAX_WORKSPACE_PINNED_IDS)?;
+            let scope = optional_string(args, "scope")?.map(str::to_string);
+            let conversation_id = optional_string(args, "conversation_id")?.map(str::to_string);
+            let agent_id = optional_string(args, "agent_id")?.map(str::to_string);
+
+            let req = TaskInterruptRequest {
+                scope,
+                conversation_id,
+                agent_id,
+                checkpoint_summary,
+                interrupt_reason,
+                new_title,
+                new_goal,
+                new_steps,
+                priority,
+                pin_temp_memory_ids,
+            };
+
+            let result = crate::brain::interrupt_task(paths, req, auth.allowed_scopes())
+                .map_err(|e| format!("task_interrupt failed: {e}"))?;
+
+            tool_structured_result(json!({
+                "action": "task_interrupt",
+                "suspended_task": result.suspended_task,
+                "active_task": result.active_task,
+                "stack_depth": result.stack_depth,
+            }))
+        }
+        "task_resume" => {
+            let task_id = optional_string(args, "task_id")?.map(str::to_string);
+            let current_checkpoint_summary =
+                optional_string(args, "current_checkpoint_summary")?.map(str::to_string);
+            let scope = optional_string(args, "scope")?.map(str::to_string);
+            let conversation_id = optional_string(args, "conversation_id")?.map(str::to_string);
+            let agent_id = optional_string(args, "agent_id")?.map(str::to_string);
+
+            let req = TaskResumeRequest {
+                scope,
+                conversation_id,
+                agent_id,
+                task_id,
+                current_checkpoint_summary,
+            };
+
+            let briefing = crate::brain::resume_task(paths, req, auth.allowed_scopes())
+                .map_err(|e| format!("task_resume failed: {e}"))?;
+
+            tool_structured_result(json!({
+                "action": "task_resume",
+                "resumed_task": briefing.resumed_task,
+                "remaining_steps": briefing.remaining_steps,
+                "restored_temp_memories": briefing.restored_temp_memories,
+                "related_subagents": briefing.related_subagents,
+                "still_suspended_count": briefing.still_suspended_count,
+                "pullback_prompt_en": briefing.pullback_prompt_en,
+                "pullback_prompt_th": briefing.pullback_prompt_th,
+            }))
+        }
+        "task_complete" => {
+            let task_id = optional_string(args, "task_id")?.map(str::to_string);
+            let completion_summary =
+                optional_string(args, "completion_summary")?.map(str::to_string);
+            let auto_pullback = optional_bool(args, "auto_pullback", true)?;
+            let clear_task_temp_memory = optional_bool(args, "clear_task_temp_memory", false)?;
+            let scope = optional_string(args, "scope")?.map(str::to_string);
+            let conversation_id = optional_string(args, "conversation_id")?.map(str::to_string);
+            let agent_id = optional_string(args, "agent_id")?.map(str::to_string);
+
+            let req = TaskCompleteRequest {
+                scope,
+                conversation_id,
+                agent_id,
+                task_id,
+                completion_summary,
+                auto_pullback,
+                clear_task_temp_memory,
+            };
+
+            let result = crate::brain::complete_task(paths, req, auth.allowed_scopes())
+                .map_err(|e| format!("task_complete failed: {e}"))?;
+
+            tool_structured_result(json!({
+                "action": "task_complete",
+                "completed_task": result.completed_task,
+                "cleared_temp_count": result.cleared_temp_count,
+                "pullback": result.pullback,
+            }))
+        }
+        _ => Err(format!(
+            "unknown panyaforge_blackboard_post action '{}'",
+            crate::redact::redact(action)
+        )),
     }
-
-    let req = BlackboardPostRequest {
-        scope,
-        agent,
-        kind,
-        title: title.to_string(),
-        content: content.to_string(),
-        tags,
-        ttl_minutes,
-    };
-
-    let entry = crate::brain::post_blackboard(paths, req)
-        .map_err(|e| format!("blackboard post failed: {e}"))?;
-
-    tool_structured_result(json!({
-        "posted": true,
-        "entry": entry,
-    }))
 }
 
 fn handle_blackboard_read(
@@ -5126,71 +5837,296 @@ fn handle_blackboard_read(
     args: &Map<String, Value>,
     auth: &AuthContext,
 ) -> Result<Value, String> {
+    let action = match optional_string(args, "action")? {
+        Some(raw) => parse_blackboard_read_action(raw)?,
+        None => "read",
+    };
+
     let scope = optional_string(args, "scope")?;
     if scope.is_some_and(|s| s.chars().count() > MAX_BLACKBOARD_SCOPE_CHARS) {
         return Err(format!(
             "argument 'scope' exceeds maximum length of {MAX_BLACKBOARD_SCOPE_CHARS} characters"
         ));
     }
-    let include_resolved = optional_bool(args, "include_resolved", false)?;
-    let limit = optional_usize_clamped(
-        args,
-        "limit",
-        DEFAULT_BLACKBOARD_LIMIT,
-        1,
-        MAX_BLACKBOARD_LIMIT,
-    )?;
-    let resolve_id = optional_string(args, "resolve_id")?;
-    if resolve_id.is_some_and(|id| id.chars().count() > MAX_BLACKBOARD_SCOPE_CHARS) {
-        return Err(format!(
-            "argument 'resolve_id' exceeds maximum length of {MAX_BLACKBOARD_SCOPE_CHARS} characters"
-        ));
-    }
-    let resolved_by = optional_string(args, "resolved_by")?;
-    if resolved_by.is_some_and(|a| a.chars().count() > MAX_BLACKBOARD_AGENT_CHARS) {
-        return Err(format!(
-            "argument 'resolved_by' exceeds maximum length of {MAX_BLACKBOARD_AGENT_CHARS} characters"
-        ));
-    }
 
-    if resolve_id.is_some() && !auth.can_write() {
-        return Err("forbidden: read-only guest token cannot modify brain data".to_string());
-    }
-    if let Some(allowed) = auth.allowed_scopes() {
-        crate::brain::tokens::narrow_scopes(scope, Some(allowed))
+    match action {
+        "read" => {
+            let include_resolved = optional_bool(args, "include_resolved", false)?;
+            let limit = optional_usize_clamped(
+                args,
+                "limit",
+                DEFAULT_BLACKBOARD_LIMIT,
+                1,
+                MAX_BLACKBOARD_LIMIT,
+            )?;
+            let resolve_id = optional_string(args, "resolve_id")?;
+            if resolve_id.is_some_and(|id| id.chars().count() > MAX_BLACKBOARD_SCOPE_CHARS) {
+                return Err(format!(
+                    "argument 'resolve_id' exceeds maximum length of {MAX_BLACKBOARD_SCOPE_CHARS} characters"
+                ));
+            }
+            let resolved_by = optional_string(args, "resolved_by")?;
+            if resolved_by.is_some_and(|a| a.chars().count() > MAX_BLACKBOARD_AGENT_CHARS) {
+                return Err(format!(
+                    "argument 'resolved_by' exceeds maximum length of {MAX_BLACKBOARD_AGENT_CHARS} characters"
+                ));
+            }
+
+            if resolve_id.is_some() && !auth.can_write() {
+                return Err("forbidden: read-only guest token cannot modify brain data".to_string());
+            }
+            if let Some(allowed) = auth.allowed_scopes() {
+                crate::brain::tokens::narrow_scopes(scope, Some(allowed))
+                    .map_err(|e| format!("blackboard read failed: {e}"))?;
+            }
+
+            let resolved_entry = if let Some(target_id) = resolve_id {
+                let resolved = crate::brain::resolve_blackboard_entry(
+                    paths,
+                    target_id,
+                    resolved_by,
+                    auth.allowed_scopes(),
+                )
+                .map_err(|e| format!("blackboard resolve failed: {e}"))?;
+                Some(resolved)
+            } else {
+                None
+            };
+
+            let entries = crate::brain::list_blackboard_scoped(
+                paths,
+                scope,
+                include_resolved,
+                limit,
+                auth.allowed_scopes(),
+            )
             .map_err(|e| format!("blackboard read failed: {e}"))?;
+
+            tool_structured_result(json!({
+                "scope": scope,
+                "include_resolved": include_resolved,
+                "limit": limit,
+                "count": entries.len(),
+                "entries": entries,
+                "resolved_entry": resolved_entry,
+            }))
+        }
+        "workspace_status" => {
+            let conversation_id = optional_string(args, "conversation_id")?;
+            if conversation_id.is_some_and(|c| c.chars().count() > MAX_BLACKBOARD_SCOPE_CHARS) {
+                return Err(format!(
+                    "argument 'conversation_id' exceeds maximum length of {MAX_BLACKBOARD_SCOPE_CHARS} characters"
+                ));
+            }
+
+            let overview = crate::brain::workspace_overview_scoped(
+                paths,
+                scope,
+                conversation_id,
+                auth.allowed_scopes(),
+            )
+            .map_err(|e| format!("workspace_status failed: {e}"))?;
+
+            tool_structured_result(json!({
+                "action": "workspace_status",
+                "scope": overview.scope,
+                "conversation_id": overview.conversation_id,
+                "active_agents_count": overview.active_agents_count,
+                "total_agents_count": overview.total_agents_count,
+                "ownership_conflicts": overview.ownership_conflicts,
+                "agent_tree": overview.agent_tree,
+                "active_tasks": overview.active_tasks,
+                "suspended_tasks": overview.suspended_tasks,
+                "live_temp_memories_count": overview.live_temp_memories_count,
+            }))
+        }
+        "agent_tree" => {
+            let conversation_id = optional_string(args, "conversation_id")?;
+            if conversation_id.is_some_and(|c| c.chars().count() > MAX_BLACKBOARD_SCOPE_CHARS) {
+                return Err(format!(
+                    "argument 'conversation_id' exceeds maximum length of {MAX_BLACKBOARD_SCOPE_CHARS} characters"
+                ));
+            }
+
+            let overview = crate::brain::workspace_overview_scoped(
+                paths,
+                scope,
+                conversation_id,
+                auth.allowed_scopes(),
+            )
+            .map_err(|e| format!("agent_tree failed: {e}"))?;
+
+            tool_structured_result(json!({
+                "action": "agent_tree",
+                "scope": overview.scope,
+                "conversation_id": overview.conversation_id,
+                "agent_tree": overview.agent_tree,
+                "ownership_conflicts": overview.ownership_conflicts,
+                "active_agents_count": overview.active_agents_count,
+                "total_agents_count": overview.total_agents_count,
+            }))
+        }
+        "temp_read" => {
+            let conversation_id = optional_string(args, "conversation_id")?.map(str::to_string);
+            if conversation_id
+                .as_deref()
+                .is_some_and(|c| c.chars().count() > MAX_BLACKBOARD_SCOPE_CHARS)
+            {
+                return Err(format!(
+                    "argument 'conversation_id' exceeds maximum length of {MAX_BLACKBOARD_SCOPE_CHARS} characters"
+                ));
+            }
+            let agent_id = optional_string(args, "agent_id")?.map(str::to_string);
+            if agent_id
+                .as_deref()
+                .is_some_and(|a| a.chars().count() > MAX_BLACKBOARD_AGENT_CHARS)
+            {
+                return Err(format!(
+                    "argument 'agent_id' exceeds maximum length of {MAX_BLACKBOARD_AGENT_CHARS} characters"
+                ));
+            }
+            let requester_agent_id =
+                optional_string(args, "requester_agent_id")?.map(str::to_string);
+            if requester_agent_id
+                .as_deref()
+                .is_some_and(|a| a.chars().count() > MAX_BLACKBOARD_AGENT_CHARS)
+            {
+                return Err(format!(
+                    "argument 'requester_agent_id' exceeds maximum length of {MAX_BLACKBOARD_AGENT_CHARS} characters"
+                ));
+            }
+            let task_id = optional_string(args, "task_id")?.map(str::to_string);
+            if task_id
+                .as_deref()
+                .is_some_and(|t| t.chars().count() > MAX_BLACKBOARD_SCOPE_CHARS)
+            {
+                return Err(format!(
+                    "argument 'task_id' exceeds maximum length of {MAX_BLACKBOARD_SCOPE_CHARS} characters"
+                ));
+            }
+            let kind = match optional_string(args, "kind")? {
+                Some(raw) => Some(parse_temp_memory_kind(raw)?),
+                None => None,
+            };
+            let include_promoted = optional_bool(args, "include_promoted", false)?;
+            let limit = optional_opt_usize_clamped(args, "limit", 1, MAX_BLACKBOARD_LIMIT)?;
+
+            let query = TempMemoryReadQuery {
+                scope: scope.map(str::to_string),
+                conversation_id: conversation_id.clone(),
+                agent_id,
+                requester_agent_id,
+                task_id,
+                kind,
+                include_promoted,
+                limit,
+            };
+
+            let items =
+                crate::brain::read_temp_memories_scoped(paths, &query, auth.allowed_scopes())
+                    .map_err(|e| format!("temp_read failed: {e}"))?;
+
+            tool_structured_result(json!({
+                "action": "temp_read",
+                "scope": scope,
+                "conversation_id": conversation_id,
+                "count": items.len(),
+                "items": items,
+            }))
+        }
+        "task_status" => {
+            let conversation_id = optional_string(args, "conversation_id")?;
+            if conversation_id.is_some_and(|c| c.chars().count() > MAX_BLACKBOARD_SCOPE_CHARS) {
+                return Err(format!(
+                    "argument 'conversation_id' exceeds maximum length of {MAX_BLACKBOARD_SCOPE_CHARS} characters"
+                ));
+            }
+            let agent_id = optional_string(args, "agent_id")?;
+            if agent_id.is_some_and(|a| a.chars().count() > MAX_BLACKBOARD_AGENT_CHARS) {
+                return Err(format!(
+                    "argument 'agent_id' exceeds maximum length of {MAX_BLACKBOARD_AGENT_CHARS} characters"
+                ));
+            }
+
+            let stack = crate::brain::get_task_stack_scoped(
+                paths,
+                scope,
+                conversation_id,
+                agent_id,
+                auth.allowed_scopes(),
+            )
+            .map_err(|e| format!("task_status failed: {e}"))?;
+
+            tool_structured_result(json!({
+                "action": "task_status",
+                "scope": stack.scope,
+                "conversation_id": stack.conversation_id,
+                "agent_id": stack.agent_id,
+                "active_task": stack.active_task,
+                "suspended_stack": stack.suspended_stack,
+                "completed_recent": stack.completed_recent,
+            }))
+        }
+        "check_drift" => {
+            let message = require_non_empty_string(args, "message")?;
+            if message.len() > MAX_BLACKBOARD_CONTENT_BYTES {
+                return Err(format!(
+                    "argument 'message' exceeds maximum size of {MAX_BLACKBOARD_CONTENT_BYTES} bytes"
+                ));
+            }
+            let conversation_id = optional_string(args, "conversation_id")?.map(str::to_string);
+            if conversation_id
+                .as_deref()
+                .is_some_and(|c| c.chars().count() > MAX_BLACKBOARD_SCOPE_CHARS)
+            {
+                return Err(format!(
+                    "argument 'conversation_id' exceeds maximum length of {MAX_BLACKBOARD_SCOPE_CHARS} characters"
+                ));
+            }
+            let agent_id = optional_string(args, "agent_id")?.map(str::to_string);
+            if agent_id
+                .as_deref()
+                .is_some_and(|a| a.chars().count() > MAX_BLACKBOARD_AGENT_CHARS)
+            {
+                return Err(format!(
+                    "argument 'agent_id' exceeds maximum length of {MAX_BLACKBOARD_AGENT_CHARS} characters"
+                ));
+            }
+            let lang = match optional_string(args, "lang")? {
+                Some(raw) => parse_drift_lang(raw)?,
+                None => None,
+            };
+
+            let req = TopicDriftRequest {
+                scope: scope.map(str::to_string),
+                conversation_id,
+                agent_id,
+                message: message.to_string(),
+                lang,
+            };
+
+            let assessment =
+                crate::brain::check_topic_drift_scoped(paths, &req, auth.allowed_scopes())
+                    .map_err(|e| format!("check_drift failed: {e}"))?;
+
+            tool_structured_result(json!({
+                "action": "check_drift",
+                "on_topic": assessment.on_topic,
+                "similarity_score": assessment.similarity_score,
+                "drift_level": assessment.drift_level,
+                "recommended_action": assessment.recommended_action,
+                "active_task": assessment.active_task,
+                "suspended_stack": assessment.suspended_stack,
+                "matched_suspended_task_id": assessment.matched_suspended_task_id,
+                "reason": assessment.reason,
+                "pullback_prompt": assessment.pullback_prompt,
+            }))
+        }
+        _ => Err(format!(
+            "unknown panyaforge_blackboard_read action '{}'",
+            crate::redact::redact(action)
+        )),
     }
-
-    let resolved_entry = if let Some(target_id) = resolve_id {
-        let resolved = crate::brain::resolve_blackboard_entry(
-            paths,
-            target_id,
-            resolved_by,
-            auth.allowed_scopes(),
-        )
-        .map_err(|e| format!("blackboard resolve failed: {e}"))?;
-        Some(resolved)
-    } else {
-        None
-    };
-
-    let entries = crate::brain::list_blackboard_scoped(
-        paths,
-        scope,
-        include_resolved,
-        limit,
-        auth.allowed_scopes(),
-    )
-    .map_err(|e| format!("blackboard read failed: {e}"))?;
-
-    tool_structured_result(json!({
-        "scope": scope,
-        "include_resolved": include_resolved,
-        "limit": limit,
-        "count": entries.len(),
-        "entries": entries,
-        "resolved_entry": resolved_entry,
-    }))
 }
 
 fn handle_brain_watch_sync(paths: &StorePaths, args: &Map<String, Value>) -> Result<Value, String> {
@@ -8470,6 +9406,271 @@ fn parse_blackboard_kind(raw: &str) -> Result<BlackboardKind, String> {
         _ => Err(format!(
             "unknown blackboard kind '{}'; valid values: finding, task_claim, warning, artifact, question",
             crate::redact::redact(raw.trim())
+        )),
+    }
+}
+
+fn parse_blackboard_post_action(raw: &str) -> Result<&'static str, String> {
+    match raw
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "post" => Ok("post"),
+        "register_agent" => Ok("register_agent"),
+        "complete_agent" => Ok("complete_agent"),
+        "temp_write" => Ok("temp_write"),
+        "temp_promote" => Ok("temp_promote"),
+        "temp_clear" => Ok("temp_clear"),
+        "task_start" => Ok("task_start"),
+        "task_checkpoint" => Ok("task_checkpoint"),
+        "task_interrupt" => Ok("task_interrupt"),
+        "task_resume" => Ok("task_resume"),
+        "task_complete" => Ok("task_complete"),
+        _ => Err(format!(
+            "unknown panyaforge_blackboard_post action '{}'; valid values: {}",
+            crate::redact::redact(raw.trim()),
+            BLACKBOARD_POST_ACTION_ENUM.join(", ")
+        )),
+    }
+}
+
+fn parse_blackboard_read_action(raw: &str) -> Result<&'static str, String> {
+    match raw
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "read" => Ok("read"),
+        "workspace_status" => Ok("workspace_status"),
+        "agent_tree" => Ok("agent_tree"),
+        "temp_read" => Ok("temp_read"),
+        "task_status" => Ok("task_status"),
+        "check_drift" => Ok("check_drift"),
+        _ => Err(format!(
+            "unknown panyaforge_blackboard_read action '{}'; valid values: {}",
+            crate::redact::redact(raw.trim()),
+            BLACKBOARD_READ_ACTION_ENUM.join(", ")
+        )),
+    }
+}
+
+fn parse_agent_status(raw: &str) -> Result<AgentStatus, String> {
+    match raw
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "active" => Ok(AgentStatus::Active),
+        "paused" | "suspended" | "waiting" => Ok(AgentStatus::Paused),
+        "completed" | "done" | "finished" => Ok(AgentStatus::Completed),
+        "cancelled" | "canceled" | "killed" | "aborted" => Ok(AgentStatus::Cancelled),
+        _ => Err(format!(
+            "unknown agent status '{}'; valid values: active, paused, completed, cancelled",
+            crate::redact::redact(raw.trim())
+        )),
+    }
+}
+
+fn parse_temp_memory_kind(raw: &str) -> Result<TempMemoryKind, String> {
+    match raw
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "scratch" => Ok(TempMemoryKind::Scratch),
+        "hypothesis" | "idea" | "guess" => Ok(TempMemoryKind::Hypothesis),
+        "observation" | "obs" | "finding" | "note" => Ok(TempMemoryKind::Observation),
+        "constraint" | "rule" | "limit" => Ok(TempMemoryKind::Constraint),
+        "checkpoint_note" | "checkpoint" | "resume_note" => Ok(TempMemoryKind::CheckpointNote),
+        "partial_result" | "partial" | "result" | "draft" => Ok(TempMemoryKind::PartialResult),
+        _ => Err(format!(
+            "unknown temp memory kind '{}'; valid values: scratch, hypothesis, observation, constraint, checkpoint_note, partial_result",
+            crate::redact::redact(raw.trim())
+        )),
+    }
+}
+
+fn parse_temp_memory_visibility(raw: &str) -> Result<TempMemoryVisibility, String> {
+    match raw
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "private" | "self" | "agent_only" => Ok(TempMemoryVisibility::Private),
+        "subtree" => Ok(TempMemoryVisibility::Subtree),
+        "shared" | "conversation" | "public" | "all" => Ok(TempMemoryVisibility::Shared),
+        _ => Err(format!(
+            "unknown temp memory visibility '{}'; valid values: private, subtree, shared",
+            crate::redact::redact(raw.trim())
+        )),
+    }
+}
+
+fn parse_task_priority(raw: &str) -> Result<TaskPriority, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "normal" => Ok(TaskPriority::Normal),
+        "high" | "p1" => Ok(TaskPriority::High),
+        "urgent" | "critical" | "p0" => Ok(TaskPriority::Urgent),
+        _ => Err(format!(
+            "unknown task priority '{}'; valid values: normal, high, urgent",
+            crate::redact::redact(raw.trim())
+        )),
+    }
+}
+
+fn parse_task_step_status(raw: &str) -> Result<TaskStepStatus, String> {
+    match raw
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "pending" | "todo" => Ok(TaskStepStatus::Pending),
+        "in_progress" | "active" | "doing" | "working" => Ok(TaskStepStatus::InProgress),
+        "done" | "completed" | "finished" => Ok(TaskStepStatus::Done),
+        "blocked" | "stuck" | "paused" => Ok(TaskStepStatus::Blocked),
+        _ => Err(format!(
+            "unknown task step status '{}'; valid values: pending, in_progress, done, blocked",
+            crate::redact::redact(raw.trim())
+        )),
+    }
+}
+
+fn parse_drift_lang(raw: &str) -> Result<Option<String>, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => Ok(None),
+        "en" | "english" => Ok(Some("en".to_string())),
+        "th" | "thai" => Ok(Some("th".to_string())),
+        _ => Err(format!(
+            "unknown lang '{}'; valid values: auto, en, th",
+            crate::redact::redact(raw.trim())
+        )),
+    }
+}
+
+fn parse_task_steps_arg(
+    args: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<Vec<TaskStep>>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(items)) => {
+            if items.len() > MAX_WORKSPACE_STEPS {
+                return Err(format!(
+                    "argument '{key}' exceeds maximum of {MAX_WORKSPACE_STEPS} items (got {})",
+                    items.len()
+                ));
+            }
+            let mut out = Vec::with_capacity(items.len());
+            for (idx, item) in items.iter().enumerate() {
+                match item {
+                    Value::String(s) => {
+                        let elem_key = format!("{key}[{idx}]");
+                        reject_nul_bytes(s, &elem_key)?;
+                        let trimmed = s.trim();
+                        if trimmed.is_empty() {
+                            return Err(format!("argument '{elem_key}' must not be empty"));
+                        }
+                        out.push(TaskStep {
+                            title: trimmed.to_string(),
+                            status: TaskStepStatus::Pending,
+                            owner_agent_id: None,
+                            note: None,
+                        });
+                    }
+                    Value::Object(obj) => {
+                        let title_key = format!("{key}[{idx}].title");
+                        let title = match obj.get("title") {
+                            Some(Value::String(s)) => {
+                                reject_nul_bytes(s, &title_key)?;
+                                let trimmed = s.trim();
+                                if trimmed.is_empty() {
+                                    return Err(format!("argument '{title_key}' must not be empty"));
+                                }
+                                trimmed.to_string()
+                            }
+                            None | Some(Value::Null) => {
+                                return Err(format!("missing required argument: {title_key}"));
+                            }
+                            Some(_) => {
+                                return Err(format!("argument '{title_key}' must be a string"));
+                            }
+                        };
+                        let status = match obj.get("status") {
+                            None | Some(Value::Null) => TaskStepStatus::Pending,
+                            Some(Value::String(s)) => {
+                                reject_nul_bytes(s, &format!("{key}[{idx}].status"))?;
+                                let trimmed = s.trim();
+                                if trimmed.is_empty() {
+                                    TaskStepStatus::Pending
+                                } else {
+                                    parse_task_step_status(trimmed)?
+                                }
+                            }
+                            Some(_) => {
+                                return Err(format!(
+                                    "argument '{key}[{idx}].status' must be a string"
+                                ));
+                            }
+                        };
+                        let owner_agent_id = match obj.get("owner_agent_id") {
+                            None | Some(Value::Null) => None,
+                            Some(Value::String(s)) => {
+                                reject_nul_bytes(s, &format!("{key}[{idx}].owner_agent_id"))?;
+                                let trimmed = s.trim();
+                                if trimmed.is_empty() {
+                                    None
+                                } else {
+                                    Some(trimmed.to_string())
+                                }
+                            }
+                            Some(_) => {
+                                return Err(format!(
+                                    "argument '{key}[{idx}].owner_agent_id' must be a string"
+                                ));
+                            }
+                        };
+                        let note = match obj.get("note") {
+                            None | Some(Value::Null) => None,
+                            Some(Value::String(s)) => {
+                                reject_nul_bytes(s, &format!("{key}[{idx}].note"))?;
+                                let trimmed = s.trim();
+                                if trimmed.is_empty() {
+                                    None
+                                } else {
+                                    Some(trimmed.to_string())
+                                }
+                            }
+                            Some(_) => {
+                                return Err(format!(
+                                    "argument '{key}[{idx}].note' must be a string"
+                                ));
+                            }
+                        };
+                        out.push(TaskStep {
+                            title,
+                            status,
+                            owner_agent_id,
+                            note,
+                        });
+                    }
+                    _ => {
+                        return Err(format!(
+                            "argument '{key}[{idx}]' must be a string or an object with a 'title' field"
+                        ));
+                    }
+                }
+            }
+            Ok(Some(out))
+        }
+        Some(_) => Err(format!(
+            "argument '{key}' must be an array of step strings or objects"
         )),
     }
 }
@@ -12235,6 +13436,426 @@ mod tests {
             &guest_rw,
         );
         assert_eq!(with_resolved["structuredContent"]["count"], 2);
+    }
+
+    #[test]
+    fn test_phase25_blackboard_workspace_actions_and_guest_scoping() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        let fake_secret = concat!("sk-", "proj-WorkspaceMcpSecret1234567890abcdef");
+
+        // 1. Register hierarchical agents + detect ownership conflict.
+        let root_reg = call_ok(
+            &paths,
+            "panyaforge_blackboard_post",
+            json!({
+                "action": "register_agent",
+                "agent_id": "coord-1",
+                "role": "coordinator",
+                "scope": "work",
+                "conversation_id": "conv-ws",
+                "worktree": "feat/workspace",
+                "owned_paths": ["src/mcp_brain.rs"],
+                "ttl_minutes": 120
+            }),
+        );
+        assert_eq!(root_reg["structuredContent"]["action"], "register_agent");
+        assert_eq!(root_reg["structuredContent"]["agent"]["agent_id"], "coord-1");
+        assert_eq!(
+            root_reg["structuredContent"]["ownership_conflicts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+
+        let child_reg = call_ok(
+            &paths,
+            "panyaforge_blackboard_post",
+            json!({
+                "action": "register_agent",
+                "agent_id": "sub-mcp",
+                "parent_agent_id": "coord-1",
+                "role": "mcp-wirer",
+                "scope": "work",
+                "conversation_id": "conv-ws",
+                "owned_paths": ["src/mcp_brain.rs"]
+            }),
+        );
+        assert_eq!(child_reg["structuredContent"]["agent"]["depth"], 1);
+        assert_eq!(
+            child_reg["structuredContent"]["ownership_conflicts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Register a separate personal-scope agent to test guest isolation later.
+        call_ok(
+            &paths,
+            "panyaforge_blackboard_post",
+            json!({
+                "action": "register_agent",
+                "agent_id": "personal-agent",
+                "role": "private-helper",
+                "scope": "personal",
+                "conversation_id": "conv-priv"
+            }),
+        );
+
+        let tree_res = call_ok(
+            &paths,
+            "panyaforge_blackboard_read",
+            json!({
+                "action": "agent_tree",
+                "scope": "work",
+                "conversation_id": "conv-ws"
+            }),
+        );
+        assert_eq!(tree_res["structuredContent"]["action"], "agent_tree");
+        assert_eq!(tree_res["structuredContent"]["active_agents_count"], 2);
+        assert_eq!(tree_res["structuredContent"]["total_agents_count"], 2);
+        assert_eq!(
+            tree_res["structuredContent"]["agent_tree"][0]["children"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // 2. Task stack: start (string steps) -> checkpoint (object steps) -> interrupt -> drift -> resume -> complete (auto_pullback).
+        let started = call_ok(
+            &paths,
+            "panyaforge_blackboard_post",
+            json!({
+                "action": "task_start",
+                "scope": "work",
+                "conversation_id": "conv-ws",
+                "agent_id": "coord-1",
+                "title": "Wire MCP workspace actions",
+                "goal": "Expose agent tree, temp memory, and interruptible task stack via blackboard MCP tools",
+                "steps": ["Update inputSchema", "Implement handlers", "Run clippy"],
+                "priority": "high"
+            }),
+        );
+        let main_task_id = started["structuredContent"]["task"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            started["structuredContent"]["task"]["steps"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+
+        // Write temp memories tied to main task (with secret redaction check).
+        let tmp_sub = call_ok(
+            &paths,
+            "panyaforge_blackboard_post",
+            json!({
+                "action": "temp_write",
+                "scope": "work",
+                "conversation_id": "conv-ws",
+                "agent_id": "sub-mcp",
+                "task_id": &main_task_id,
+                "kind": "observation",
+                "visibility": "subtree",
+                "title": "Schema invariant",
+                "content": format!("Must keep 50 brain tools; never leak {fake_secret}"),
+                "tags": ["mcp", "schema"],
+                "ttl_minutes": 60
+            }),
+        );
+        let tmp_sub_id = tmp_sub["structuredContent"]["item"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let tmp_text = tmp_sub["content"][0]["text"].as_str().unwrap();
+        assert!(!tmp_text.contains(fake_secret));
+        assert!(tmp_text.contains("[REDACTED]"));
+
+        let tmp_priv = call_ok(
+            &paths,
+            "panyaforge_blackboard_post",
+            json!({
+                "action": "temp_write",
+                "scope": "work",
+                "conversation_id": "conv-ws",
+                "agent_id": "sub-mcp",
+                "kind": "scratch",
+                "visibility": "private",
+                "title": "Private scratch",
+                "content": "Only sub-mcp should see this"
+            }),
+        );
+        let tmp_priv_id = tmp_priv["structuredContent"]["item"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // coord-1 sees subtree item, NOT sub-mcp's private scratch.
+        let coord_temp = call_ok(
+            &paths,
+            "panyaforge_blackboard_read",
+            json!({
+                "action": "temp_read",
+                "scope": "work",
+                "conversation_id": "conv-ws",
+                "requester_agent_id": "coord-1"
+            }),
+        );
+        assert_eq!(coord_temp["structuredContent"]["count"], 1);
+        assert_eq!(coord_temp["structuredContent"]["items"][0]["id"], tmp_sub_id);
+
+        // Checkpoint with object steps.
+        let cp = call_ok(
+            &paths,
+            "panyaforge_blackboard_post",
+            json!({
+                "action": "task_checkpoint",
+                "scope": "work",
+                "conversation_id": "conv-ws",
+                "agent_id": "coord-1",
+                "task_id": &main_task_id,
+                "checkpoint_summary": "Finished schema edits; wiring handlers next",
+                "steps": [
+                    { "title": "Update inputSchema", "status": "done", "owner_agent_id": "sub-mcp" },
+                    { "title": "Implement handlers", "status": "in_progress", "note": "5 actions left" },
+                    { "title": "Run clippy", "status": "pending" }
+                ],
+                "pin_temp_memory_ids": [&tmp_sub_id],
+                "attach_subagent_ids": ["sub-mcp"]
+            }),
+        );
+        assert_eq!(cp["structuredContent"]["task"]["steps"][0]["status"], "done");
+        assert_eq!(
+            cp["structuredContent"]["task"]["steps"][1]["status"],
+            "in_progress"
+        );
+
+        // Interrupt main task with urgent side-quest.
+        let interrupted = call_ok(
+            &paths,
+            "panyaforge_blackboard_post",
+            json!({
+                "action": "task_interrupt",
+                "scope": "work",
+                "conversation_id": "conv-ws",
+                "agent_id": "coord-1",
+                "new_title": "Investigate CI timeout",
+                "new_goal": "Check why GitHub Actions build stalled on ubuntu runner",
+                "new_steps": ["Inspect workflow logs", { "title": "Retry job", "status": "pending" }],
+                "priority": "urgent",
+                "checkpoint_summary": "Paused before running clippy",
+                "interrupt_reason": "User asked about CI failure mid-task"
+            }),
+        );
+        assert_eq!(interrupted["structuredContent"]["stack_depth"], 2);
+        assert_eq!(
+            interrupted["structuredContent"]["suspended_task"]["id"],
+            main_task_id
+        );
+
+        // Check task_status + bilingual drift detection (Thai return signal).
+        let stack = call_ok(
+            &paths,
+            "panyaforge_blackboard_read",
+            json!({
+                "action": "task_status",
+                "scope": "work",
+                "conversation_id": "conv-ws",
+                "agent_id": "coord-1"
+            }),
+        );
+        assert_eq!(
+            stack["structuredContent"]["active_task"]["title"],
+            "Investigate CI timeout"
+        );
+        assert_eq!(
+            stack["structuredContent"]["suspended_stack"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let drift_th = call_ok(
+            &paths,
+            "panyaforge_blackboard_read",
+            json!({
+                "action": "check_drift",
+                "scope": "work",
+                "conversation_id": "conv-ws",
+                "agent_id": "coord-1",
+                "message": "โอเค กลับไปเรื่องเดิมทำ MCP workspace ต่อเลย",
+                "lang": "th"
+            }),
+        );
+        assert_eq!(drift_th["structuredContent"]["drift_level"], "return_signal");
+        assert_eq!(
+            drift_th["structuredContent"]["recommended_action"],
+            "pullback_to_suspended"
+        );
+        assert_eq!(
+            drift_th["structuredContent"]["matched_suspended_task_id"],
+            main_task_id
+        );
+
+        // Complete side-quest -> auto_pullback resumes main task!
+        let completed = call_ok(
+            &paths,
+            "panyaforge_blackboard_post",
+            json!({
+                "action": "task_complete",
+                "scope": "work",
+                "conversation_id": "conv-ws",
+                "agent_id": "coord-1",
+                "completion_summary": "CI runner recovered after retry",
+                "auto_pullback": true,
+                "clear_task_temp_memory": true
+            }),
+        );
+        assert_eq!(
+            completed["structuredContent"]["pullback"]["resumed_task"]["id"],
+            main_task_id
+        );
+
+        // Start another side-quest and explicitly test task_resume.
+        call_ok(
+            &paths,
+            "panyaforge_blackboard_post",
+            json!({
+                "action": "task_interrupt",
+                "scope": "work",
+                "conversation_id": "conv-ws",
+                "agent_id": "coord-1",
+                "new_title": "Quick doc question",
+                "new_goal": "Answer user question about config path"
+            }),
+        );
+        let resumed = call_ok(
+            &paths,
+            "panyaforge_blackboard_post",
+            json!({
+                "action": "task_resume",
+                "scope": "work",
+                "conversation_id": "conv-ws",
+                "agent_id": "coord-1",
+                "task_id": &main_task_id,
+                "current_checkpoint_summary": "Answered config path question"
+            }),
+        );
+        assert_eq!(resumed["structuredContent"]["resumed_task"]["id"], main_task_id);
+
+        // 3. Temp promote + temp clear + complete_agent with transfer.
+        let promoted = call_ok(
+            &paths,
+            "panyaforge_blackboard_post",
+            json!({
+                "action": "temp_promote",
+                "temp_id": &tmp_sub_id,
+                "namespace": "work",
+                "memory_kind": "decision",
+                "pinned": true,
+                "importance": 0.9
+            }),
+        );
+        assert!(
+            promoted["structuredContent"]["memory_id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty())
+        );
+
+        let cleared = call_ok(
+            &paths,
+            "panyaforge_blackboard_post",
+            json!({
+                "action": "temp_clear",
+                "scope": "work",
+                "temp_id": &tmp_priv_id
+            }),
+        );
+        assert_eq!(cleared["structuredContent"]["removed_count"], 1);
+
+        let completed_agent = call_ok(
+            &paths,
+            "panyaforge_blackboard_post",
+            json!({
+                "action": "complete_agent",
+                "agent_id": "sub-mcp",
+                "scope": "work",
+                "handoff_summary": "Wired all MCP workspace actions cleanly",
+                "status": "completed",
+                "transfer_temp_to_parent": true
+            }),
+        );
+        assert_eq!(
+            completed_agent["structuredContent"]["agent"]["status"],
+            "completed"
+        );
+
+        // 4. Workspace status overview + fail-closed guest RO & RW scoping + secret redaction.
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-ws-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-ws-rw".to_string(),
+            label: "work-rw".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+
+        // ReadOnly guest blocked on workspace mutations.
+        assert_eq!(
+            call_scoped_err(
+                &paths,
+                "panyaforge_blackboard_post",
+                json!({ "action": "register_agent", "agent_id": "bad-ro", "scope": "work" }),
+                &guest_ro,
+            ),
+            "forbidden: read-only guest token cannot modify brain data"
+        );
+        // ReadOnly guest allowed on workspace_status and strictly sees only "work" (not "personal").
+        let ro_ws = call_scoped_ok(
+            &paths,
+            "panyaforge_blackboard_read",
+            json!({ "action": "workspace_status" }),
+            &guest_ro,
+        );
+        assert_eq!(ro_ws["structuredContent"]["action"], "workspace_status");
+        let ro_ws_text = ro_ws["content"][0]["text"].as_str().unwrap();
+        assert!(!ro_ws_text.contains("personal-agent"));
+
+        // ReadWrite guest blocked from mutating "personal" scope.
+        assert!(
+            call_scoped_err(
+                &paths,
+                "panyaforge_blackboard_post",
+                json!({
+                    "action": "temp_write",
+                    "scope": "personal",
+                    "title": "Blocked",
+                    "content": "Should not write to personal"
+                }),
+                &guest_rw,
+            )
+            .contains("forbidden")
+        );
+
+        // Unknown action with secret gets redacted.
+        let bad_action_err = call_err(
+            &paths,
+            "panyaforge_blackboard_post",
+            json!({ "action": fake_secret }),
+        );
+        assert!(!bad_action_err.contains(fake_secret));
+        assert!(bad_action_err.contains("[REDACTED]"));
     }
 
     #[test]
