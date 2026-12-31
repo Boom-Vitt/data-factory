@@ -285,6 +285,8 @@ const READ_ONLY_POST_PATHS: &[&str] = &[
     "/api/brain/start",
     "/api/brain/verify-quote",
     "/api/brain/sync-bundle/export",
+    "/api/brain/workspace/temp-memory",
+    "/api/brain/workspace/tasks",
     "/api/search/unified",
     "/v1/chat/completions",
     "/v1/embeddings",

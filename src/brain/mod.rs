@@ -14,6 +14,7 @@ pub mod types;
 pub mod video_skill;
 pub mod watcher;
 pub mod workflows;
+pub mod workspace;
 
 pub use blackboard::{
     blackboard_path, list_blackboard, list_blackboard_scoped, post_blackboard,
@@ -81,6 +82,20 @@ pub use watcher::{
 pub use workflows::{
     detect_knowledge_gaps_scoped, mine_recurring_workflows_scoped, GapCategory, KnowledgeGap,
     KnowledgeGapReport, MinedWorkflow, RecurringErrorFix, WorkflowMiningReport,
+};
+pub use workspace::{
+    check_topic_drift_scoped, checkpoint_task, clear_temp_memories, complete_agent, complete_task,
+    get_task_stack_scoped, interrupt_task, list_suspended_task_reminders_scoped,
+    promote_temp_memory, read_temp_memories_scoped, register_agent, resume_task, start_task,
+    workspace_overview_scoped, workspace_path, write_temp_memory, AgentCompleteRequest,
+    AgentCompleteResult, AgentRecord, AgentRegisterRequest, AgentRegisterResult, AgentStatus,
+    AgentTreeNode, DriftLevel, DriftRecommendedAction, OwnershipConflict, PullbackBriefing,
+    SuspendedTaskReminder, TaskCheckpointRequest, TaskCompleteRequest, TaskCompleteResult,
+    TaskFrame, TaskFrameStatus, TaskInterruptRequest, TaskInterruptResult, TaskPriority,
+    TaskResumeRequest, TaskStackView, TaskStartRequest, TaskStep, TaskStepStatus,
+    TempMemoryClearRequest, TempMemoryClearResult, TempMemoryItem, TempMemoryKind,
+    TempMemoryPromoteRequest, TempMemoryPromoteResult, TempMemoryReadQuery, TempMemoryVisibility,
+    TempMemoryWriteRequest, TopicDriftAssessment, TopicDriftRequest, WorkspaceOverview,
 };
 
 use self::types::{

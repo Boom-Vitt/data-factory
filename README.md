@@ -201,10 +201,10 @@ panyaforge update --check                # เช็กและอัปเด�
 | **MCP Surface** | **62 Tools** (12 core + 50 brain) · **31 Static Resources** (+5 URI Templates) · **19 Prompts** |
 | **OpenAI-Compatible Proxy** | **12 Virtual Models** (`panyaforge-brain`, `panyaforge-rag`, `panyaforge-graphrag`, `panyaforge-graph-local`, `panyaforge-graph-global`, `panyaforge-agentic`, `panyaforge-raptor`, `panyaforge-architect`, `panyaforge-budget`, `panyaforge-hippo`, `panyaforge-prospective`, `panyaforge-kvcache`) + `panyaforge-local-hash-256` |
 | **AI Clients ที่รองรับ** | **9 แอปแบบ 1-Click Auto-Connect** (Claude Code, Claude Desktop, Codex, Gemini CLI, Cursor, Windsurf, Antigravity, Zed, OpenCode) · **12 แอปผ่าน `mcp-config`** |
-| **CLI & HTTP API** | **26 CLI Subcommands** · **172 HTTP/SSE/MCP Routes** |
+| **CLI & HTTP API** | **26 CLI Subcommands** · **176 HTTP/SSE/MCP Routes** |
 | **Cross-Lingual & Web Studio** | **147 กลุ่มแนวคิด EN↔TH** (`xl:<concept>`) · **9 Web Studio JS Modules** · **838/838 คีย์แปล TH↔EN** |
 | **Model Foundry** | **15 Fine-Tuning Paradigms** (LoRA, QLoRA, DoRA, Full · 9 Backends: MLX, TRL, Unsloth, LLaMA-Factory, Axolotl, torchtune, veRL, DeepSpeed, MS-Swift) · **9 Serving Engines** (vLLM, SGLang, TensorRT-LLM, MLX, llama.cpp, Ollama, ExLlamaV2, ONNX GenAI, OpenVINO) |
-| **ชุดทดสอบอัตโนมัติ** | **43 Rust Integration Suites** (`tests/*.rs`) + Python/Node Security & Compat Suites |
+| **ชุดทดสอบอัตโนมัติ** | **44 Rust Integration Suites** (`tests/*.rs`) + Python/Node Security & Compat Suites |
 
 ### ภาพรวมสถาปัตยกรรมเชิงลึกในไบนารี Rust ตัวเดียว
 - **Second Brain & Neuro-Hippocampal GraphRAG:** Bipartite Dual-Graph + Synonymy, Recognition Memory, Dual-Seeded PPR, Bi-Temporal `valid_from`/`valid_until`/`as_of` Time-Travel, Hebbian Plasticity (LTP/LTD + Ebbinghaus decay), Wave-2 Inhibitory PPR, Prospective Prefetch, Deterministic Citation Verifier, AST Code Impact
