@@ -18,6 +18,7 @@ pub mod memory;
 pub mod memory_tiering;
 pub mod policy_firewall;
 pub mod merkle_sync;
+pub mod metrics_slo;
 pub mod start;
 pub mod sync_bundle;
 pub mod tokens;
