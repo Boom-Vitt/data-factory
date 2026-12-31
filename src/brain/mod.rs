@@ -1,8 +1,10 @@
 pub mod blackboard;
 pub mod chunker;
 pub mod consolidate;
+pub mod drift_guard;
 pub mod exclude;
 pub mod export_noseknows;
+pub mod goal_dag;
 pub mod heal;
 pub mod ingest;
 pub mod learn;
