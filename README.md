@@ -71,8 +71,9 @@ npx panyaforge
 ---
 
 <!-- AUTO:WHATS_NEW:START -->
-## ล่าสุดใน `v0.6.0`: Cloud Delta Sync, ข้ามภาษา EN↔TH, Self-Healing & Live Telemetry
+## ล่าสุดใน `v0.6.1`: Cloud Delta Sync, ข้ามภาษา EN↔TH, Self-Healing & Live Telemetry
 
+- **ใหม่ใน `v0.6.1` (Performance & Docs Automation):** เร่งความเร็ว 8-Architecture Benchmark ขึ้น **3.58x** ด้วยการประเมินเคสแบบขนานผ่าน `rayon` (คงคะแนนและ SHA-256 fingerprint เหมือนเดิม 100%), เพิ่มระบบซิงก์ `README.md` / `README.en.md` จากซอร์สโค้ดอัตโนมัติ (`scripts/sync_readme.py` + GitHub Actions), และปรับ Rust CI แบบ lean (`[profile.ci-test]` + `lld` + PR path scoping) ลดเวลารัน CI ลงกว่า 2 เท่า
 - **Cloud & Multi-Machine Second Brain (Cursor Delta Sync + Auto-Bootstrap):** ซิงก์ความจำข้ามเครื่องแบบ incremental cursor (`POST /api/brain/sync/delta` และ MCP `panyaforge_sync_bundle`) พร้อมตรวจ SHA-256, ลบความลับอัตโนมัติ, เก็บแชต Antigravity/Jetski (`src/collect/mod.rs`) และสคริปต์ `scripts/panyaforge_mcp.sh` ที่โหลดไบนารีพร้อมตรวจ `SHA256SUMS.txt` แบบ fail-closed
 - **ค้นข้ามภาษา ไทย↔อังกฤษ (147 กลุ่มแนวคิด) + ย้อนเวลาความจำ (`as_of`):** ถามภาษาไทยเจอโน้ตภาษาอังกฤษ (และกลับกัน) ด้วยสะพานแนวคิด `xl:<concept>` ใน Rust ล้วนระดับ sub-millisecond รองรับ auto-discover embedding ในเครื่อง (Ollama / LM Studio / vLLM) และย้อนดูความจริง ณ เวลาใดก็ได้ผ่าน `valid_from` / `valid_until` / `as_of`
 - **Autonomous Brain Health & Self-Healing Engine (Zero-LLM):** คำนวณคะแนนสุขภาพสมอง `0–100` (เกรด `A–F`), ตรวจความจำล้าสมัย (MemShift Repair Briefs), จับความขัดแย้ง EN+TH, บีบอัดความจำซ้ำโดยปกป้องกฎหลัก/ความจำที่ปักหมุด/การ์ด `Falsified`, ล้าง TTL หมดอายุ และมี `dry_run=true` ที่ไม่เขียนดิสก์เลยเป็นค่าเริ่มต้น (`POST /api/brain/heal`)
@@ -190,13 +191,13 @@ panyaforge update --check                # เช็กและอัปเด�
 
 <!-- AUTO:TECH_SPECS:START -->
 <details>
-<summary>สำหรับสาย Dev &amp; รายละเอียดเชิงลึก (<code>v0.6.0</code> · 62 MCP Tools · 12 OpenAI Models · 15 Fine-Tuning · 9 Serving Engines · คู่มือ 16 บท)</summary>
+<summary>สำหรับสาย Dev &amp; รายละเอียดเชิงลึก (<code>v0.6.1</code> · 62 MCP Tools · 12 OpenAI Models · 15 Fine-Tuning · 9 Serving Engines · คู่มือ 16 บท)</summary>
 
 ### สถานะโค้ดล่าสุด (อัปเดตอัตโนมัติจากซอร์สโค้ด)
 
 | มิติ | ค่าจริงจากโค้ดล่าสุด |
 | --- | --- |
-| **เวอร์ชันปัจจุบัน** | `v0.6.0` (`Cargo.toml` & `package.json`, ใช้ 22 Rust runtime crates) |
+| **เวอร์ชันปัจจุบัน** | `v0.6.1` (`Cargo.toml` & `package.json`, ใช้ 22 Rust runtime crates) |
 | **MCP Surface** | **62 Tools** (12 core + 50 brain) · **31 Static Resources** (+5 URI Templates) · **19 Prompts** |
 | **OpenAI-Compatible Proxy** | **12 Virtual Models** (`panyaforge-brain`, `panyaforge-rag`, `panyaforge-graphrag`, `panyaforge-graph-local`, `panyaforge-graph-global`, `panyaforge-agentic`, `panyaforge-raptor`, `panyaforge-architect`, `panyaforge-budget`, `panyaforge-hippo`, `panyaforge-prospective`, `panyaforge-kvcache`) + `panyaforge-local-hash-256` |
 | **AI Clients ที่รองรับ** | **9 แอปแบบ 1-Click Auto-Connect** (Claude Code, Claude Desktop, Codex, Gemini CLI, Cursor, Windsurf, Antigravity, Zed, OpenCode) · **12 แอปผ่าน `mcp-config`** |
