@@ -89,11 +89,11 @@ CANONICAL_DEEP_DIVE_GUIDES = [
 ]
 
 CANONICAL_CORE_TH_GUIDES = [
-    ("docs/brain.md", "คู่มือสมอง AI (Second Brain)", "Second Brain Guide (TH)"),
-    ("docs/agents.md", "คู่มือเชื่อมต่อ AI Agents", "Connecting AI Agents (TH)"),
-    ("docs/conversations.md", "คู่มือเก็บ ค้น และส่งออกบทสนทนา", "Conversations & Export (TH)"),
-    ("docs/corpus.md", "คู่มือเก็บ Corpus และ License Gate", "Corpus & License Gate (TH)"),
-    ("docs/vps.md", "คู่มือตั้งสมองบน VPS", "VPS Hosting Guide (TH)"),
+    ("docs/brain.md", "คู่มือระบบความจำกลาง (Second Brain)", "Second Brain Guide (TH)"),
+    ("docs/agents.md", "คู่มือการเชื่อมต่อ AI Agents", "Connecting AI Agents (TH)"),
+    ("docs/conversations.md", "คู่มือการจัดเก็บ ค้นหา และส่งออกบทสนทนา", "Conversations & Export (TH)"),
+    ("docs/corpus.md", "คู่มือการจัดการ Corpus และ License Gate", "Corpus & License Gate (TH)"),
+    ("docs/vps.md", "คู่มือการติดตั้งบน VPS", "VPS Hosting Guide (TH)"),
 ]
 
 KNOWN_CURATED_VERSIONS = {"0.6.1", "0.6.0", "0.5.0", "0.3.0"}
@@ -650,7 +650,7 @@ def render_th_whats_new(facts: dict[str, Any]) -> str:
 
     lines: list[str] = []
     if ver not in KNOWN_CURATED_VERSIONS:
-        lines.append(f"## ล่าสุดใน `v{ver}`")
+        lines.append(f"## สรุปการเปลี่ยนแปลงในรุ่น `v{ver}`")
         lines.append("")
         commits = facts.get("unlisted_release_commits") or []
         if commits:
@@ -658,70 +658,72 @@ def render_th_whats_new(facts: dict[str, Any]) -> str:
                 lines.append(f"- {c}")
         else:
             lines.append(
-                f"- อัปเดตเวอร์ชันเป็น `v{ver}` (ตรวจจากโค้ดจริงอัตโนมัติ: "
+                f"- อัปเดตรุ่นเป็น `v{ver}` (ตรวจสอบจากซอร์สโค้ดโดยอัตโนมัติ: "
                 f"{facts['mcp']['total_tools_count']} MCP Tools · "
                 f"{facts['proxy']['virtual_models_count']} OpenAI Proxy Models · "
                 f"{facts['cli_commands_count']} CLI Commands · "
                 f"{facts['http_routes_count']} HTTP Routes)"
             )
         lines.append("")
-        lines.append("### ไฮไลต์หลักในรุ่น `v0.6.0`")
+        lines.append("### ความสามารถสำคัญตั้งแต่รุ่น `v0.6.0`")
         lines.append("")
     else:
         lines.append(
-            f"## ล่าสุดใน `v{ver}`: Cloud Delta Sync, ข้ามภาษา EN↔TH, Self-Healing & Live Telemetry"
+            f"## สรุปการเปลี่ยนแปลงในรุ่น `v{ver}`: Cloud Delta Sync, การค้นหาข้ามภาษา EN↔TH, Self-Healing และ Live Telemetry"
         )
         lines.append("")
         if ver == "0.6.1":
             lines.append(
-                "- **ใหม่ใน `v0.6.1` (Performance & Docs Automation):** "
-                "เร่งความเร็ว 8-Architecture Benchmark ขึ้น **3.58x** ด้วยการประเมินเคสแบบขนานผ่าน `rayon` (คงคะแนนและ SHA-256 fingerprint เหมือนเดิม 100%), "
-                "เพิ่มระบบซิงก์ `README.md` / `README.en.md` จากซอร์สโค้ดอัตโนมัติ (`scripts/sync_readme.py` + GitHub Actions), "
-                "และปรับ Rust CI แบบ lean (`[profile.ci-test]` + `lld` + PR path scoping) ลดเวลารัน CI ลงกว่า 2 เท่า"
+                "- **การปรับปรุงประสิทธิภาพและระบบเอกสารอัตโนมัติในรุ่น `v0.6.1`:** "
+                "เพิ่มความเร็วการรันชุดทดสอบเปรียบเทียบ 8 สถาปัตยกรรมขึ้น **3.58 เท่า** ด้วยการประเมินแบบขนานผ่าน `rayon` "
+                "(ยังคงผลคะแนนและค่า SHA-256 fingerprint เดิมทุกประการ), "
+                "เพิ่มระบบปรับปรุงเนื้อหา `README.md` และ `README.en.md` ให้สอดคล้องกับซอร์สโค้ดโดยอัตโนมัติ (`scripts/sync_readme.py` และ GitHub Actions), "
+                "และปรับโครงสร้าง Rust CI (`[profile.ci-test]`, `lld` และ PR path scoping) เพื่อลดระยะเวลาการทำงานของชุดทดสอบอัตโนมัติ"
             )
 
     if caps["cloud_auto_bootstrap"] or caps["cursor_delta_sync"]:
         lines.append(
-            "- **Cloud & Multi-Machine Second Brain (Cursor Delta Sync + Auto-Bootstrap):** "
-            "ซิงก์ความจำข้ามเครื่องแบบ incremental cursor (`POST /api/brain/sync/delta` และ MCP `panyaforge_sync_bundle`) "
-            "พร้อมตรวจ SHA-256, ลบความลับอัตโนมัติ, เก็บแชต Antigravity/Jetski (`src/collect/mod.rs`) "
-            "และสคริปต์ `scripts/panyaforge_mcp.sh` ที่โหลดไบนารีพร้อมตรวจ `SHA256SUMS.txt` แบบ fail-closed"
+            "- **การซิงก์ความจำข้ามเครื่องและระบบติดตั้งอัตโนมัติ (Cursor Delta Sync & Auto-Bootstrap):** "
+            "รองรับการซิงก์ข้อมูลความจำแบบเพิ่มส่วนด้วย cursor (`POST /api/brain/sync/delta` และ MCP `panyaforge_sync_bundle`) "
+            "พร้อมตรวจสอบความถูกต้องด้วย SHA-256, กรองข้อมูลความลับโดยอัตโนมัติ, รวบรวมประวัติบทสนทนาจาก Antigravity/Jetski (`src/collect/mod.rs`) "
+            "และมีสคริปต์ `scripts/panyaforge_mcp.sh` สำหรับดาวน์โหลดไบนารีพร้อมตรวจสอบ `SHA256SUMS.txt` แบบ fail-closed"
         )
     if caps["crosslingual_bridge"] or caps["temporal_time_travel"]:
         lines.append(
-            f"- **ค้นข้ามภาษา ไทย↔อังกฤษ ({xl} กลุ่มแนวคิด) + ย้อนเวลาความจำ (`as_of`):** "
-            "ถามภาษาไทยเจอโน้ตภาษาอังกฤษ (และกลับกัน) ด้วยสะพานแนวคิด `xl:<concept>` ใน Rust ล้วนระดับ sub-millisecond "
-            "รองรับ auto-discover embedding ในเครื่อง (Ollama / LM Studio / vLLM) และย้อนดูความจริง ณ เวลาใดก็ได้ผ่าน `valid_from` / `valid_until` / `as_of`"
+            f"- **การค้นหาข้ามภาษาไทย↔อังกฤษ ({xl} กลุ่มแนวคิด) และการสืบค้นตามช่วงเวลา (`as_of`):** "
+            "รองรับการค้นหาข้อมูลระหว่างภาษาไทยและภาษาอังกฤษผ่านดัชนีแนวคิด `xl:<concept>` ที่พัฒนาด้วย Rust ล้วนในระดับต่ำกว่ามิลลิวินาที, "
+            "ค้นหาบริการ embedding ภายในเครื่องโดยอัตโนมัติ (Ollama / LM Studio / vLLM) และตรวจสอบสถานะข้อมูล ณ จุดเวลาที่ต้องการผ่าน `valid_from`, `valid_until` และ `as_of`"
         )
     if caps["self_healing_engine"]:
         lines.append(
-            "- **Autonomous Brain Health & Self-Healing Engine (Zero-LLM):** "
-            "คำนวณคะแนนสุขภาพสมอง `0–100` (เกรด `A–F`), ตรวจความจำล้าสมัย (MemShift Repair Briefs), "
-            "จับความขัดแย้ง EN+TH, บีบอัดความจำซ้ำโดยปกป้องกฎหลัก/ความจำที่ปักหมุด/การ์ด `Falsified`, ล้าง TTL หมดอายุ และมี `dry_run=true` ที่ไม่เขียนดิสก์เลยเป็นค่าเริ่มต้น (`POST /api/brain/heal`)"
+            "- **ระบบประเมินสุขภาพและบำรุงรักษาความจำอัตโนมัติ (Zero-LLM Self-Healing Engine):** "
+            "คำนวณคะแนนความสมบูรณ์ของคลังความจำ `0–100` (ระดับ `A–F`), ตรวจสอบรายการที่อ้างอิงข้อมูลล้าสมัย (MemShift Repair Briefs), "
+            "ตรวจจับข้อมูลที่ขัดแย้งกันทั้งภาษาไทยและภาษาอังกฤษ, รวมรายการซ้ำโดยสงวนกฎหลัก บันทึกที่ปักหมุด และรายการ `Falsified`, "
+            "ล้างรายการที่หมดอายุ TTL และกำหนดโหมด `dry_run=true` (ไม่แก้ไขข้อมูลบนดิสก์) เป็นค่าเริ่มต้นผ่าน `POST /api/brain/heal`"
         )
     if caps["web_telemetry_panel"]:
         lines.append(
-            f"- **หน้าเว็บ Studio Simple/Pro + แผง Live Telemetry & 1-Click Self-Updater:** "
-            f"โหมด Simple สะอาดตา 3 ปุ่มหลัก สลับเข้าโหมด Pro เพื่อดู Health Score, KV-cache hit ratio, คิวซ่อมความจำ MemShift แบบคลิกเดียว "
-            f"และปุ่มอัปเดตอัตโนมัติจาก GitHub Release (`panyaforge update`) รองรับ 2 ภาษาเต็มรูปแบบ ({i18n_th}/{i18n_en} คีย์)"
+            f"- **ส่วนติดต่อผู้ใช้ Studio (โหมด Simple/Pro), แผง Live Telemetry และระบบอัปเดตอัตโนมัติ:** "
+            f"จัดวางโหมด Simple ให้ใช้งานได้ชัดเจนด้วยคำสั่งหลัก 3 รายการ และสามารถสลับเป็นโหมด Pro เพื่อดูคะแนนสุขภาพคลังความจำ, อัตรา KV-cache hit ratio, "
+            f"รายการซ่อมแซมความจำ MemShift รวมถึงอัปเดตเวอร์ชันจาก GitHub Releases (`panyaforge update`) พร้อมรองรับทั้งภาษาไทยและภาษาอังกฤษครบถ้วน ({i18n_th}/{i18n_en} คีย์)"
         )
 
     lines.extend(
         [
             "",
             "<details>",
-            "<summary>ดูฟีเจอร์เด่นจากรุ่นก่อนหน้า (<code>v0.5.0</code> Anti-Rot / KV-Cache / Self-Updater และ <code>v0.3.0</code> Video-to-Skill 3D Brain)</summary>",
+            "<summary>รายละเอียดความสามารถจากรุ่นก่อนหน้า (<code>v0.5.0</code> ระบบบำรุงรักษาความจำ / KV-Cache / Self-Updater และ <code>v0.3.0</code> Video-to-Skill &amp; การจัดระดับทักษะ)</summary>",
             "",
-            "### ใน `v0.5.0` (+ แกน `v0.4` KV-Cache & Concept Lineage)",
-            "- **MemShift Stale Detection & Typed Repair:** ตรวจความจำที่อ้างอิงกฎ/ข้อมูลเก่าแบบ read-only และสั่งซ่อมแบบระบุสาเหตุชัดเจน",
-            "- **FlexA-Mem Timeline-of-Notes + In-Place Raw Expansion:** ย่อบริบทเป็นไทม์ไลน์ประหยัด token และขยายเฉพาะโน้ตที่อนุญาตใน scope",
-            "- **LongMemEval Abstention Gate + EN/TH Calendar Anchoring:** งดเดามั่วเมื่อหลักฐานไม่พอ (`[ABSTAIN_GUARD]`) และแปลงคำบอกเวลาสัมพัทธ์ไทย/อังกฤษเป็นวันที่ ISO โดยไม่แก้ข้อความต้นฉบับ",
-            "- **MemLeak Selective Forgetting & SeCom Bilingual TextTiling:** กวาดล้างความจำที่รั่วไหลผ่านความสัมพันธ์ลูกโซ่ และตัดแบ่งบทสนทนาหลายหัวข้อแบบอัตโนมัติ",
-            "- **KV-Cache-Stable Context Packer (`panyaforge-kvcache`) + Concept Lineage + 1-Click Self-Updater:** คง prefix นิ่งเพื่อประหยัด KV-cache, บันทึกทางตัน `Falsified` ไม่ให้ AI เดินซ้ำรอยเดิม, และอัปเดตไบนารีผ่าน `panyaforge update`",
+            "### รุ่น `v0.5.0` (และแกนหลัก `v0.4` KV-Cache & Concept Lineage)",
+            "- **MemShift Stale Detection & Typed Repair:** ตรวจสอบบันทึกความจำที่อ้างอิงกฎหรือข้อมูลเดิมแบบ read-only และสั่งซ่อมแซมโดยระบุประเภทการเปลี่ยนแปลงอย่างชัดเจน",
+            "- **FlexA-Mem Timeline-of-Notes & Scoped Raw Expansion:** สรุปบริบทเป็นลำดับเวลาเพื่อลดการใช้โทเค็น และขยายอ่านบันทึกต้นฉบับเฉพาะรายการที่ได้รับอนุญาตในขอบเขต",
+            "- **LongMemEval Abstention Gate & EN/TH Calendar Anchoring:** งดตอบเมื่อหลักฐานไม่เพียงพอ (`[ABSTAIN_GUARD]`) และผูกคำระบุเวลาสัมพัทธ์ทั้งภาษาไทยและภาษาอังกฤษเป็นวันที่มาตรฐาน ISO โดยไม่แก้ไขข้อความต้นฉบับ",
+            "- **MemLeak Selective Forgetting & SeCom Bilingual TextTiling:** ตรวจสอบและลบข้อมูลที่อาจเชื่อมโยงต่อเนื่องจากการลบความจำ พร้อมแบ่งส่วนบทสนทนาหลายหัวข้อโดยอัตโนมัติ",
+            "- **KV-Cache-Stable Context Packer (`panyaforge-kvcache`), Concept Lineage และ Self-Updater:** จัดโครงสร้าง prefix ให้คงที่เพื่อเพิ่มประสิทธิภาพ KV-cache, บันทึกแนวทางที่พิสูจน์แล้วว่าไม่ถูกต้อง (`Falsified`) เพื่อป้องกันการทดลองซ้ำ และรองรับการอัปเดตไบนารีที่ตรวจสอบ SHA-256 ผ่าน `panyaforge update`",
             "",
-            "### ใน `v0.3.0`: Video-to-Skill + สมอง 3D โตตามเลเวลจริง",
-            "- **แปลงวิดีโอเป็น `SKILL.md` ได้เลย:** รองรับ YouTube captions (`--yes`), SRT/WebVTT, transcript หรือคัดเฟรมผ่านเบราว์เซอร์โดยไม่เขียนไฟล์ภาพดิบลงดิสก์ เลือกใช้ AI ที่ต่ออยู่แล้วหรือ **Paxa** (`bridges/paxa_bridge.py`)",
-            "- **สมอง 3D Living Cortex (`Lv.0–Lv.3`):** กักกันคำสั่งอันตรายใน `Lv.0`, ร่างจากคลิปนอก `Lv.1` (`0.6x`), SOP ที่เชื่อถือได้ `Lv.2` (`1.0x`), และใช้งานจริงผ่านแล้ว `Lv.3` ด้วยปุ่ม `✓ Worked` / `✗ Outdated`",
+            "### รุ่น `v0.3.0`: Video-to-Skill และการจัดระดับทักษะตามหลักฐานการใช้งาน",
+            "- **การสกัดขั้นตอนจากวิดีโอเป็น `SKILL.md`:** รองรับการนำเข้าจากคำบรรยาย YouTube (`--yes`), ไฟล์ SRT/WebVTT, ข้อความถอดเสียง หรือการคัดเลือกเฟรมภาพในหน่วยความจำผ่านเบราว์เซอร์โดยไม่เขียนไฟล์ภาพดิบลงดิสก์ สามารถใช้โมเดล AI ที่เชื่อมต่ออยู่หรือ **Paxa** (`bridges/paxa_bridge.py`)",
+            "- **การจัดระดับทักษะ Living Cortex (`Lv.0–Lv.3`):** กักกันคำสั่งที่อาจไม่ปลอดภัยในระดับ `Lv.0`, ฉบับร่างจากแหล่งภายนอกระดับ `Lv.1` (`0.6x`), ขั้นตอนมาตรฐานที่เชื่อถือได้ระดับ `Lv.2` (`1.0x`) และระดับ `Lv.3` ที่ผ่านการตรวจสอบจากการใช้งานจริงผ่านสถานะ `✓ Worked` / `✗ Outdated`",
             "",
             "</details>",
         ]
@@ -738,7 +740,7 @@ def render_en_whats_new(facts: dict[str, Any]) -> str:
 
     lines: list[str] = []
     if ver not in KNOWN_CURATED_VERSIONS:
-        lines.append(f"## What's New in `v{ver}`")
+        lines.append(f"## Release Notes: `v{ver}`")
         lines.append("")
         commits = facts.get("unlisted_release_commits") or []
         if commits:
@@ -746,71 +748,72 @@ def render_en_whats_new(facts: dict[str, Any]) -> str:
                 lines.append(f"- {c}")
         else:
             lines.append(
-                f"- Updated to `v{ver}` (auto-synced from source: "
+                f"- Updated to `v{ver}` (verified from source: "
                 f"{facts['mcp']['total_tools_count']} MCP Tools · "
                 f"{facts['proxy']['virtual_models_count']} OpenAI Proxy Models · "
                 f"{facts['cli_commands_count']} CLI Commands · "
                 f"{facts['http_routes_count']} HTTP Routes)"
             )
         lines.append("")
-        lines.append("### Highlights from `v0.6.0`")
+        lines.append("### Key Capabilities Since `v0.6.0`")
         lines.append("")
     else:
         lines.append(
-            f"## What's New in `v{ver}`: Cloud Delta Sync, EN↔TH Cross-Lingual, Self-Healing & Live Telemetry"
+            f"## Release Summary (`v{ver}`): Cloud Delta Sync, EN↔TH Cross-Lingual Retrieval, Self-Healing & Live Telemetry"
         )
         lines.append("")
         if ver == "0.6.1":
             lines.append(
-                "- **New in `v0.6.1` (Performance & Docs Automation):** "
-                "**3.58x** faster 8-Architecture Benchmark via deterministic `rayon` parallel case evaluation (bit-for-bit identical metrics & SHA-256 fingerprint), "
-                "automated bilingual code-to-README sync (`scripts/sync_readme.py` + GitHub Actions), "
-                "and lean Rust CI (`[profile.ci-test]` + `lld` + PR path scoping) cutting CI time in half."
+                "- **Performance & Documentation Automation (`v0.6.1`):** "
+                "**3.58x** faster 8-architecture benchmark execution via deterministic `rayon` parallel case evaluation "
+                "(preserving identical metrics and SHA-256 fingerprint), "
+                "automated bilingual source-to-README synchronization (`scripts/sync_readme.py` and GitHub Actions), "
+                "and streamlined Rust CI (`[profile.ci-test]`, `lld`, and PR path scoping) to reduce build and test latency."
             )
 
     if caps["cloud_auto_bootstrap"] or caps["cursor_delta_sync"]:
         lines.append(
-            "- **Cloud & Multi-Machine Second Brain (Cursor Delta Sync + Auto-Bootstrap):** "
-            "Incremental cursor-based memory sync (`POST /api/brain/sync/delta` & MCP `panyaforge_sync_bundle`) "
-            "with SHA-256 tamper guards, secret redaction, Antigravity/Jetski transcript collection (`src/collect/mod.rs`), "
-            "and fail-closed binary auto-bootstrap (`scripts/panyaforge_mcp.sh` verifying `SHA256SUMS.txt`)."
+            "- **Multi-Machine Memory Synchronization & Bootstrap (Cursor Delta Sync):** "
+            "Incremental cursor-based synchronization (`POST /api/brain/sync/delta` and MCP `panyaforge_sync_bundle`) "
+            "with SHA-256 integrity verification, automatic secret redaction, Antigravity/Jetski transcript ingestion (`src/collect/mod.rs`), "
+            "and fail-closed binary bootstrapping (`scripts/panyaforge_mcp.sh` verified against `SHA256SUMS.txt`)."
         )
     if caps["crosslingual_bridge"] or caps["temporal_time_travel"]:
         lines.append(
-            f"- **EN↔TH Cross-Lingual Retrieval ({xl} Concept Groups) + Temporal Time-Travel (`as_of`):** "
-            "Sub-millisecond pure-Rust `xl:<concept>` cross-lingual indexing with loopback-only local embedding discovery "
-            "(Ollama / LM Studio / vLLM), plus point-in-time historical recall via `valid_from` / `valid_until` / `as_of`."
+            f"- **EN↔TH Cross-Lingual Retrieval ({xl} Concept Groups) & Bi-Temporal Queries (`as_of`):** "
+            "Sub-millisecond pure-Rust `xl:<concept>` concept indexing, loopback-only local embedding endpoint discovery "
+            "(Ollama, LM Studio, vLLM), and point-in-time historical retrieval via `valid_from`, `valid_until`, and `as_of`."
         )
     if caps["self_healing_engine"]:
         lines.append(
-            "- **Autonomous Brain Health & Self-Healing Engine (Zero-LLM):** "
-            "Deterministic `0–100` health score (`A–F` grade), MemShift stale repair briefs with live upstream snippets, "
-            "bilingual EN+TH contradiction detection, near-duplicate compaction that strictly protects standing rules, pinned notes & `Falsified` dead-end cards, "
-            "TTL pruning, and zero-write `dry_run=true` audits (`POST /api/brain/heal`)."
+            "- **Deterministic Health Audit & Self-Healing Engine (Zero-LLM):** "
+            "Deterministic `0–100` integrity score (`A–F` grade), MemShift stale-dependency repair briefs with live upstream excerpts, "
+            "bilingual EN/TH contradiction detection, near-duplicate compaction that preserves standing rules, pinned records, and `Falsified` records, "
+            "TTL expiration cleanup, and read-only `dry_run=true` audits by default (`POST /api/brain/heal`)."
         )
     if caps["web_telemetry_panel"]:
         lines.append(
-            f"- **Minimal Simple/Pro Studio UI, Live Telemetry Panel & 1-Click Self-Updater:** "
-            f"Calm 3-action Simple workspace with a Pro-mode Live Telemetry & Self-Heal panel (health score, real KV-cache hit ratio, 1-click MemShift repair), "
-            f"1-click GitHub Release updater (`panyaforge update`), and 100% EN↔TH i18n parity ({i18n_en}/{i18n_th} keys)."
+            f"- **Simple/Pro Studio Interface, Live Telemetry & Verified Self-Updater:** "
+            f"Focused 3-action Simple mode paired with a Pro-mode Telemetry and Maintenance panel (health score, observed KV-cache hit ratio, MemShift repair queue), "
+            f"SHA-256-verified GitHub Release updates (`panyaforge update`), and full EN↔TH localization parity ({i18n_en}/{i18n_th} keys)."
         )
 
     lines.extend(
         [
             "",
             "<details>",
-            "<summary>Previous milestone highlights (<code>v0.5.0</code> Anti-Rot / KV-Cache / Self-Updater &amp; <code>v0.3.0</code> Video-to-Skill 3D Brain)</summary>",
+            "<summary>Earlier release milestones (<code>v0.5.0</code> Memory Maintenance / KV-Cache / Self-Updater and <code>v0.3.0</code> Video-to-Skill &amp; Skill Tiers)</summary>",
             "",
-            "### In `v0.5.0` (+ `v0.4` KV-Cache & Concept Lineage Core)",
+            "### `v0.5.0` (with `v0.4` KV-Cache & Concept Lineage Core)",
             "- **MemShift Stale Detection & Typed Repair:** Read-only dependency drift detection with cycle-safe cascade invalidation and explicit typed repair.",
-            "- **FlexA-Mem Timeline-of-Notes + In-Place Raw Expansion:** Compact chronological headers in KV-cache-stable Stratum 1 with fail-closed scoped expansion into Stratum 2.",
-            "- **LongMemEval Abstention Gate + EN/TH Calendar Anchoring:** Calibrated `[ABSTAIN_GUARD]` against ungrounded answers plus non-destructive EN/TH relative-date ISO anchoring.",
-            "- **MemLeak Selective Forgetting & SeCom Bilingual TextTiling:** Correlated leak scanning across derived/summary/overlap channels and multi-topic conversation segmentation.",
-            "- **KV-Cache-Stable Context Packer (`panyaforge-kvcache`), Concept Lineage & 1-Click Self-Updater:** Prefix-stable context strata, `Falsified` dead-end memory cards, and SHA-256 verified `panyaforge update`.",
+            "- **FlexA-Mem Timeline-of-Notes & Scoped Raw Expansion:** Compact chronological headers in KV-cache-stable Stratum 1 with fail-closed scoped expansion into Stratum 2.",
+            "- **LongMemEval Abstention Gate & EN/TH Calendar Anchoring:** Calibrated abstention (`[ABSTAIN_GUARD]`) when supporting evidence is insufficient, paired with non-destructive EN/TH relative-date ISO anchoring.",
+            "- **MemLeak Selective Forgetting & SeCom Bilingual TextTiling:** Correlated leak scanning across derived, summary, and overlap channels, plus automatic multi-topic conversation segmentation.",
+            "- **KV-Cache-Stable Context Packer (`panyaforge-kvcache`), Concept Lineage & Self-Updater:** Prefix-stable context strata, `Falsified` records to avoid repeating disproven approaches, and SHA-256-verified updates via `panyaforge update`.",
             "",
-            "### In `v0.3.0`: Video-to-Skill + Living Cortex 3D Brain",
-            "- **Zero-Image-Disk Video Distillation:** Turn YouTube captions (`--yes`), SRT/WebVTT, transcripts, or in-memory browser keyframes into `SKILL.md` playbooks via your connected MCP/Local AI or lightweight **Paxa** (`bridges/paxa_bridge.py`).",
-            "- **Evidence-Gated Skill Levels (`Lv.0–Lv.3`):** Quarantined safety gate (`Lv.0`), external draft (`Lv.1`, `0.6x`), trusted SOP (`Lv.2`, `1.0x`), and execution-verified plasticity (`Lv.3`) driven by `✓ Worked` / `✗ Outdated`.",
+            "### `v0.3.0`: Video-to-Skill & Evidence-Gated Skill Tiers",
+            "- **In-Memory Video Distillation:** Convert YouTube captions (`--yes`), SRT/WebVTT subtitles, transcripts, or in-memory browser keyframes into `SKILL.md` procedures without writing raw image frames to disk, using a connected MCP/local model or **Paxa** (`bridges/paxa_bridge.py`).",
+            "- **Evidence-Gated Skill Tiers (`Lv.0–Lv.3`):** Quarantined safety tier (`Lv.0`), unverified external draft (`Lv.1`, `0.6x`), trusted procedure (`Lv.2`, `1.0x`), and execution-verified tier (`Lv.3`) updated via `✓ Worked` / `✗ Outdated` feedback.",
             "",
             "</details>",
         ]
@@ -824,35 +827,35 @@ def render_cli_section(facts: dict[str, Any], lang: str) -> str:
     if lang == "th":
         lines = [
             "```bash",
-            "panyaforge                               # เปิดหน้าเว็บ Studio + MCP (/mcp) + OpenAI API (/v1)",
-            "panyaforge install --all-clients         # เชื่อม MCP เข้าแอป AI ทุกตัวในเครื่อง",
-            "panyaforge collect                       # เก็บประวัติแชตจาก Claude / Codex / Cursor / Gemini / Antigravity เข้าสมอง",
-            'panyaforge search "docker compose"       # ค้นหาข้ามแชต โน้ต และโค้ด',
-            'panyaforge rag query "ราคาล่าสุด" --mode hybrid   # ค้นแบบ Hybrid + GraphRAG + EN↔TH',
-            "panyaforge doctor                        # ตรวจสุขภาพระบบและสถานะการเชื่อมต่อทั้งหมด",
-            "panyaforge update --check                # เช็กและอัปเดตเป็น GitHub Release ล่าสุด (ตรวจ SHA-256)",
+            "panyaforge                               # เปิด PanyaForge Studio พร้อมเซิร์ฟเวอร์ MCP (/mcp) และ OpenAI API (/v1)",
+            "panyaforge install --all-clients         # เชื่อมต่อเซิร์ฟเวอร์ MCP กับแอปพลิเคชัน AI ที่ตรวจพบในเครื่อง",
+            "panyaforge collect                       # รวบรวมประวัติบทสนทนาจาก Claude / Codex / Cursor / Gemini / Antigravity",
+            'panyaforge search "docker compose"       # ค้นหาข้ามบทสนทนา บันทึก และซอร์สโค้ด',
+            'panyaforge rag query "ราคาล่าสุด" --mode hybrid   # สืบค้นแบบ Hybrid RAG, GraphRAG และข้ามภาษา EN↔TH',
+            "panyaforge doctor                        # ตรวจสอบความพร้อมของระบบและสถานะการเชื่อมต่อทั้งหมด",
+            "panyaforge update --check                # ตรวจสอบหรืออัปเดตจาก GitHub Releases ล่าสุด (ยืนยัน SHA-256)",
             "```",
             "",
             "<details>",
-            f"<summary>ดูคำสั่ง CLI ทั้งหมด {count} คำสั่ง (ดึงจาก <code>src/main.rs</code> อัตโนมัติ)</summary>",
+            f"<summary>รายการคำสั่ง CLI ทั้งหมด {count} คำสั่ง (ซิงก์อัตโนมัติจาก <code>src/main.rs</code>)</summary>",
             "",
-            "| คำสั่ง | หน้าที่ |",
+            "| คำสั่ง | คำอธิบาย |",
             "| --- | --- |",
         ]
     else:
         lines = [
             "```bash",
-            "panyaforge                               # Launch Studio Web UI + MCP (/mcp) + OpenAI API (/v1)",
-            "panyaforge install --all-clients         # Auto-connect all detected AI clients",
-            "panyaforge collect                       # Collect local AI chats (Claude, Codex, Cursor, Gemini, Antigravity)",
-            'panyaforge search "docker compose"       # Search across chats, notes, and code',
-            'panyaforge rag query "latest pricing" --mode hybrid',
-            "panyaforge doctor                        # Check system health and MCP/API connectivity",
-            "panyaforge update --check                # Check or self-update from GitHub Releases (SHA-256 verified)",
+            "panyaforge                               # Launch Studio Web UI, MCP (/mcp), and OpenAI API (/v1)",
+            "panyaforge install --all-clients         # Configure MCP for all detected local AI clients",
+            "panyaforge collect                       # Ingest local AI transcripts (Claude, Codex, Cursor, Gemini, Antigravity)",
+            'panyaforge search "docker compose"       # Search across conversations, notes, and code',
+            'panyaforge rag query "latest pricing" --mode hybrid  # Hybrid RAG, GraphRAG, and EN↔TH retrieval',
+            "panyaforge doctor                        # Inspect environment health and MCP/API connectivity",
+            "panyaforge update --check                # Check for or install SHA-256-verified GitHub Releases",
             "```",
             "",
             "<details>",
-            f"<summary>View all {count} CLI subcommands (auto-synced from <code>src/main.rs</code>)</summary>",
+            f"<summary>Complete reference of all {count} CLI subcommands (auto-synced from <code>src/main.rs</code>)</summary>",
             "",
             "| Command | Description |",
             "| --- | --- |",
@@ -890,55 +893,55 @@ def render_tech_specs(facts: dict[str, Any], lang: str) -> str:
         lines = [
             "<details>",
             (
-                f"<summary>สำหรับสาย Dev &amp; รายละเอียดเชิงลึก "
+                f"<summary>สำหรับนักพัฒนาและรายละเอียดเชิงเทคนิค "
                 f"(<code>v{ver}</code> · {mcp['total_tools_count']} MCP Tools · "
                 f"{proxy['virtual_models_count']} OpenAI Models · "
                 f"{foundry['paradigms_count']} Fine-Tuning · "
                 f"{foundry['deploy_engines_count']} Serving Engines · "
-                f"คู่มือ {guides_count} บท)</summary>"
+                f"คู่มือ {guides_count} ฉบับ)</summary>"
             ),
             "",
-            "### สถานะโค้ดล่าสุด (อัปเดตอัตโนมัติจากซอร์สโค้ด)",
+            "### ข้อมูลจำเพาะจากซอร์สโค้ดปัจจุบัน (ซิงก์อัตโนมัติ)",
             "",
-            "| มิติ | ค่าจริงจากโค้ดล่าสุด |",
+            "| รายการ | ข้อมูลที่ตรวจสอบจากซอร์สโค้ด |",
             "| --- | --- |",
-            f"| **เวอร์ชันปัจจุบัน** | `v{ver}` (`Cargo.toml` & `package.json`, ใช้ {crates} Rust runtime crates) |",
+            f"| **เวอร์ชันปัจจุบัน** | `v{ver}` (`Cargo.toml` และ `package.json`, ใช้ {crates} Rust runtime crates) |",
             f"| **MCP Surface** | **{mcp['total_tools_count']} Tools** ({mcp['core_tools_count']} core + {mcp['brain_tools_count']} brain) · **{mcp['static_resources_count']} Static Resources** (+{mcp['resource_templates_count']} URI Templates) · **{mcp['prompts_count']} Prompts** |",
             f"| **OpenAI-Compatible Proxy** | **{proxy['virtual_models_count']} Virtual Models** ({proxy_ids}) + `{proxy['embedding_model']}` |",
-            f"| **AI Clients ที่รองรับ** | **{clients['auto_connect_count']} แอปแบบ 1-Click Auto-Connect** ({client_auto}) · **{clients['config_count']} แอปผ่าน `mcp-config`** |",
+            f"| **AI Clients ที่รองรับ** | **{clients['auto_connect_count']} ไคลเอนต์แบบเชื่อมต่ออัตโนมัติ** ({client_auto}) · **{clients['config_count']} ไคลเอนต์ผ่าน `mcp-config`** |",
             f"| **CLI & HTTP API** | **{cmds_count} CLI Subcommands** · **{routes} HTTP/SSE/MCP Routes** |",
-            f"| **Cross-Lingual & Web Studio** | **{xl} กลุ่มแนวคิด EN↔TH** (`xl:<concept>`) · **{web['js_modules_count']} Web Studio JS Modules** · **{web['i18n_th_keys']}/{web['i18n_en_keys']} คีย์แปล TH↔EN** |",
+            f"| **Cross-Lingual & Web Studio** | **{xl} กลุ่มแนวคิด EN↔TH** (`xl:<concept>`) · **{web['js_modules_count']} Web Studio JS Modules** · **{web['i18n_th_keys']}/{web['i18n_en_keys']} คีย์ภาษา TH↔EN** |",
             f"| **Model Foundry** | **{foundry['paradigms_count']} Fine-Tuning Paradigms** ({method_list} · {foundry['backends_count']} Backends: {backend_list}) · **{foundry['deploy_engines_count']} Serving Engines** ({engine_list}) |",
-            f"| **ชุดทดสอบอัตโนมัติ** | **{test_suites} Rust Integration Suites** (`tests/*.rs`) + Python/Node Security & Compat Suites |",
+            f"| **ชุดทดสอบอัตโนมัติ** | **{test_suites} Rust Integration Suites** (`tests/*.rs`) และชุดทดสอบ Python/Node ด้านความปลอดภัยและความเข้ากันได้ |",
             "",
-            "### ภาพรวมสถาปัตยกรรมเชิงลึกในไบนารี Rust ตัวเดียว",
-            "- **Second Brain & Neuro-Hippocampal GraphRAG:** Bipartite Dual-Graph + Synonymy, Recognition Memory, Dual-Seeded PPR, Bi-Temporal `valid_from`/`valid_until`/`as_of` Time-Travel, Hebbian Plasticity (LTP/LTD + Ebbinghaus decay), Wave-2 Inhibitory PPR, Prospective Prefetch, Deterministic Citation Verifier, AST Code Impact",
-            f"- **v0.4–v0.6 Anti-Rot, Cross-Lingual & Self-Healing:** KV-Cache-Stable Stratified Packer (`panyaforge-kvcache`), Surprise-Gated Memory & Concept Lineage (`Falsified` dead-ends), MemShift Stale Repair, FlexA-Mem Timeline/Expansion, LongMemEval Calibrated Abstention + EN/TH Calendar Anchoring, MemLeak Correlation Forgetting, SeCom Bilingual TextTiling, Cursor Delta Sync, {xl} EN↔TH Concept Groups, และ Zero-LLM Autonomous Self-Healing Engine",
-            "- **Model Foundry:** สังเคราะห์ชุดข้อมูล 6 แทร็กจากความจำจริง, RAGAS Eval, โหลดโมเดล HuggingFace พร้อม SHA-256 resume, และ thin Python bridges (`bridges/`)",
+            "### ภาพรวมสถาปัตยกรรมภายในไบนารี Rust",
+            "- **Second Brain & Neuro-Hippocampal GraphRAG:** Bipartite Dual-Graph + Synonymy, Recognition Memory, Dual-Seeded PPR, Bi-Temporal `valid_from`/`valid_until`/`as_of` Time-Travel, Hebbian Plasticity (LTP/LTD + Ebbinghaus decay), Wave-2 Inhibitory PPR, Prospective Prefetch, Deterministic Citation Verifier และ AST Code Impact",
+            f"- **v0.4–v0.6 Memory Maintenance, Cross-Lingual & Self-Healing:** KV-Cache-Stable Stratified Packer (`panyaforge-kvcache`), Surprise-Gated Memory & Concept Lineage (`Falsified` records), MemShift Stale Repair, FlexA-Mem Timeline/Expansion, LongMemEval Calibrated Abstention + EN/TH Calendar Anchoring, MemLeak Correlation Forgetting, SeCom Bilingual TextTiling, Cursor Delta Sync, {xl} EN↔TH Concept Groups และ Zero-LLM Deterministic Self-Healing Engine",
+            "- **Model Foundry:** การสังเคราะห์ชุดข้อมูล 6 แนวทางจากคลังความจำ, การประเมินผลด้วย RAGAS, การดาวน์โหลดโมเดลจาก HuggingFace พร้อมการตรวจสอบ SHA-256 และรองรับการดาวน์โหลดต่อ รวมถึงตัวเชื่อมต่อ Python (`bridges/`)",
             "",
-            f"### คู่มือเจาะลึกทั้งหมด ({guides_count} บท)",
+            f"### เอกสารคู่มือเชิงเทคนิคทั้งหมด ({guides_count} ฉบับ)",
         ]
         for g in guides["deep_dive"]:
             lines.append(f"- [{g['th']}]({g['path']})")
         if guides["core_th"]:
             th_links = " · ".join(f"[{g['th']}]({g['path']})" for g in guides["core_th"])
-            lines.append(f"- **คู่มือภาษาไทยฉบับกระชับ:** {th_links}")
+            lines.append(f"- **คู่มือภาษาไทย:** {th_links}")
         for g in guides["extra"]:
             lines.append(f"- [{g['th']}]({g['path']})")
 
         lines.extend(
             [
                 "",
-                "### การทดสอบ & ซิงก์ README อัตโนมัติ",
+                "### การทดสอบและการตรวจสอบความสอดคล้องของเอกสาร",
                 "```bash",
                 "cargo clippy --all-targets -- -D warnings",
                 "cargo test --all-targets",
                 "python3 tests/test_panyaforge_compat.py",
-                "python3 scripts/sync_readme.py --check   # ตรวจว่า README ตรงกับโค้ดล่าสุด",
+                "python3 scripts/sync_readme.py --check   # ตรวจสอบว่าเอกสาร README สอดคล้องกับซอร์สโค้ดปัจจุบัน",
                 "```",
                 "",
-                "### Backward Compatibility (สำหรับผู้ใช้รุ่นเก่า)",
-                "PanyaForge รักษาความเข้ากันได้ย้อนหลัง 100% กับโฟลเดอร์ `~/.data-factory` / `~/.noseknows`, ตัวแปร `DATA_FACTORY_HOME` / `NOSEKNOWS_HOME`, ชื่อเครื่องมือ `factory_*` เดิม และสคริปต์ Python (`factory.py`, `brain.py`, `noseknows`) โดยอัตโนมัติ",
+                "### ความเข้ากันได้ย้อนหลัง (Backward Compatibility)",
+                "PanyaForge รองรับความเข้ากันได้ย้อนหลังกับโฟลเดอร์ `~/.data-factory` และ `~/.noseknows`, ตัวแปรสภาพแวดล้อม `DATA_FACTORY_HOME` และ `NOSEKNOWS_HOME`, ชื่อเครื่องมือ `factory_*` เดิม รวมถึงสคริปต์ Python (`factory.py`, `brain.py`, `noseknows`) โดยอัตโนมัติ",
                 "",
                 "</details>",
             ]
@@ -948,31 +951,31 @@ def render_tech_specs(facts: dict[str, Any], lang: str) -> str:
     lines = [
         "<details>",
         (
-            f"<summary>Deep-Dive Technical Specs &amp; All {guides_count} Guides "
-            f"(<code>v{ver}</code> · {mcp['total_tools_count']} MCP Tools · "
+            f"<summary>Technical Specifications &amp; Documentation ({guides_count} Guides · "
+            f"<code>v{ver}</code> · {mcp['total_tools_count']} MCP Tools · "
             f"{proxy['virtual_models_count']} OpenAI Models · "
             f"{foundry['paradigms_count']} Fine-Tuning · "
             f"{foundry['deploy_engines_count']} Serving Engines)</summary>"
         ),
         "",
-        "### Live Codebase Snapshot (Auto-Synced from Source)",
+        "### Codebase Inventory (Auto-Synced from Source)",
         "",
-        "| Dimension | Verified from Source |",
+        "| Component | Verified Value |",
         "| --- | --- |",
         f"| **Current Version** | `v{ver}` (`Cargo.toml` & `package.json`, {crates} Rust runtime crates) |",
         f"| **MCP Surface** | **{mcp['total_tools_count']} Tools** ({mcp['core_tools_count']} core + {mcp['brain_tools_count']} brain) · **{mcp['static_resources_count']} Static Resources** (+{mcp['resource_templates_count']} URI Templates) · **{mcp['prompts_count']} Prompts** |",
         f"| **OpenAI-Compatible Proxy** | **{proxy['virtual_models_count']} Virtual Models** ({proxy_ids}) + `{proxy['embedding_model']}` |",
-        f"| **Supported AI Clients** | **{clients['auto_connect_count']} 1-Click Auto-Connect** ({client_auto}) · **{clients['config_count']} via `mcp-config`** |",
+        f"| **Supported AI Clients** | **{clients['auto_connect_count']} auto-configured** ({client_auto}) · **{clients['config_count']} via `mcp-config`** |",
         f"| **CLI & HTTP API** | **{cmds_count} CLI Subcommands** · **{routes} HTTP/SSE/MCP Routes** |",
         f"| **Cross-Lingual & Web Studio** | **{xl} EN↔TH Concept Groups** (`xl:<concept>`) · **{web['js_modules_count']} Web Studio JS Modules** · **{web['i18n_en_keys']}/{web['i18n_th_keys']} EN↔TH i18n Keys** |",
         f"| **Model Foundry** | **{foundry['paradigms_count']} Fine-Tuning Paradigms** ({method_list} · {foundry['backends_count']} Backends: {backend_list}) · **{foundry['deploy_engines_count']} Serving Engines** ({engine_list}) |",
         f"| **Automated Verification** | **{test_suites} Rust Integration Suites** (`tests/*.rs`) + Python & Node Security/Compat Suites |",
         "",
-        "- **Architecture:** Pure-Rust Neuro-Hippocampal Dual-Graph + Synonymy, Recognition Memory, Dual-Seeded PPR, Bi-Temporal `valid_from`/`valid_until`/`as_of` Time-Travel, Hebbian Plasticity (LTP/LTD + Ebbinghaus decay), Wave-2 Inhibitory PPR, Prospective Prefetch, Deterministic Citation Verifier, AST Code Impact, KV-Cache-Stable Stratified Packer (`panyaforge-kvcache`), Surprise-Gated Memory & Concept Lineage (`Falsified` dead-ends), MemShift Stale Repair, FlexA-Mem Timeline/Expansion, LongMemEval Calibrated Abstention + EN/TH Calendar Anchoring, MemLeak Selective Forgetting, SeCom Bilingual TextTiling, Cursor Delta Sync, and Autonomous Self-Healing Engine.",
+        "- **Architecture:** Pure-Rust Neuro-Hippocampal Dual-Graph + Synonymy, Recognition Memory, Dual-Seeded PPR, Bi-Temporal `valid_from`/`valid_until`/`as_of` Time-Travel, Hebbian Plasticity (LTP/LTD + Ebbinghaus decay), Wave-2 Inhibitory PPR, Prospective Prefetch, Deterministic Citation Verifier, AST Code Impact, KV-Cache-Stable Stratified Packer (`panyaforge-kvcache`), Surprise-Gated Memory & Concept Lineage (`Falsified` records), MemShift Stale Repair, FlexA-Mem Timeline/Expansion, LongMemEval Calibrated Abstention + EN/TH Calendar Anchoring, MemLeak Selective Forgetting, SeCom Bilingual TextTiling, Cursor Delta Sync, and Deterministic Self-Healing Engine.",
         f"- **Guides ({guides_count} total):** "
         + " · ".join(f"[{g['en']}]({g['path']})" for g in guides["deep_dive"] + guides["core_th"] + guides["extra"]),
         "- **Verification & README Sync:** Run `cargo test --all-targets`, `python3 tests/test_panyaforge_compat.py`, and `python3 scripts/sync_readme.py --check`.",
-        "- **Backward Compatibility:** Fully compatible with existing `~/.data-factory` / `~/.noseknows` stores, `DATA_FACTORY_HOME` / `NOSEKNOWS_HOME`, legacy `factory_*` MCP aliases, and Python entrypoints (`factory.py`, `brain.py`, `noseknows`).",
+        "- **Backward Compatibility:** Preserves compatibility with existing `~/.data-factory` and `~/.noseknows` stores, `DATA_FACTORY_HOME` and `NOSEKNOWS_HOME`, legacy `factory_*` MCP aliases, and Python entrypoints (`factory.py`, `brain.py`, `noseknows`).",
         "",
         "</details>",
     ]
