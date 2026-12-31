@@ -280,3 +280,169 @@ test('downloadPrebuiltBinary verifies SHA256SUMS, blocks tampering and symlink t
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('install.sh verifies SHA256SUMS, blocks tampering/symlinks/traversal, and installs valid binary', () => {
+  if (process.platform === 'win32') return;
+
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const scriptPath = path.join(repoRoot, 'install.sh');
+
+  // POSIX sh syntax check
+  const syntaxRes = spawnSync('sh', ['-n', scriptPath], { stdio: 'pipe', encoding: 'utf8' });
+  assert.equal(syntaxRes.status, 0, `sh -n install.sh failed: ${syntaxRes.stderr}`);
+
+  const target = binary.getTargetTriple();
+  if (!target) return;
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'panyaforge-install-sh-test-'));
+  try {
+    const releaseDir = path.join(tmpDir, 'release');
+    const installDir = path.join(tmpDir, 'bin');
+    fs.mkdirSync(releaseDir, { recursive: true });
+    fs.mkdirSync(installDir, { recursive: true });
+
+    const assetName = `panyaforge-${target}.tar.gz`;
+    const archivePath = path.join(releaseDir, assetName);
+    const sumsPath = path.join(releaseDir, 'SHA256SUMS.txt');
+    const installedBin = path.join(installDir, 'panyaforge');
+
+    const validTar = makeTarGz(tmpDir, (stageDir) => {
+      const binFile = path.join(stageDir, 'panyaforge');
+      fs.writeFileSync(binFile, '#!/bin/sh\necho verified-panyaforge\n', { mode: 0o755 });
+      return ['panyaforge'];
+    });
+    const validHash = sha256Hex(validTar);
+
+    const symlinkTar = makeTarGz(tmpDir, (stageDir) => {
+      fs.symlinkSync('/etc/passwd', path.join(stageDir, 'panyaforge'));
+      return ['panyaforge'];
+    });
+    const symlinkHash = sha256Hex(symlinkTar);
+
+    // Build a traversal tar.gz (`../escape-panyaforge`) using Python's tarfile module
+    const traversalTarPath = path.join(tmpDir, 'traversal.tar.gz');
+    const pyRes = spawnSync(
+      'python3',
+      [
+        '-c',
+        [
+          'import io, sys, tarfile',
+          'with tarfile.open(sys.argv[1], "w:gz") as tf:',
+          '    data = b"#!/bin/sh\\necho evil\\n"',
+          '    ti = tarfile.TarInfo("../escape-panyaforge")',
+          '    ti.size = len(data)',
+          '    ti.mode = 0o755',
+          '    tf.addfile(ti, io.BytesIO(data))',
+        ].join('\n'),
+        traversalTarPath,
+      ],
+      { stdio: 'pipe', encoding: 'utf8' }
+    );
+    assert.equal(pyRes.status, 0, `failed to build traversal tarball: ${pyRes.stderr}`);
+    const traversalTar = fs.readFileSync(traversalTarPath);
+    const traversalHash = sha256Hex(traversalTar);
+
+    const runInstaller = (extraEnv = {}) =>
+      spawnSync('sh', [scriptPath], {
+        stdio: 'pipe',
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PANYAFORGE_INSTALL_DIR: installDir,
+          PANYAFORGE_RELEASE_BASE_URL: `file://${releaseDir}`,
+          PANYAFORGE_VERSION: 'v0.6.1',
+          ...extraEnv,
+        },
+      });
+
+    // 1. Invalid repo fails closed
+    const badRepo = runInstaller({ PANYAFORGE_REPO: '../evil/repo' });
+    assert.notEqual(badRepo.status, 0);
+
+    // 2. Invalid version fails closed
+    const badVersion = runInstaller({ PANYAFORGE_VERSION: '../v0.6.1' });
+    assert.notEqual(badVersion.status, 0);
+
+    // 3. Insecure http:// release URL fails closed
+    const insecureUrl = runInstaller({ PANYAFORGE_RELEASE_BASE_URL: 'http://evil.example/releases' });
+    assert.notEqual(insecureUrl.status, 0);
+
+    // 4. Missing SHA256SUMS.txt fails closed when cargo fallback is disabled
+    fs.writeFileSync(archivePath, validTar);
+    const noSums = runInstaller({ PANYAFORGE_NO_CARGO_FALLBACK: '1' });
+    assert.notEqual(noSums.status, 0);
+    assert.match(noSums.stderr, /npx github:Boom-Vitt\/panyaforge/);
+    assert.equal(fs.existsSync(installedBin), false);
+
+    // 5. Missing asset entry in SHA256SUMS.txt fails closed immediately (no cargo fallback)
+    fs.writeFileSync(sumsPath, `${validHash}  other-asset.tar.gz\n`);
+    const missingEntry = runInstaller();
+    assert.notEqual(missingEntry.status, 0);
+    assert.match(missingEntry.stderr, /not found in SHA256SUMS\.txt/);
+    assert.equal(fs.existsSync(installedBin), false);
+
+    // 6. SHA-256 mismatch fails closed immediately (no cargo fallback)
+    fs.writeFileSync(sumsPath, `${'0'.repeat(64)}  ${assetName}\n`);
+    const mismatch = runInstaller();
+    assert.notEqual(mismatch.status, 0);
+    assert.match(mismatch.stderr, /SHA-256 mismatch/);
+    assert.equal(fs.existsSync(installedBin), false);
+
+    // 7. Symlink tarball is rejected even when SHA-256 matches
+    fs.writeFileSync(archivePath, symlinkTar);
+    fs.writeFileSync(sumsPath, `${symlinkHash}  ${assetName}\n`);
+    const symlinkRes = runInstaller();
+    assert.notEqual(symlinkRes.status, 0);
+    assert.match(symlinkRes.stderr, /Refusing unsafe archive/);
+    assert.equal(fs.existsSync(installedBin), false);
+
+    // 8. Traversal tarball (`../`) is rejected even when SHA-256 matches
+    fs.writeFileSync(archivePath, traversalTar);
+    fs.writeFileSync(sumsPath, `${traversalHash}  ${assetName}\n`);
+    const traversalRes = runInstaller();
+    assert.notEqual(traversalRes.status, 0);
+    assert.match(traversalRes.stderr, /Refusing unsafe archive/);
+    assert.equal(fs.existsSync(installedBin), false);
+
+    // 9. Valid SHA-256 + clean tarball installs executable binary
+    fs.writeFileSync(archivePath, validTar);
+    fs.writeFileSync(sumsPath, `${validHash}  ${assetName}\n`);
+    const okRes = runInstaller({ PANYAFORGE_NO_CARGO_FALLBACK: '1' });
+    assert.equal(okRes.status, 0, `expected install.sh to succeed, stderr: ${okRes.stderr}`);
+    assert.equal(fs.existsSync(installedBin), true);
+    assert.equal(fs.readFileSync(installedBin, 'utf8'), '#!/bin/sh\necho verified-panyaforge\n');
+    assert.equal((fs.statSync(installedBin).mode & 0o111) !== 0, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('install.ps1 enforces SHA-256 + zip safety and user docs use github: npx specifier', () => {
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const ps1 = fs.readFileSync(path.join(repoRoot, 'install.ps1'), 'utf8');
+
+  assert.match(ps1, /SHA256SUMS\.txt/);
+  assert.match(ps1, /Get-FileHash\b.*-Algorithm\s+SHA256/);
+  assert.match(ps1, /System\.IO\.Compression\.ZipFile/);
+  assert.match(ps1, /ExternalAttributes/);
+  assert.match(ps1, /ReparsePoint/);
+  assert.match(ps1, /Tls12/);
+  assert.match(ps1, /npx github:\$Repo/);
+  assert.doesNotMatch(ps1, /npx panyaforge\b/);
+
+  for (const rel of [
+    'README.md',
+    'README.en.md',
+    'install.sh',
+    'install.ps1',
+    'web/studio_brain.js',
+    'docs/FACEBOOK_LAUNCH_DRAFT.md',
+  ]) {
+    const content = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+    assert.doesNotMatch(
+      content,
+      /\b(?:npx|npm\s+(?:i|install)\s+-g)\s+panyaforge\b/,
+      `${rel} must not instruct bare npm registry package 'panyaforge'; use github:Boom-Vitt/panyaforge`
+    );
+  }
+});

@@ -51,9 +51,9 @@ irm https://raw.githubusercontent.com/Boom-Vitt/panyaforge/main/install.ps1 | ie
 panyaforge
 ```
 
-**หรือรันผ่าน npm / npx:**
+**หรือรันผ่าน npm / npx (โหลดจาก GitHub Release พร้อมตรวจ SHA-256):**
 ```bash
-npx panyaforge
+npx github:Boom-Vitt/panyaforge
 ```
 
 *(หรือโหลดไฟล์ binary พร้อม `SHA256SUMS.txt` จาก [GitHub Releases](https://github.com/Boom-Vitt/panyaforge/releases/latest) — รองรับ Mac ARM64/Intel, Linux x64/ARM64 และ Windows x64 · อัปเดตเวอร์ชันใหม่ได้ในคำสั่งเดียวด้วย `panyaforge update`)*
@@ -185,7 +185,7 @@ panyaforge update --check                # เช็กและอัปเด�
 
 - **ข้อมูลอยู่บนเครื่อง 100%:** ไม่ต้องสมัครบัญชี ไม่มี telemetry ไม่ส่งข้อมูลขึ้นคลาวด์โดยไม่สั่ง (`--yes`)
 - **ลบความลับอัตโนมัติ:** กรอง API Key, Token, JWT, Private Key และ PII ก่อนบันทึก ซิงก์ หรือส่งออก พร้อมสแกนความจำรั่วไหลแบบลูกโซ่ (MemLeak)
-- **ปลอดภัยระดับ Production (Fail-Closed):** ผูกเซิร์ฟเวอร์เฉพาะ `127.0.0.1` เป็นค่าเริ่มต้น, มี DNS rebinding `Host` guard, Origin/CSRF check, SSRF guard, ตรวจ `SHA256SUMS.txt` + กัน tar-slip/zip-slip/symlink ทุกจุดที่โหลดไบนารี (`install.sh`, `panyaforge_mcp.sh`, `panyaforge update`) และรองรับ Scoped Guest Token แยกสิทธิ์ ReadOnly / ReadWrite แบบ fail-closed เมื่อรันบน VPS
+- **ปลอดภัยระดับ Production (Fail-Closed):** ผูกเซิร์ฟเวอร์เฉพาะ `127.0.0.1` เป็นค่าเริ่มต้น, มี DNS rebinding `Host` guard, Origin/CSRF check, SSRF guard, ตรวจ `SHA256SUMS.txt` + กัน tar-slip/zip-slip/symlink ทุกจุดที่โหลดไบนารี (`install.sh`, `install.ps1`, `panyaforge_mcp.sh`, `panyaforge update`) และรองรับ Scoped Guest Token แยกสิทธิ์ ReadOnly / ReadWrite แบบ fail-closed เมื่อรันบน VPS
 
 ---
 

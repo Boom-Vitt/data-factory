@@ -51,9 +51,9 @@ irm https://raw.githubusercontent.com/Boom-Vitt/panyaforge/main/install.ps1 | ie
 panyaforge
 ```
 
-**Or run via npm / npx:**
+**Or run via npm / npx (downloads SHA-256 verified GitHub Release):**
 ```bash
-npx panyaforge
+npx github:Boom-Vitt/panyaforge
 ```
 
 *(Prebuilt binaries with `SHA256SUMS.txt` for macOS ARM64/Intel, Linux x64/ARM64, and Windows x64 are published on [GitHub Releases](https://github.com/Boom-Vitt/panyaforge/releases/latest) · Self-update anytime via `panyaforge update`.)*
@@ -165,7 +165,7 @@ panyaforge update --check                # Check or self-update from GitHub Rele
 
 - **100% Local-First:** Your vault stays on your own disk — no cloud account, no telemetry, and outbound network actions require explicit `--yes`.
 - **Automatic Secret Redaction:** Common API keys, tokens, JWTs, private keys, and PII are scrubbed before storage, delta sync, or export, backed by correlated leak scanning (MemLeak).
-- **Hardened & Fail-Closed:** Binds to `127.0.0.1` by default with DNS rebinding `Host` guard, Origin/CSRF checks, SSRF guards, fail-closed `SHA256SUMS.txt` + tar-slip/zip-slip/symlink verification across `install.sh`, `panyaforge_mcp.sh`, and `panyaforge update`, plus scoped ReadOnly/ReadWrite guest tokens for optional self-hosted VPS use.
+- **Hardened & Fail-Closed:** Binds to `127.0.0.1` by default with DNS rebinding `Host` guard, Origin/CSRF checks, SSRF guards, fail-closed `SHA256SUMS.txt` + tar-slip/zip-slip/symlink verification across `install.sh`, `install.ps1`, `panyaforge_mcp.sh`, and `panyaforge update`, plus scoped ReadOnly/ReadWrite guest tokens for optional self-hosted VPS use.
 
 ---
 
