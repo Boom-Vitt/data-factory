@@ -5,11 +5,13 @@
 //! retrieval, entity neighborhood and shortest-path traversal, and
 //! Mermaid/GraphML exports.
 
+pub mod causal_reasoner;
 pub mod code_impact;
 pub mod community;
 pub mod concept_lineage;
 pub mod extractor;
 pub mod graph;
+pub mod graph_diff;
 pub mod hippo;
 pub mod lineage;
 pub mod patch;
