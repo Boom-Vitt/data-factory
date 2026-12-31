@@ -14,6 +14,7 @@ pub mod ingest;
 pub mod learn;
 pub mod lease_arbiter;
 pub mod mailbox;
+pub mod maintenance_scheduler;
 pub mod memory;
 pub mod memory_tiering;
 pub mod policy_firewall;
