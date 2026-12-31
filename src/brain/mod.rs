@@ -1,6 +1,7 @@
 pub mod blackboard;
 pub mod chunker;
 pub mod consolidate;
+pub mod episodic_replay;
 pub mod exclude;
 pub mod export_noseknows;
 pub mod heal;
@@ -16,6 +17,7 @@ pub mod types;
 pub mod video_skill;
 pub mod watcher;
 pub mod workflows;
+pub mod working_ring;
 pub mod workspace;
 
 pub use blackboard::{
