@@ -19,6 +19,7 @@ pub mod memory_tiering;
 pub mod policy_firewall;
 pub mod merkle_sync;
 pub mod metrics_slo;
+pub mod skill_registry;
 pub mod start;
 pub mod sync_bundle;
 pub mod tokens;
