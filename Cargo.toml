@@ -39,3 +39,16 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 tempfile = "3"
+
+# Lean CI test profile: opt-level=1 keeps panyaforge compile fast while accelerating
+# CPU-heavy RAG/GraphRAG/benchmark loops 5-8x; cached dependencies stay at opt-level=2.
+# Local `cargo test` remains untouched.
+[profile.ci-test]
+inherits = "test"
+opt-level = 0
+debug = 0
+incremental = false
+
+[profile.ci-test.package."*"]
+opt-level = 2
+

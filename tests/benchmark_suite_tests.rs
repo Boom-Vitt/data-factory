@@ -15,7 +15,7 @@ use panyaforge::brain::types::BrainIngestConfig;
 use panyaforge::bridge::benchmark::{
     benchmark_status, load_latest_benchmark, run_beyond_paper_benchmark,
     verify_benchmark_determinism_fingerprint, ArchitectureMetrics, BenchmarkArchitecture,
-    BenchmarkCategory, BenchmarkConfig, CategoryBreakdown,
+    BenchmarkCategory, BenchmarkConfig, BeyondPaperBenchmarkReport, CategoryBreakdown,
 };
 use panyaforge::bridge::eval::compare_all_seven_modes_summary;
 use panyaforge::config::StorePaths;
@@ -24,7 +24,26 @@ use panyaforge::rag::index_brain;
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 use tempfile::tempdir;
+
+fn shared_full_benchmark_report() -> &'static BeyondPaperBenchmarkReport {
+    static REPORT: OnceLock<BeyondPaperBenchmarkReport> = OnceLock::new();
+    REPORT.get_or_init(|| {
+        let store_dir = tempdir().expect("create isolated benchmark store dir");
+        let paths = StorePaths::from_root(store_dir.path().to_path_buf());
+        paths.ensure_dirs().expect("ensure isolated store dirs");
+        run_beyond_paper_benchmark(
+            &paths,
+            BenchmarkConfig {
+                top_k: 5,
+                save_report: true,
+                include_case_details: true,
+            },
+        )
+        .expect("run 8-architecture Beyond-Paper benchmark")
+    })
+}
 
 fn write_note(path: &Path, content: &str) {
     if let Some(parent) = path.parent() {
@@ -122,17 +141,7 @@ fn assert_architecture_metrics_valid(metrics: &ArchitectureMetrics) {
 
 #[test]
 fn e2e_eight_architecture_benchmark_panyaforge_beats_all_baselines() {
-    let store_dir = tempdir().expect("create isolated benchmark store dir");
-    let paths = StorePaths::from_root(store_dir.path().to_path_buf());
-    paths.ensure_dirs().expect("ensure isolated store dirs");
-
-    let cfg = BenchmarkConfig {
-        top_k: 5,
-        save_report: true,
-        include_case_details: true,
-    };
-    let report = run_beyond_paper_benchmark(&paths, cfg)
-        .expect("run 8-architecture Beyond-Paper benchmark");
+    let report = shared_full_benchmark_report();
 
     assert!(
         !report.benchmark_id.trim().is_empty(),
@@ -514,10 +523,6 @@ Washed Doi Saket lot roasted to 203C first crack for pour-over filter clarity.\n
 
 #[test]
 fn e2e_benchmark_determinism_sha256_fingerprint_matches_across_runs() {
-    let store_a = tempdir().expect("create isolated temp store dir a");
-    let paths_a = StorePaths::from_root(store_a.path().to_path_buf());
-    paths_a.ensure_dirs().expect("ensure isolated store dirs a");
-
     let store_b = tempdir().expect("create isolated temp store dir b");
     let paths_b = StorePaths::from_root(store_b.path().to_path_buf());
     paths_b.ensure_dirs().expect("ensure isolated store dirs b");
@@ -528,9 +533,8 @@ fn e2e_benchmark_determinism_sha256_fingerprint_matches_across_runs() {
         include_case_details: false,
     };
 
-    let report_a =
-        run_beyond_paper_benchmark(&paths_a, cfg.clone()).expect("run first benchmark");
     let report_b = run_beyond_paper_benchmark(&paths_b, cfg).expect("run second benchmark");
+    let report_a = shared_full_benchmark_report();
 
     assert_ne!(
         report_a.benchmark_id, report_b.benchmark_id,
@@ -545,7 +549,7 @@ fn e2e_benchmark_determinism_sha256_fingerprint_matches_across_runs() {
     assert_eq!(report_a.winner, "panyaforge_full_stack");
     assert_eq!(report_b.winner, "panyaforge_full_stack");
 
-    let fp_a = verify_benchmark_determinism_fingerprint(&report_a);
+    let fp_a = verify_benchmark_determinism_fingerprint(report_a);
     let fp_b = verify_benchmark_determinism_fingerprint(&report_b);
 
     assert_eq!(
