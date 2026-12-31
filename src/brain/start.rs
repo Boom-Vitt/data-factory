@@ -119,6 +119,11 @@ pub struct BrainStartBriefing {
     pub stale_derived_count: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stale_derived_warnings: Vec<crate::brain::types::StaleDerivedWarning>,
+    /// Multi-agent suspended/interrupted tasks waiting for pullback in this scope (read-only).
+    #[serde(default)]
+    pub suspended_tasks_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suspended_task_reminders: Vec<crate::brain::workspace::SuspendedTaskReminder>,
     pub instructions: String,
     pub rendered_markdown: String,
 }
@@ -352,6 +357,41 @@ where
         append_section_within_budget(&mut rendered_markdown, &block, MAX_START_CHARS);
     }
 
+    let suspended_task_reminders =
+        crate::brain::workspace::list_suspended_task_reminders_scoped(
+            paths,
+            requested_scope,
+            allowed_scopes.as_deref(),
+            5,
+        )
+        .unwrap_or_default();
+    let suspended_tasks_count = suspended_task_reminders.len();
+    if !suspended_task_reminders.is_empty() {
+        let header = if use_thai {
+            format!(
+                "\n\n### งานที่ถูกพักค้างไว้และรอการกลับมาสานต่อ / Pullback ({suspended_tasks_count} งาน)\n"
+            )
+        } else {
+            format!(
+                "\n\n### Suspended / Interrupted Tasks Ready for Pullback ({suspended_tasks_count})\n"
+            )
+        };
+        let mut block = header;
+        for rem in &suspended_task_reminders {
+            let cp = rem
+                .checkpoint_summary
+                .as_deref()
+                .map(|c| format!(" — {}", truncate_chars(c, 120)))
+                .unwrap_or_default();
+            let _ = writeln!(
+                block,
+                "- [{}] {} (agent={}, pending_steps={}){}",
+                rem.task_id, rem.title, rem.agent_id, rem.pending_steps_count, cp
+            );
+        }
+        append_section_within_budget(&mut rendered_markdown, &block, MAX_START_CHARS);
+    }
+
     Ok(BrainStartBriefing {
         scope: effective_scope,
         standing_rules,
@@ -370,6 +410,8 @@ where
         top_knowledge_gaps,
         stale_derived_count,
         stale_derived_warnings,
+        suspended_tasks_count,
+        suspended_task_reminders,
         instructions,
         rendered_markdown,
     })
