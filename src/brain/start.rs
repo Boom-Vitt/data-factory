@@ -2599,6 +2599,8 @@ mod tests {
             top_knowledge_gaps: Vec::new(),
             stale_derived_count: 0,
             stale_derived_warnings: Vec::new(),
+            suspended_tasks_count: 0,
+            suspended_task_reminders: Vec::new(),
             instructions: String::new(),
             rendered_markdown: String::new(),
         };
@@ -2680,6 +2682,8 @@ mod tests {
             top_knowledge_gaps: Vec::new(),
             stale_derived_count: 0,
             stale_derived_warnings: Vec::new(),
+            suspended_tasks_count: 0,
+            suspended_task_reminders: Vec::new(),
             instructions: String::new(),
             rendered_markdown: String::new(),
         };

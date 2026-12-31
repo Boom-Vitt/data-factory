@@ -1585,7 +1585,7 @@ pub fn interrupt_task(
         if let Some(reason) = interrupt_reason {
             prev.interrupt_reason = Some(reason);
         }
-        for tid in auto_temp_ids.into_iter().chain(req.pin_temp_memory_ids.into_iter()) {
+        for tid in auto_temp_ids.into_iter().chain(req.pin_temp_memory_ids) {
             let trimmed = tid.trim();
             if !trimmed.is_empty()
                 && !prev.pinned_temp_memory_ids.iter().any(|x| x == trimmed)
@@ -2554,10 +2554,10 @@ fn can_agent_view_temp_memory(
         return true;
     }
     // For Subtree visibility, descendants of the owner (or siblings under the same root) can read.
-    if item.visibility == TempMemoryVisibility::Subtree {
-        if is_ancestor_of(agents, &item.agent_id, requester_agent_id, &item.scope) {
-            return true;
-        }
+    if item.visibility == TempMemoryVisibility::Subtree
+        && is_ancestor_of(agents, &item.agent_id, requester_agent_id, &item.scope)
+    {
+        return true;
     }
     false
 }
