@@ -71,27 +71,27 @@ npx github:Boom-Vitt/panyaforge
 ---
 
 <!-- AUTO:WHATS_NEW:START -->
-## ล่าสุดใน `v0.6.1`: Cloud Delta Sync, ข้ามภาษา EN↔TH, Self-Healing & Live Telemetry
+## สรุปการเปลี่ยนแปลงในรุ่น `v0.6.1`: Cloud Delta Sync, การค้นหาข้ามภาษา EN↔TH, Self-Healing และ Live Telemetry
 
-- **ใหม่ใน `v0.6.1` (Performance & Docs Automation):** เร่งความเร็ว 8-Architecture Benchmark ขึ้น **3.58x** ด้วยการประเมินเคสแบบขนานผ่าน `rayon` (คงคะแนนและ SHA-256 fingerprint เหมือนเดิม 100%), เพิ่มระบบซิงก์ `README.md` / `README.en.md` จากซอร์สโค้ดอัตโนมัติ (`scripts/sync_readme.py` + GitHub Actions), และปรับ Rust CI แบบ lean (`[profile.ci-test]` + `lld` + PR path scoping) ลดเวลารัน CI ลงกว่า 2 เท่า
-- **Cloud & Multi-Machine Second Brain (Cursor Delta Sync + Auto-Bootstrap):** ซิงก์ความจำข้ามเครื่องแบบ incremental cursor (`POST /api/brain/sync/delta` และ MCP `panyaforge_sync_bundle`) พร้อมตรวจ SHA-256, ลบความลับอัตโนมัติ, เก็บแชต Antigravity/Jetski (`src/collect/mod.rs`) และสคริปต์ `scripts/panyaforge_mcp.sh` ที่โหลดไบนารีพร้อมตรวจ `SHA256SUMS.txt` แบบ fail-closed
-- **ค้นข้ามภาษา ไทย↔อังกฤษ (147 กลุ่มแนวคิด) + ย้อนเวลาความจำ (`as_of`):** ถามภาษาไทยเจอโน้ตภาษาอังกฤษ (และกลับกัน) ด้วยสะพานแนวคิด `xl:<concept>` ใน Rust ล้วนระดับ sub-millisecond รองรับ auto-discover embedding ในเครื่อง (Ollama / LM Studio / vLLM) และย้อนดูความจริง ณ เวลาใดก็ได้ผ่าน `valid_from` / `valid_until` / `as_of`
-- **Autonomous Brain Health & Self-Healing Engine (Zero-LLM):** คำนวณคะแนนสุขภาพสมอง `0–100` (เกรด `A–F`), ตรวจความจำล้าสมัย (MemShift Repair Briefs), จับความขัดแย้ง EN+TH, บีบอัดความจำซ้ำโดยปกป้องกฎหลัก/ความจำที่ปักหมุด/การ์ด `Falsified`, ล้าง TTL หมดอายุ และมี `dry_run=true` ที่ไม่เขียนดิสก์เลยเป็นค่าเริ่มต้น (`POST /api/brain/heal`)
-- **หน้าเว็บ Studio Simple/Pro + แผง Live Telemetry & 1-Click Self-Updater:** โหมด Simple สะอาดตา 3 ปุ่มหลัก สลับเข้าโหมด Pro เพื่อดู Health Score, KV-cache hit ratio, คิวซ่อมความจำ MemShift แบบคลิกเดียว และปุ่มอัปเดตอัตโนมัติจาก GitHub Release (`panyaforge update`) รองรับ 2 ภาษาเต็มรูปแบบ (838/838 คีย์)
+- **การปรับปรุงประสิทธิภาพและระบบเอกสารอัตโนมัติในรุ่น `v0.6.1`:** เพิ่มความเร็วการรันชุดทดสอบเปรียบเทียบ 8 สถาปัตยกรรมขึ้น **3.58 เท่า** ด้วยการประเมินแบบขนานผ่าน `rayon` (ยังคงผลคะแนนและค่า SHA-256 fingerprint เดิมทุกประการ), เพิ่มระบบปรับปรุงเนื้อหา `README.md` และ `README.en.md` ให้สอดคล้องกับซอร์สโค้ดโดยอัตโนมัติ (`scripts/sync_readme.py` และ GitHub Actions), และปรับโครงสร้าง Rust CI (`[profile.ci-test]`, `lld` และ PR path scoping) เพื่อลดระยะเวลาการทำงานของชุดทดสอบอัตโนมัติ
+- **การซิงก์ความจำข้ามเครื่องและระบบติดตั้งอัตโนมัติ (Cursor Delta Sync & Auto-Bootstrap):** รองรับการซิงก์ข้อมูลความจำแบบเพิ่มส่วนด้วย cursor (`POST /api/brain/sync/delta` และ MCP `panyaforge_sync_bundle`) พร้อมตรวจสอบความถูกต้องด้วย SHA-256, กรองข้อมูลความลับโดยอัตโนมัติ, รวบรวมประวัติบทสนทนาจาก Antigravity/Jetski (`src/collect/mod.rs`) และมีสคริปต์ `scripts/panyaforge_mcp.sh` สำหรับดาวน์โหลดไบนารีพร้อมตรวจสอบ `SHA256SUMS.txt` แบบ fail-closed
+- **การค้นหาข้ามภาษาไทย↔อังกฤษ (147 กลุ่มแนวคิด) และการสืบค้นตามช่วงเวลา (`as_of`):** รองรับการค้นหาข้อมูลระหว่างภาษาไทยและภาษาอังกฤษผ่านดัชนีแนวคิด `xl:<concept>` ที่พัฒนาด้วย Rust ล้วนในระดับต่ำกว่ามิลลิวินาที, ค้นหาบริการ embedding ภายในเครื่องโดยอัตโนมัติ (Ollama / LM Studio / vLLM) และตรวจสอบสถานะข้อมูล ณ จุดเวลาที่ต้องการผ่าน `valid_from`, `valid_until` และ `as_of`
+- **ระบบประเมินสุขภาพและบำรุงรักษาความจำอัตโนมัติ (Zero-LLM Self-Healing Engine):** คำนวณคะแนนความสมบูรณ์ของคลังความจำ `0–100` (ระดับ `A–F`), ตรวจสอบรายการที่อ้างอิงข้อมูลล้าสมัย (MemShift Repair Briefs), ตรวจจับข้อมูลที่ขัดแย้งกันทั้งภาษาไทยและภาษาอังกฤษ, รวมรายการซ้ำโดยสงวนกฎหลัก บันทึกที่ปักหมุด และรายการ `Falsified`, ล้างรายการที่หมดอายุ TTL และกำหนดโหมด `dry_run=true` (ไม่แก้ไขข้อมูลบนดิสก์) เป็นค่าเริ่มต้นผ่าน `POST /api/brain/heal`
+- **ส่วนติดต่อผู้ใช้ Studio (โหมด Simple/Pro), แผง Live Telemetry และระบบอัปเดตอัตโนมัติ:** จัดวางโหมด Simple ให้ใช้งานได้ชัดเจนด้วยคำสั่งหลัก 3 รายการ และสามารถสลับเป็นโหมด Pro เพื่อดูคะแนนสุขภาพคลังความจำ, อัตรา KV-cache hit ratio, รายการซ่อมแซมความจำ MemShift รวมถึงอัปเดตเวอร์ชันจาก GitHub Releases (`panyaforge update`) พร้อมรองรับทั้งภาษาไทยและภาษาอังกฤษครบถ้วน (838/838 คีย์)
 
 <details>
-<summary>ดูฟีเจอร์เด่นจากรุ่นก่อนหน้า (<code>v0.5.0</code> Anti-Rot / KV-Cache / Self-Updater และ <code>v0.3.0</code> Video-to-Skill 3D Brain)</summary>
+<summary>รายละเอียดความสามารถจากรุ่นก่อนหน้า (<code>v0.5.0</code> ระบบบำรุงรักษาความจำ / KV-Cache / Self-Updater และ <code>v0.3.0</code> Video-to-Skill &amp; การจัดระดับทักษะ)</summary>
 
-### ใน `v0.5.0` (+ แกน `v0.4` KV-Cache & Concept Lineage)
-- **MemShift Stale Detection & Typed Repair:** ตรวจความจำที่อ้างอิงกฎ/ข้อมูลเก่าแบบ read-only และสั่งซ่อมแบบระบุสาเหตุชัดเจน
-- **FlexA-Mem Timeline-of-Notes + In-Place Raw Expansion:** ย่อบริบทเป็นไทม์ไลน์ประหยัด token และขยายเฉพาะโน้ตที่อนุญาตใน scope
-- **LongMemEval Abstention Gate + EN/TH Calendar Anchoring:** งดเดามั่วเมื่อหลักฐานไม่พอ (`[ABSTAIN_GUARD]`) และแปลงคำบอกเวลาสัมพัทธ์ไทย/อังกฤษเป็นวันที่ ISO โดยไม่แก้ข้อความต้นฉบับ
-- **MemLeak Selective Forgetting & SeCom Bilingual TextTiling:** กวาดล้างความจำที่รั่วไหลผ่านความสัมพันธ์ลูกโซ่ และตัดแบ่งบทสนทนาหลายหัวข้อแบบอัตโนมัติ
-- **KV-Cache-Stable Context Packer (`panyaforge-kvcache`) + Concept Lineage + 1-Click Self-Updater:** คง prefix นิ่งเพื่อประหยัด KV-cache, บันทึกทางตัน `Falsified` ไม่ให้ AI เดินซ้ำรอยเดิม, และอัปเดตไบนารีผ่าน `panyaforge update`
+### รุ่น `v0.5.0` (และแกนหลัก `v0.4` KV-Cache & Concept Lineage)
+- **MemShift Stale Detection & Typed Repair:** ตรวจสอบบันทึกความจำที่อ้างอิงกฎหรือข้อมูลเดิมแบบ read-only และสั่งซ่อมแซมโดยระบุประเภทการเปลี่ยนแปลงอย่างชัดเจน
+- **FlexA-Mem Timeline-of-Notes & Scoped Raw Expansion:** สรุปบริบทเป็นลำดับเวลาเพื่อลดการใช้โทเค็น และขยายอ่านบันทึกต้นฉบับเฉพาะรายการที่ได้รับอนุญาตในขอบเขต
+- **LongMemEval Abstention Gate & EN/TH Calendar Anchoring:** งดตอบเมื่อหลักฐานไม่เพียงพอ (`[ABSTAIN_GUARD]`) และผูกคำระบุเวลาสัมพัทธ์ทั้งภาษาไทยและภาษาอังกฤษเป็นวันที่มาตรฐาน ISO โดยไม่แก้ไขข้อความต้นฉบับ
+- **MemLeak Selective Forgetting & SeCom Bilingual TextTiling:** ตรวจสอบและลบข้อมูลที่อาจเชื่อมโยงต่อเนื่องจากการลบความจำ พร้อมแบ่งส่วนบทสนทนาหลายหัวข้อโดยอัตโนมัติ
+- **KV-Cache-Stable Context Packer (`panyaforge-kvcache`), Concept Lineage และ Self-Updater:** จัดโครงสร้าง prefix ให้คงที่เพื่อเพิ่มประสิทธิภาพ KV-cache, บันทึกแนวทางที่พิสูจน์แล้วว่าไม่ถูกต้อง (`Falsified`) เพื่อป้องกันการทดลองซ้ำ และรองรับการอัปเดตไบนารีที่ตรวจสอบ SHA-256 ผ่าน `panyaforge update`
 
-### ใน `v0.3.0`: Video-to-Skill + สมอง 3D โตตามเลเวลจริง
-- **แปลงวิดีโอเป็น `SKILL.md` ได้เลย:** รองรับ YouTube captions (`--yes`), SRT/WebVTT, transcript หรือคัดเฟรมผ่านเบราว์เซอร์โดยไม่เขียนไฟล์ภาพดิบลงดิสก์ เลือกใช้ AI ที่ต่ออยู่แล้วหรือ **Paxa** (`bridges/paxa_bridge.py`)
-- **สมอง 3D Living Cortex (`Lv.0–Lv.3`):** กักกันคำสั่งอันตรายใน `Lv.0`, ร่างจากคลิปนอก `Lv.1` (`0.6x`), SOP ที่เชื่อถือได้ `Lv.2` (`1.0x`), และใช้งานจริงผ่านแล้ว `Lv.3` ด้วยปุ่ม `✓ Worked` / `✗ Outdated`
+### รุ่น `v0.3.0`: Video-to-Skill และการจัดระดับทักษะตามหลักฐานการใช้งาน
+- **การสกัดขั้นตอนจากวิดีโอเป็น `SKILL.md`:** รองรับการนำเข้าจากคำบรรยาย YouTube (`--yes`), ไฟล์ SRT/WebVTT, ข้อความถอดเสียง หรือการคัดเลือกเฟรมภาพในหน่วยความจำผ่านเบราว์เซอร์โดยไม่เขียนไฟล์ภาพดิบลงดิสก์ สามารถใช้โมเดล AI ที่เชื่อมต่ออยู่หรือ **Paxa** (`bridges/paxa_bridge.py`)
+- **การจัดระดับทักษะ Living Cortex (`Lv.0–Lv.3`):** กักกันคำสั่งที่อาจไม่ปลอดภัยในระดับ `Lv.0`, ฉบับร่างจากแหล่งภายนอกระดับ `Lv.1` (`0.6x`), ขั้นตอนมาตรฐานที่เชื่อถือได้ระดับ `Lv.2` (`1.0x`) และระดับ `Lv.3` ที่ผ่านการตรวจสอบจากการใช้งานจริงผ่านสถานะ `✓ Worked` / `✗ Outdated`
 
 </details>
 <!-- AUTO:WHATS_NEW:END -->
@@ -126,19 +126,19 @@ npx github:Boom-Vitt/panyaforge
 
 <!-- AUTO:CLI_COMMANDS:START -->
 ```bash
-panyaforge                               # เปิดหน้าเว็บ Studio + MCP (/mcp) + OpenAI API (/v1)
-panyaforge install --all-clients         # เชื่อม MCP เข้าแอป AI ทุกตัวในเครื่อง
-panyaforge collect                       # เก็บประวัติแชตจาก Claude / Codex / Cursor / Gemini / Antigravity เข้าสมอง
-panyaforge search "docker compose"       # ค้นหาข้ามแชต โน้ต และโค้ด
-panyaforge rag query "ราคาล่าสุด" --mode hybrid   # ค้นแบบ Hybrid + GraphRAG + EN↔TH
-panyaforge doctor                        # ตรวจสุขภาพระบบและสถานะการเชื่อมต่อทั้งหมด
-panyaforge update --check                # เช็กและอัปเดตเป็น GitHub Release ล่าสุด (ตรวจ SHA-256)
+panyaforge                               # เปิด PanyaForge Studio พร้อมเซิร์ฟเวอร์ MCP (/mcp) และ OpenAI API (/v1)
+panyaforge install --all-clients         # เชื่อมต่อเซิร์ฟเวอร์ MCP กับแอปพลิเคชัน AI ที่ตรวจพบในเครื่อง
+panyaforge collect                       # รวบรวมประวัติบทสนทนาจาก Claude / Codex / Cursor / Gemini / Antigravity
+panyaforge search "docker compose"       # ค้นหาข้ามบทสนทนา บันทึก และซอร์สโค้ด
+panyaforge rag query "ราคาล่าสุด" --mode hybrid   # สืบค้นแบบ Hybrid RAG, GraphRAG และข้ามภาษา EN↔TH
+panyaforge doctor                        # ตรวจสอบความพร้อมของระบบและสถานะการเชื่อมต่อทั้งหมด
+panyaforge update --check                # ตรวจสอบหรืออัปเดตจาก GitHub Releases ล่าสุด (ยืนยัน SHA-256)
 ```
 
 <details>
-<summary>ดูคำสั่ง CLI ทั้งหมด 26 คำสั่ง (ดึงจาก <code>src/main.rs</code> อัตโนมัติ)</summary>
+<summary>รายการคำสั่ง CLI ทั้งหมด 26 คำสั่ง (ซิงก์อัตโนมัติจาก <code>src/main.rs</code>)</summary>
 
-| คำสั่ง | หน้าที่ |
+| คำสั่ง | คำอธิบาย |
 | --- | --- |
 | `panyaforge collect` | Collect local AI coding agent transcripts into the store and refresh dashboard |
 | `panyaforge import` | Import ChatGPT, Claude.ai, ShareGPT, ChatML, Alpaca, or JSONL exports |
@@ -186,27 +186,27 @@ panyaforge update --check                # เช็กและอัปเด�
 
 <!-- AUTO:TECH_SPECS:START -->
 <details>
-<summary>สำหรับสาย Dev &amp; รายละเอียดเชิงลึก (<code>v0.6.1</code> · 62 MCP Tools · 12 OpenAI Models · 15 Fine-Tuning · 9 Serving Engines · คู่มือ 16 บท)</summary>
+<summary>สำหรับนักพัฒนาและรายละเอียดเชิงเทคนิค (<code>v0.6.1</code> · 62 MCP Tools · 12 OpenAI Models · 15 Fine-Tuning · 9 Serving Engines · คู่มือ 16 ฉบับ)</summary>
 
-### สถานะโค้ดล่าสุด (อัปเดตอัตโนมัติจากซอร์สโค้ด)
+### ข้อมูลจำเพาะจากซอร์สโค้ดปัจจุบัน (ซิงก์อัตโนมัติ)
 
-| มิติ | ค่าจริงจากโค้ดล่าสุด |
+| รายการ | ข้อมูลที่ตรวจสอบจากซอร์สโค้ด |
 | --- | --- |
-| **เวอร์ชันปัจจุบัน** | `v0.6.1` (`Cargo.toml` & `package.json`, ใช้ 22 Rust runtime crates) |
+| **เวอร์ชันปัจจุบัน** | `v0.6.1` (`Cargo.toml` และ `package.json`, ใช้ 22 Rust runtime crates) |
 | **MCP Surface** | **62 Tools** (12 core + 50 brain) · **31 Static Resources** (+5 URI Templates) · **19 Prompts** |
 | **OpenAI-Compatible Proxy** | **12 Virtual Models** (`panyaforge-brain`, `panyaforge-rag`, `panyaforge-graphrag`, `panyaforge-graph-local`, `panyaforge-graph-global`, `panyaforge-agentic`, `panyaforge-raptor`, `panyaforge-architect`, `panyaforge-budget`, `panyaforge-hippo`, `panyaforge-prospective`, `panyaforge-kvcache`) + `panyaforge-local-hash-256` |
-| **AI Clients ที่รองรับ** | **9 แอปแบบ 1-Click Auto-Connect** (Claude Code, Claude Desktop, Codex, Gemini CLI, Cursor, Windsurf, Antigravity, Zed, OpenCode) · **12 แอปผ่าน `mcp-config`** |
+| **AI Clients ที่รองรับ** | **9 ไคลเอนต์แบบเชื่อมต่ออัตโนมัติ** (Claude Code, Claude Desktop, Codex, Gemini CLI, Cursor, Windsurf, Antigravity, Zed, OpenCode) · **12 ไคลเอนต์ผ่าน `mcp-config`** |
 | **CLI & HTTP API** | **26 CLI Subcommands** · **172 HTTP/SSE/MCP Routes** |
-| **Cross-Lingual & Web Studio** | **147 กลุ่มแนวคิด EN↔TH** (`xl:<concept>`) · **9 Web Studio JS Modules** · **838/838 คีย์แปล TH↔EN** |
+| **Cross-Lingual & Web Studio** | **147 กลุ่มแนวคิด EN↔TH** (`xl:<concept>`) · **9 Web Studio JS Modules** · **838/838 คีย์ภาษา TH↔EN** |
 | **Model Foundry** | **15 Fine-Tuning Paradigms** (LoRA, QLoRA, DoRA, Full · 9 Backends: MLX, TRL, Unsloth, LLaMA-Factory, Axolotl, torchtune, veRL, DeepSpeed, MS-Swift) · **9 Serving Engines** (vLLM, SGLang, TensorRT-LLM, MLX, llama.cpp, Ollama, ExLlamaV2, ONNX GenAI, OpenVINO) |
-| **ชุดทดสอบอัตโนมัติ** | **43 Rust Integration Suites** (`tests/*.rs`) + Python/Node Security & Compat Suites |
+| **ชุดทดสอบอัตโนมัติ** | **43 Rust Integration Suites** (`tests/*.rs`) และชุดทดสอบ Python/Node ด้านความปลอดภัยและความเข้ากันได้ |
 
-### ภาพรวมสถาปัตยกรรมเชิงลึกในไบนารี Rust ตัวเดียว
-- **Second Brain & Neuro-Hippocampal GraphRAG:** Bipartite Dual-Graph + Synonymy, Recognition Memory, Dual-Seeded PPR, Bi-Temporal `valid_from`/`valid_until`/`as_of` Time-Travel, Hebbian Plasticity (LTP/LTD + Ebbinghaus decay), Wave-2 Inhibitory PPR, Prospective Prefetch, Deterministic Citation Verifier, AST Code Impact
-- **v0.4–v0.6 Anti-Rot, Cross-Lingual & Self-Healing:** KV-Cache-Stable Stratified Packer (`panyaforge-kvcache`), Surprise-Gated Memory & Concept Lineage (`Falsified` dead-ends), MemShift Stale Repair, FlexA-Mem Timeline/Expansion, LongMemEval Calibrated Abstention + EN/TH Calendar Anchoring, MemLeak Correlation Forgetting, SeCom Bilingual TextTiling, Cursor Delta Sync, 147 EN↔TH Concept Groups, และ Zero-LLM Autonomous Self-Healing Engine
-- **Model Foundry:** สังเคราะห์ชุดข้อมูล 6 แทร็กจากความจำจริง, RAGAS Eval, โหลดโมเดล HuggingFace พร้อม SHA-256 resume, และ thin Python bridges (`bridges/`)
+### ภาพรวมสถาปัตยกรรมภายในไบนารี Rust
+- **Second Brain & Neuro-Hippocampal GraphRAG:** Bipartite Dual-Graph + Synonymy, Recognition Memory, Dual-Seeded PPR, Bi-Temporal `valid_from`/`valid_until`/`as_of` Time-Travel, Hebbian Plasticity (LTP/LTD + Ebbinghaus decay), Wave-2 Inhibitory PPR, Prospective Prefetch, Deterministic Citation Verifier และ AST Code Impact
+- **v0.4–v0.6 Memory Maintenance, Cross-Lingual & Self-Healing:** KV-Cache-Stable Stratified Packer (`panyaforge-kvcache`), Surprise-Gated Memory & Concept Lineage (`Falsified` records), MemShift Stale Repair, FlexA-Mem Timeline/Expansion, LongMemEval Calibrated Abstention + EN/TH Calendar Anchoring, MemLeak Correlation Forgetting, SeCom Bilingual TextTiling, Cursor Delta Sync, 147 EN↔TH Concept Groups และ Zero-LLM Deterministic Self-Healing Engine
+- **Model Foundry:** การสังเคราะห์ชุดข้อมูล 6 แนวทางจากคลังความจำ, การประเมินผลด้วย RAGAS, การดาวน์โหลดโมเดลจาก HuggingFace พร้อมการตรวจสอบ SHA-256 และรองรับการดาวน์โหลดต่อ รวมถึงตัวเชื่อมต่อ Python (`bridges/`)
 
-### คู่มือเจาะลึกทั้งหมด (16 บท)
+### เอกสารคู่มือเชิงเทคนิคทั้งหมด (16 ฉบับ)
 - [Beyond-Paper Architecture](docs/BEYOND_PAPER_ARCHITECTURE.md)
 - [Second Brain & Universal MCP Hub](docs/SECOND_BRAIN_MCP.md)
 - [Hybrid RAG & Knowledge Graph (GraphRAG)](docs/HYBRID_RAG_AND_GRAPHRAG.md)
@@ -218,18 +218,18 @@ panyaforge update --check                # เช็กและอัปเด�
 - [Fine-Tuning Guide](docs/FINETUNING_GUIDE.md)
 - [Multi-Platform Serving Guide](docs/MULTI_PLATFORM_SERVING.md)
 - [HuggingFace Hub Guide](docs/HUGGINGFACE_HUB.md)
-- **คู่มือภาษาไทยฉบับกระชับ:** [คู่มือสมอง AI (Second Brain)](docs/brain.md) · [คู่มือเชื่อมต่อ AI Agents](docs/agents.md) · [คู่มือเก็บ ค้น และส่งออกบทสนทนา](docs/conversations.md) · [คู่มือเก็บ Corpus และ License Gate](docs/corpus.md) · [คู่มือตั้งสมองบน VPS](docs/vps.md)
+- **คู่มือภาษาไทย:** [คู่มือระบบความจำกลาง (Second Brain)](docs/brain.md) · [คู่มือการเชื่อมต่อ AI Agents](docs/agents.md) · [คู่มือการจัดเก็บ ค้นหา และส่งออกบทสนทนา](docs/conversations.md) · [คู่มือการจัดการ Corpus และ License Gate](docs/corpus.md) · [คู่มือการติดตั้งบน VPS](docs/vps.md)
 
-### การทดสอบ & ซิงก์ README อัตโนมัติ
+### การทดสอบและการตรวจสอบความสอดคล้องของเอกสาร
 ```bash
 cargo clippy --all-targets -- -D warnings
 cargo test --all-targets
 python3 tests/test_panyaforge_compat.py
-python3 scripts/sync_readme.py --check   # ตรวจว่า README ตรงกับโค้ดล่าสุด
+python3 scripts/sync_readme.py --check   # ตรวจสอบว่าเอกสาร README สอดคล้องกับซอร์สโค้ดปัจจุบัน
 ```
 
-### Backward Compatibility (สำหรับผู้ใช้รุ่นเก่า)
-PanyaForge รักษาความเข้ากันได้ย้อนหลัง 100% กับโฟลเดอร์ `~/.data-factory` / `~/.noseknows`, ตัวแปร `DATA_FACTORY_HOME` / `NOSEKNOWS_HOME`, ชื่อเครื่องมือ `factory_*` เดิม และสคริปต์ Python (`factory.py`, `brain.py`, `noseknows`) โดยอัตโนมัติ
+### ความเข้ากันได้ย้อนหลัง (Backward Compatibility)
+PanyaForge รองรับความเข้ากันได้ย้อนหลังกับโฟลเดอร์ `~/.data-factory` และ `~/.noseknows`, ตัวแปรสภาพแวดล้อม `DATA_FACTORY_HOME` และ `NOSEKNOWS_HOME`, ชื่อเครื่องมือ `factory_*` เดิม รวมถึงสคริปต์ Python (`factory.py`, `brain.py`, `noseknows`) โดยอัตโนมัติ
 
 </details>
 <!-- AUTO:TECH_SPECS:END -->

@@ -71,27 +71,27 @@ Running `panyaforge` opens the local Studio UI at **`http://127.0.0.1:7860`** in
 ---
 
 <!-- AUTO:WHATS_NEW:START -->
-## What's New in `v0.6.1`: Cloud Delta Sync, EN↔TH Cross-Lingual, Self-Healing & Live Telemetry
+## Release Summary (`v0.6.1`): Cloud Delta Sync, EN↔TH Cross-Lingual Retrieval, Self-Healing & Live Telemetry
 
-- **New in `v0.6.1` (Performance & Docs Automation):** **3.58x** faster 8-Architecture Benchmark via deterministic `rayon` parallel case evaluation (bit-for-bit identical metrics & SHA-256 fingerprint), automated bilingual code-to-README sync (`scripts/sync_readme.py` + GitHub Actions), and lean Rust CI (`[profile.ci-test]` + `lld` + PR path scoping) cutting CI time in half.
-- **Cloud & Multi-Machine Second Brain (Cursor Delta Sync + Auto-Bootstrap):** Incremental cursor-based memory sync (`POST /api/brain/sync/delta` & MCP `panyaforge_sync_bundle`) with SHA-256 tamper guards, secret redaction, Antigravity/Jetski transcript collection (`src/collect/mod.rs`), and fail-closed binary auto-bootstrap (`scripts/panyaforge_mcp.sh` verifying `SHA256SUMS.txt`).
-- **EN↔TH Cross-Lingual Retrieval (147 Concept Groups) + Temporal Time-Travel (`as_of`):** Sub-millisecond pure-Rust `xl:<concept>` cross-lingual indexing with loopback-only local embedding discovery (Ollama / LM Studio / vLLM), plus point-in-time historical recall via `valid_from` / `valid_until` / `as_of`.
-- **Autonomous Brain Health & Self-Healing Engine (Zero-LLM):** Deterministic `0–100` health score (`A–F` grade), MemShift stale repair briefs with live upstream snippets, bilingual EN+TH contradiction detection, near-duplicate compaction that strictly protects standing rules, pinned notes & `Falsified` dead-end cards, TTL pruning, and zero-write `dry_run=true` audits (`POST /api/brain/heal`).
-- **Minimal Simple/Pro Studio UI, Live Telemetry Panel & 1-Click Self-Updater:** Calm 3-action Simple workspace with a Pro-mode Live Telemetry & Self-Heal panel (health score, real KV-cache hit ratio, 1-click MemShift repair), 1-click GitHub Release updater (`panyaforge update`), and 100% EN↔TH i18n parity (838/838 keys).
+- **Performance & Documentation Automation (`v0.6.1`):** **3.58x** faster 8-architecture benchmark execution via deterministic `rayon` parallel case evaluation (preserving identical metrics and SHA-256 fingerprint), automated bilingual source-to-README synchronization (`scripts/sync_readme.py` and GitHub Actions), and streamlined Rust CI (`[profile.ci-test]`, `lld`, and PR path scoping) to reduce build and test latency.
+- **Multi-Machine Memory Synchronization & Bootstrap (Cursor Delta Sync):** Incremental cursor-based synchronization (`POST /api/brain/sync/delta` and MCP `panyaforge_sync_bundle`) with SHA-256 integrity verification, automatic secret redaction, Antigravity/Jetski transcript ingestion (`src/collect/mod.rs`), and fail-closed binary bootstrapping (`scripts/panyaforge_mcp.sh` verified against `SHA256SUMS.txt`).
+- **EN↔TH Cross-Lingual Retrieval (147 Concept Groups) & Bi-Temporal Queries (`as_of`):** Sub-millisecond pure-Rust `xl:<concept>` concept indexing, loopback-only local embedding endpoint discovery (Ollama, LM Studio, vLLM), and point-in-time historical retrieval via `valid_from`, `valid_until`, and `as_of`.
+- **Deterministic Health Audit & Self-Healing Engine (Zero-LLM):** Deterministic `0–100` integrity score (`A–F` grade), MemShift stale-dependency repair briefs with live upstream excerpts, bilingual EN/TH contradiction detection, near-duplicate compaction that preserves standing rules, pinned records, and `Falsified` records, TTL expiration cleanup, and read-only `dry_run=true` audits by default (`POST /api/brain/heal`).
+- **Simple/Pro Studio Interface, Live Telemetry & Verified Self-Updater:** Focused 3-action Simple mode paired with a Pro-mode Telemetry and Maintenance panel (health score, observed KV-cache hit ratio, MemShift repair queue), SHA-256-verified GitHub Release updates (`panyaforge update`), and full EN↔TH localization parity (838/838 keys).
 
 <details>
-<summary>Previous milestone highlights (<code>v0.5.0</code> Anti-Rot / KV-Cache / Self-Updater &amp; <code>v0.3.0</code> Video-to-Skill 3D Brain)</summary>
+<summary>Earlier release milestones (<code>v0.5.0</code> Memory Maintenance / KV-Cache / Self-Updater and <code>v0.3.0</code> Video-to-Skill &amp; Skill Tiers)</summary>
 
-### In `v0.5.0` (+ `v0.4` KV-Cache & Concept Lineage Core)
+### `v0.5.0` (with `v0.4` KV-Cache & Concept Lineage Core)
 - **MemShift Stale Detection & Typed Repair:** Read-only dependency drift detection with cycle-safe cascade invalidation and explicit typed repair.
-- **FlexA-Mem Timeline-of-Notes + In-Place Raw Expansion:** Compact chronological headers in KV-cache-stable Stratum 1 with fail-closed scoped expansion into Stratum 2.
-- **LongMemEval Abstention Gate + EN/TH Calendar Anchoring:** Calibrated `[ABSTAIN_GUARD]` against ungrounded answers plus non-destructive EN/TH relative-date ISO anchoring.
-- **MemLeak Selective Forgetting & SeCom Bilingual TextTiling:** Correlated leak scanning across derived/summary/overlap channels and multi-topic conversation segmentation.
-- **KV-Cache-Stable Context Packer (`panyaforge-kvcache`), Concept Lineage & 1-Click Self-Updater:** Prefix-stable context strata, `Falsified` dead-end memory cards, and SHA-256 verified `panyaforge update`.
+- **FlexA-Mem Timeline-of-Notes & Scoped Raw Expansion:** Compact chronological headers in KV-cache-stable Stratum 1 with fail-closed scoped expansion into Stratum 2.
+- **LongMemEval Abstention Gate & EN/TH Calendar Anchoring:** Calibrated abstention (`[ABSTAIN_GUARD]`) when supporting evidence is insufficient, paired with non-destructive EN/TH relative-date ISO anchoring.
+- **MemLeak Selective Forgetting & SeCom Bilingual TextTiling:** Correlated leak scanning across derived, summary, and overlap channels, plus automatic multi-topic conversation segmentation.
+- **KV-Cache-Stable Context Packer (`panyaforge-kvcache`), Concept Lineage & Self-Updater:** Prefix-stable context strata, `Falsified` records to avoid repeating disproven approaches, and SHA-256-verified updates via `panyaforge update`.
 
-### In `v0.3.0`: Video-to-Skill + Living Cortex 3D Brain
-- **Zero-Image-Disk Video Distillation:** Turn YouTube captions (`--yes`), SRT/WebVTT, transcripts, or in-memory browser keyframes into `SKILL.md` playbooks via your connected MCP/Local AI or lightweight **Paxa** (`bridges/paxa_bridge.py`).
-- **Evidence-Gated Skill Levels (`Lv.0–Lv.3`):** Quarantined safety gate (`Lv.0`), external draft (`Lv.1`, `0.6x`), trusted SOP (`Lv.2`, `1.0x`), and execution-verified plasticity (`Lv.3`) driven by `✓ Worked` / `✗ Outdated`.
+### `v0.3.0`: Video-to-Skill & Evidence-Gated Skill Tiers
+- **In-Memory Video Distillation:** Convert YouTube captions (`--yes`), SRT/WebVTT subtitles, transcripts, or in-memory browser keyframes into `SKILL.md` procedures without writing raw image frames to disk, using a connected MCP/local model or **Paxa** (`bridges/paxa_bridge.py`).
+- **Evidence-Gated Skill Tiers (`Lv.0–Lv.3`):** Quarantined safety tier (`Lv.0`), unverified external draft (`Lv.1`, `0.6x`), trusted procedure (`Lv.2`, `1.0x`), and execution-verified tier (`Lv.3`) updated via `✓ Worked` / `✗ Outdated` feedback.
 
 </details>
 <!-- AUTO:WHATS_NEW:END -->
@@ -142,17 +142,17 @@ panyaforge bridge benchmark --action run --markdown
 
 <!-- AUTO:CLI_COMMANDS:START -->
 ```bash
-panyaforge                               # Launch Studio Web UI + MCP (/mcp) + OpenAI API (/v1)
-panyaforge install --all-clients         # Auto-connect all detected AI clients
-panyaforge collect                       # Collect local AI chats (Claude, Codex, Cursor, Gemini, Antigravity)
-panyaforge search "docker compose"       # Search across chats, notes, and code
-panyaforge rag query "latest pricing" --mode hybrid
-panyaforge doctor                        # Check system health and MCP/API connectivity
-panyaforge update --check                # Check or self-update from GitHub Releases (SHA-256 verified)
+panyaforge                               # Launch Studio Web UI, MCP (/mcp), and OpenAI API (/v1)
+panyaforge install --all-clients         # Configure MCP for all detected local AI clients
+panyaforge collect                       # Ingest local AI transcripts (Claude, Codex, Cursor, Gemini, Antigravity)
+panyaforge search "docker compose"       # Search across conversations, notes, and code
+panyaforge rag query "latest pricing" --mode hybrid  # Hybrid RAG, GraphRAG, and EN↔TH retrieval
+panyaforge doctor                        # Inspect environment health and MCP/API connectivity
+panyaforge update --check                # Check for or install SHA-256-verified GitHub Releases
 ```
 
 <details>
-<summary>View all 26 CLI subcommands (auto-synced from <code>src/main.rs</code>)</summary>
+<summary>Complete reference of all 26 CLI subcommands (auto-synced from <code>src/main.rs</code>)</summary>
 
 | Command | Description |
 | --- | --- |
@@ -199,25 +199,25 @@ panyaforge update --check                # Check or self-update from GitHub Rele
 
 <!-- AUTO:TECH_SPECS:START -->
 <details>
-<summary>Deep-Dive Technical Specs &amp; All 16 Guides (<code>v0.6.1</code> · 62 MCP Tools · 12 OpenAI Models · 15 Fine-Tuning · 9 Serving Engines)</summary>
+<summary>Technical Specifications &amp; Documentation (16 Guides · <code>v0.6.1</code> · 62 MCP Tools · 12 OpenAI Models · 15 Fine-Tuning · 9 Serving Engines)</summary>
 
-### Live Codebase Snapshot (Auto-Synced from Source)
+### Codebase Inventory (Auto-Synced from Source)
 
-| Dimension | Verified from Source |
+| Component | Verified Value |
 | --- | --- |
 | **Current Version** | `v0.6.1` (`Cargo.toml` & `package.json`, 22 Rust runtime crates) |
 | **MCP Surface** | **62 Tools** (12 core + 50 brain) · **31 Static Resources** (+5 URI Templates) · **19 Prompts** |
 | **OpenAI-Compatible Proxy** | **12 Virtual Models** (`panyaforge-brain`, `panyaforge-rag`, `panyaforge-graphrag`, `panyaforge-graph-local`, `panyaforge-graph-global`, `panyaforge-agentic`, `panyaforge-raptor`, `panyaforge-architect`, `panyaforge-budget`, `panyaforge-hippo`, `panyaforge-prospective`, `panyaforge-kvcache`) + `panyaforge-local-hash-256` |
-| **Supported AI Clients** | **9 1-Click Auto-Connect** (Claude Code, Claude Desktop, Codex, Gemini CLI, Cursor, Windsurf, Antigravity, Zed, OpenCode) · **12 via `mcp-config`** |
+| **Supported AI Clients** | **9 auto-configured** (Claude Code, Claude Desktop, Codex, Gemini CLI, Cursor, Windsurf, Antigravity, Zed, OpenCode) · **12 via `mcp-config`** |
 | **CLI & HTTP API** | **26 CLI Subcommands** · **172 HTTP/SSE/MCP Routes** |
 | **Cross-Lingual & Web Studio** | **147 EN↔TH Concept Groups** (`xl:<concept>`) · **9 Web Studio JS Modules** · **838/838 EN↔TH i18n Keys** |
 | **Model Foundry** | **15 Fine-Tuning Paradigms** (LoRA, QLoRA, DoRA, Full · 9 Backends: MLX, TRL, Unsloth, LLaMA-Factory, Axolotl, torchtune, veRL, DeepSpeed, MS-Swift) · **9 Serving Engines** (vLLM, SGLang, TensorRT-LLM, MLX, llama.cpp, Ollama, ExLlamaV2, ONNX GenAI, OpenVINO) |
 | **Automated Verification** | **43 Rust Integration Suites** (`tests/*.rs`) + Python & Node Security/Compat Suites |
 
-- **Architecture:** Pure-Rust Neuro-Hippocampal Dual-Graph + Synonymy, Recognition Memory, Dual-Seeded PPR, Bi-Temporal `valid_from`/`valid_until`/`as_of` Time-Travel, Hebbian Plasticity (LTP/LTD + Ebbinghaus decay), Wave-2 Inhibitory PPR, Prospective Prefetch, Deterministic Citation Verifier, AST Code Impact, KV-Cache-Stable Stratified Packer (`panyaforge-kvcache`), Surprise-Gated Memory & Concept Lineage (`Falsified` dead-ends), MemShift Stale Repair, FlexA-Mem Timeline/Expansion, LongMemEval Calibrated Abstention + EN/TH Calendar Anchoring, MemLeak Selective Forgetting, SeCom Bilingual TextTiling, Cursor Delta Sync, and Autonomous Self-Healing Engine.
+- **Architecture:** Pure-Rust Neuro-Hippocampal Dual-Graph + Synonymy, Recognition Memory, Dual-Seeded PPR, Bi-Temporal `valid_from`/`valid_until`/`as_of` Time-Travel, Hebbian Plasticity (LTP/LTD + Ebbinghaus decay), Wave-2 Inhibitory PPR, Prospective Prefetch, Deterministic Citation Verifier, AST Code Impact, KV-Cache-Stable Stratified Packer (`panyaforge-kvcache`), Surprise-Gated Memory & Concept Lineage (`Falsified` records), MemShift Stale Repair, FlexA-Mem Timeline/Expansion, LongMemEval Calibrated Abstention + EN/TH Calendar Anchoring, MemLeak Selective Forgetting, SeCom Bilingual TextTiling, Cursor Delta Sync, and Deterministic Self-Healing Engine.
 - **Guides (16 total):** [Beyond-Paper Architecture (Phases 1–50)](docs/BEYOND_PAPER_ARCHITECTURE.md) · [Second Brain & MCP](docs/SECOND_BRAIN_MCP.md) · [Hybrid RAG & GraphRAG](docs/HYBRID_RAG_AND_GRAPHRAG.md) · [VPS & Guest Tokens](docs/VPS_AND_GUEST_TOKENS.md) · [Brain-to-Fine-Tune Bridge](docs/BRAIN_TO_FINETUNE_BRIDGE.md) · [System Architecture](docs/ARCHITECTURE.md) · [MCP & Migration](docs/MCP_AND_MIGRATION.md) · [Pre/Post-Processing](docs/PRE_POST_PROCESSING.md) · [Fine-Tuning](docs/FINETUNING_GUIDE.md) · [Multi-Platform Serving](docs/MULTI_PLATFORM_SERVING.md) · [HuggingFace Hub](docs/HUGGINGFACE_HUB.md) · [Second Brain Guide (TH)](docs/brain.md) · [Connecting AI Agents (TH)](docs/agents.md) · [Conversations & Export (TH)](docs/conversations.md) · [Corpus & License Gate (TH)](docs/corpus.md) · [VPS Hosting Guide (TH)](docs/vps.md)
 - **Verification & README Sync:** Run `cargo test --all-targets`, `python3 tests/test_panyaforge_compat.py`, and `python3 scripts/sync_readme.py --check`.
-- **Backward Compatibility:** Fully compatible with existing `~/.data-factory` / `~/.noseknows` stores, `DATA_FACTORY_HOME` / `NOSEKNOWS_HOME`, legacy `factory_*` MCP aliases, and Python entrypoints (`factory.py`, `brain.py`, `noseknows`).
+- **Backward Compatibility:** Preserves compatibility with existing `~/.data-factory` and `~/.noseknows` stores, `DATA_FACTORY_HOME` and `NOSEKNOWS_HOME`, legacy `factory_*` MCP aliases, and Python entrypoints (`factory.py`, `brain.py`, `noseknows`).
 
 </details>
 <!-- AUTO:TECH_SPECS:END -->
