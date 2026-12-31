@@ -1,4 +1,5 @@
 pub mod belief_revision;
+pub mod audit_chain;
 pub mod blackboard;
 pub mod chunker;
 pub mod consolidate;
@@ -14,6 +15,7 @@ pub mod learn;
 pub mod lease_arbiter;
 pub mod mailbox;
 pub mod memory;
+pub mod memory_tiering;
 pub mod start;
 pub mod sync_bundle;
 pub mod tokens;
