@@ -6,6 +6,8 @@ pub mod export_noseknows;
 pub mod heal;
 pub mod ingest;
 pub mod learn;
+pub mod lease_arbiter;
+pub mod mailbox;
 pub mod memory;
 pub mod start;
 pub mod sync_bundle;
