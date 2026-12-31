@@ -1,9 +1,11 @@
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{bail, Context, Result};
 use chrono::Utc;
+use serde_json::json;
 use std::collections::{HashMap, VecDeque};
 use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -19,6 +21,27 @@ use crate::types::{DeployConfig, DeployEngine, DetectedPythonEnv, JobStatus, Ser
 
 const HEALTH_TIMEOUT_SECS: u64 = 2;
 const LOG_CHANNEL_CAPACITY: usize = 256;
+const SERVE_EVENT_PREFIX: &str = "[PANYAFORGE_SERVE]";
+
+/// Native CLI serving command constructed directly in pure Rust (zero bridge script).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeServeCommand {
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub install_hint: &'static str,
+    pub installed: bool,
+}
+
+impl NativeServeCommand {
+    /// Full argv vector `[program, args...]`.
+    pub fn argv(&self) -> Vec<String> {
+        let mut out = Vec::with_capacity(1 + self.args.len());
+        out.push(self.program.clone());
+        out.extend(self.args.iter().cloned());
+        out
+    }
+}
 
 /// Pure-Rust async process manager for local model serving engines
 /// (`vllm`, `sglang`, `tensorrt_llm`, `mlx`, `llama_cpp`, `ollama`,
@@ -39,22 +62,336 @@ impl ServeManager {
         Self::default()
     }
 
-    /// Locate `bridges/serve_bridge.py` by checking:
-    /// 1. `./bridges/serve_bridge.py`
-    /// 2. Relative to `current_exe()` (and its parent ancestors)
-    /// 3. `CARGO_MANIFEST_DIR/bridges/serve_bridge.py`
+    /// Legacy compatibility hook — serving now runs 100% natively in pure Rust without any
+    /// external bridge script, so this always returns `None`.
     pub fn locate_serve_bridge() -> Option<PathBuf> {
-        let cwd = env::current_dir().ok();
-        let exe_dir = env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.to_path_buf()));
-        let manifest_dir = option_env!("CARGO_MANIFEST_DIR").map(PathBuf::from);
-        locate_serve_bridge_from(cwd.as_deref(), exe_dir.as_deref(), manifest_dir.as_deref())
+        None
     }
 
-    /// Validate bind settings, persist the serve config JSON, spawn
-    /// `bridges/serve_bridge.py --config <json> [--dry-run]` with the best
-    /// matching Python environment, and stream stdout/stderr to a log file.
+    /// Build the native CLI command, environment variables, and install metadata for `cfg`.
+    pub fn build_native_serve_command(
+        cfg: &DeployConfig,
+        venv_bin_dir: Option<&Path>,
+    ) -> NativeServeCommand {
+        let model_path = cfg.model_path.trim().to_string();
+        let adapter_path = cfg
+            .adapter_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let served_model_name = {
+            let trimmed = cfg.served_model_name.trim();
+            if trimmed.is_empty() {
+                "panyaforge-model".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let host = if cfg.host.trim().is_empty() {
+            "127.0.0.1".to_string()
+        } else {
+            cfg.host.trim().to_string()
+        };
+        let port = cfg.port;
+        let tp = cfg.tensor_parallel.max(1);
+        let mem_util = cfg.gpu_memory_utilization;
+        let max_len = cfg.max_model_len.max(1);
+        let quant_norm = normalize_token(&cfg.quantization);
+        let mut extra_env: Vec<(String, String)> = Vec::new();
+
+        match cfg.engine {
+            DeployEngine::Vllm => {
+                let resolved = resolve_cli("vllm", venv_bin_dir);
+                let installed = resolved.is_some();
+                let program = resolved.unwrap_or_else(|| "vllm".to_string());
+                let mut args = vec![
+                    "serve".to_string(),
+                    model_path.clone(),
+                    "--host".to_string(),
+                    host,
+                    "--port".to_string(),
+                    port.to_string(),
+                    "--served-model-name".to_string(),
+                    served_model_name.clone(),
+                    "--tensor-parallel-size".to_string(),
+                    tp.to_string(),
+                    "--gpu-memory-utilization".to_string(),
+                    format!("{mem_util:.2}"),
+                    "--max-model-len".to_string(),
+                    max_len.to_string(),
+                    "--enable-chunked-prefill".to_string(),
+                ];
+                if let Some(mapped_q) = map_quantization(cfg.engine, &quant_norm) {
+                    args.push("--quantization".to_string());
+                    args.push(mapped_q);
+                }
+                if cfg.enable_lora || adapter_path.is_some() {
+                    args.push("--enable-lora".to_string());
+                    if let Some(ref adapter) = adapter_path {
+                        args.push("--lora-modules".to_string());
+                        args.push(format!("{served_model_name}={adapter}"));
+                    }
+                }
+                if cfg.enable_prefix_caching {
+                    args.push("--enable-prefix-caching".to_string());
+                }
+                if is_deepseek_r1(&model_path, &served_model_name) {
+                    args.push("--enable-reasoning".to_string());
+                    args.push("--reasoning-parser".to_string());
+                    args.push("deepseek_r1".to_string());
+                }
+                if cfg.enable_tool_calling {
+                    args.push("--enable-auto-tool-choice".to_string());
+                    args.push("--tool-call-parser".to_string());
+                    args.push(infer_vllm_tool_parser(&model_path, &served_model_name).to_string());
+                }
+                NativeServeCommand {
+                    program,
+                    args,
+                    env: extra_env,
+                    install_hint: install_hint(cfg.engine),
+                    installed,
+                }
+            }
+
+            DeployEngine::Sglang => {
+                let resolved = resolve_cli("sglang", venv_bin_dir);
+                let installed = resolved.is_some();
+                let program = resolved.unwrap_or_else(|| "sglang".to_string());
+                let mut args = vec![
+                    "serve".to_string(),
+                    "--model-path".to_string(),
+                    model_path.clone(),
+                    "--host".to_string(),
+                    host,
+                    "--port".to_string(),
+                    port.to_string(),
+                    "--served-model-name".to_string(),
+                    served_model_name.clone(),
+                    "--tp".to_string(),
+                    tp.to_string(),
+                    "--context-length".to_string(),
+                    max_len.to_string(),
+                    "--mem-fraction-static".to_string(),
+                    format!("{mem_util:.2}"),
+                ];
+                if let Some(mapped_q) = map_quantization(cfg.engine, &quant_norm) {
+                    args.push("--quantization".to_string());
+                    args.push(mapped_q);
+                }
+                if let Some(ref adapter) = adapter_path {
+                    args.push("--lora-paths".to_string());
+                    args.push(format!("{served_model_name}={adapter}"));
+                }
+                if !cfg.enable_prefix_caching {
+                    args.push("--disable-radix-cache".to_string());
+                }
+                if is_deepseek_r1(&model_path, &served_model_name) {
+                    args.push("--reasoning-parser".to_string());
+                    args.push("deepseek-r1".to_string());
+                }
+                if cfg.enable_tool_calling {
+                    args.push("--tool-call-parser".to_string());
+                    args.push(infer_sglang_tool_parser(&model_path, &served_model_name).to_string());
+                }
+                NativeServeCommand {
+                    program,
+                    args,
+                    env: extra_env,
+                    install_hint: install_hint(cfg.engine),
+                    installed,
+                }
+            }
+
+            DeployEngine::TensorrtLlm => {
+                let resolved = resolve_cli("trtllm-serve", venv_bin_dir);
+                let installed = resolved.is_some();
+                let program = resolved.unwrap_or_else(|| "trtllm-serve".to_string());
+                let mut args = vec![
+                    model_path,
+                    "--host".to_string(),
+                    host,
+                    "--port".to_string(),
+                    port.to_string(),
+                ];
+                if tp > 1 {
+                    args.push("--tp_size".to_string());
+                    args.push(tp.to_string());
+                }
+                if max_len > 0 {
+                    args.push("--max_seq_len".to_string());
+                    args.push(max_len.to_string());
+                }
+                NativeServeCommand {
+                    program,
+                    args,
+                    env: extra_env,
+                    install_hint: install_hint(cfg.engine),
+                    installed,
+                }
+            }
+
+            DeployEngine::Mlx => {
+                let (program, mut args, installed) =
+                    if let Some(bin) = resolve_cli("mlx_lm.server", venv_bin_dir) {
+                        (bin, Vec::new(), true)
+                    } else if let Some(bin) = resolve_cli("mlx_lm", venv_bin_dir) {
+                        (bin, vec!["server".to_string()], true)
+                    } else {
+                        ("mlx_lm.server".to_string(), Vec::new(), false)
+                    };
+                args.extend([
+                    "--model".to_string(),
+                    model_path,
+                    "--host".to_string(),
+                    host,
+                    "--port".to_string(),
+                    port.to_string(),
+                ]);
+                if let Some(ref adapter) = adapter_path {
+                    args.push("--adapter-path".to_string());
+                    args.push(adapter.clone());
+                }
+                NativeServeCommand {
+                    program,
+                    args,
+                    env: extra_env,
+                    install_hint: install_hint(cfg.engine),
+                    installed,
+                }
+            }
+
+            DeployEngine::LlamaCpp => {
+                let resolved = resolve_cli("llama-server", venv_bin_dir);
+                let installed = resolved.is_some();
+                let program = resolved.unwrap_or_else(|| "llama-server".to_string());
+                let mut args = vec![
+                    "-m".to_string(),
+                    model_path,
+                    "--host".to_string(),
+                    host,
+                    "--port".to_string(),
+                    port.to_string(),
+                    "-c".to_string(),
+                    max_len.to_string(),
+                    "-ngl".to_string(),
+                    "99".to_string(),
+                    "--flash-attn".to_string(),
+                    "--metrics".to_string(),
+                ];
+                if !served_model_name.is_empty() {
+                    args.push("--alias".to_string());
+                    args.push(served_model_name);
+                }
+                if let Some(ref adapter) = adapter_path {
+                    args.push("--lora".to_string());
+                    args.push(adapter.clone());
+                }
+                if cfg.enable_tool_calling {
+                    args.push("--jinja".to_string());
+                }
+                NativeServeCommand {
+                    program,
+                    args,
+                    env: extra_env,
+                    install_hint: install_hint(cfg.engine),
+                    installed,
+                }
+            }
+
+            DeployEngine::Ollama => {
+                let resolved = resolve_cli("ollama", venv_bin_dir);
+                let installed = resolved.is_some();
+                let program = resolved.unwrap_or_else(|| "ollama".to_string());
+                extra_env.push(("OLLAMA_HOST".to_string(), format_host_port(&host, port)));
+                NativeServeCommand {
+                    program,
+                    args: vec!["serve".to_string()],
+                    env: extra_env,
+                    install_hint: install_hint(cfg.engine),
+                    installed,
+                }
+            }
+
+            DeployEngine::ExllamaV2 => {
+                let resolved = resolve_cli("tabbyapi", venv_bin_dir)
+                    .or_else(|| resolve_cli("exllamav2", venv_bin_dir));
+                let installed = resolved.is_some();
+                let program = resolved.unwrap_or_else(|| "tabbyapi".to_string());
+                let mut args = vec![
+                    "--host".to_string(),
+                    host,
+                    "--port".to_string(),
+                    port.to_string(),
+                    "--model-dir".to_string(),
+                    model_path,
+                    "--max-seq-len".to_string(),
+                    max_len.to_string(),
+                ];
+                if let Some(ref adapter) = adapter_path {
+                    args.push("--lora".to_string());
+                    args.push(adapter.clone());
+                }
+                NativeServeCommand {
+                    program,
+                    args,
+                    env: extra_env,
+                    install_hint: install_hint(cfg.engine),
+                    installed,
+                }
+            }
+
+            DeployEngine::OnnxGenai => {
+                let resolved = resolve_cli("onnxruntime-genai", venv_bin_dir)
+                    .or_else(|| resolve_cli("onnxruntime_genai", venv_bin_dir));
+                let installed = resolved.is_some();
+                let program = resolved.unwrap_or_else(|| "onnxruntime-genai".to_string());
+                NativeServeCommand {
+                    program,
+                    args: vec![
+                        "--model".to_string(),
+                        model_path,
+                        "--host".to_string(),
+                        host,
+                        "--port".to_string(),
+                        port.to_string(),
+                    ],
+                    env: extra_env,
+                    install_hint: install_hint(cfg.engine),
+                    installed,
+                }
+            }
+
+            DeployEngine::OpenVino => {
+                let resolved = resolve_cli("ovms", venv_bin_dir);
+                let installed = resolved.is_some();
+                let program = resolved.unwrap_or_else(|| "ovms".to_string());
+                NativeServeCommand {
+                    program,
+                    args: vec![
+                        "--rest_bind_address".to_string(),
+                        host,
+                        "--rest_port".to_string(),
+                        port.to_string(),
+                        "--source_model".to_string(),
+                        model_path,
+                        "--model_name".to_string(),
+                        served_model_name,
+                        "--task".to_string(),
+                        "text_generation".to_string(),
+                    ],
+                    env: extra_env,
+                    install_hint: install_hint(cfg.engine),
+                    installed,
+                }
+            }
+        }
+    }
+
+    /// Validate bind settings, persist the serve config JSON, and either emit a pure-Rust
+    /// `[PANYAFORGE_SERVE]` dry-run plan (zero subprocess) or spawn the native serving CLI
+    /// directly and stream stdout/stderr to `log_path`.
     pub async fn start_serve(
         &self,
         paths: &StorePaths,
@@ -66,10 +403,6 @@ impl ServeManager {
         cfg.host = host;
 
         validate_deploy_config(&cfg)?;
-
-        let bridge_path = Self::locate_serve_bridge().ok_or_else(|| {
-            anyhow!("could not locate bridges/serve_bridge.py in working dir, exe dir, or manifest dir")
-        })?;
 
         fs::create_dir_all(&paths.deployments).with_context(|| {
             format!(
@@ -89,43 +422,188 @@ impl ServeManager {
 
         let paths_for_hw = paths.clone();
         let engine = cfg.engine;
-        let python_bin = tokio::task::spawn_blocking(move || {
+        let env_bin = tokio::task::spawn_blocking(move || {
             let hw = detect_hardware(&paths_for_hw);
             select_python_for_engine(engine, &hw.detected_python_envs)
         })
         .await
         .unwrap_or_else(|_| "python3".to_string());
+        let venv_bin_dir = Path::new(&env_bin)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf);
 
-        let log_file = tokio::fs::File::create(&log_path)
+        let native_cmd = Self::build_native_serve_command(&cfg, venv_bin_dir.as_deref());
+        let argv = native_cmd.argv();
+        let openai_url = build_openai_url(cfg.engine, &cfg.host, cfg.port);
+
+        // Pure-Rust dry-run mode: directly write the [PANYAFORGE_SERVE] JSON plan into
+        // log_path and mark Completed with zero external subprocesses.
+        if dry_run {
+            let mut payload = json!({
+                "status": "dry_run",
+                "engine": cfg.engine.as_str(),
+                "command": argv,
+                "host": cfg.host,
+                "port": cfg.port,
+                "model_path": cfg.model_path,
+                "served_model_name": cfg.served_model_name,
+                "openai_url": openai_url,
+                "installed": native_cmd.installed,
+            });
+            if !native_cmd.env.is_empty() {
+                let env_map: serde_json::Map<String, serde_json::Value> = native_cmd
+                    .env
+                    .iter()
+                    .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
+                    .collect();
+                payload["env"] = serde_json::Value::Object(env_map);
+            }
+            let plan_line = format!(
+                "{SERVE_EVENT_PREFIX} {}\n",
+                serde_json::to_string(&payload)
+                    .context("failed to serialize dry-run serve plan")?
+            );
+            atomic_write(&log_path, plan_line.as_bytes())?;
+
+            let info = ServeProcessInfo {
+                id: id.clone(),
+                engine: cfg.engine.as_str().to_string(),
+                model_path: cfg.model_path.clone(),
+                host: cfg.host.clone(),
+                port: cfg.port,
+                openai_url,
+                status: JobStatus::Completed,
+                started_at: Utc::now().to_rfc3339(),
+                pid: None,
+                log_path: log_path.display().to_string(),
+                error: None,
+            };
+            {
+                let mut procs = self
+                    .inner
+                    .processes
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner());
+                procs.insert(id, info.clone());
+            }
+            return Ok(info);
+        }
+
+        let mut log_file = tokio::fs::File::create(&log_path)
             .await
             .with_context(|| format!("failed to create serve log file {}", log_path.display()))?;
 
-        let mut cmd = Command::new(&python_bin);
-        cmd.arg(&bridge_path)
-            .arg("--config")
-            .arg(&config_path)
+        // If Ollama is already listening on the configured port, report already_running cleanly.
+        if cfg.engine == DeployEngine::Ollama && is_port_open(&cfg.host, cfg.port) {
+            let line = format!(
+                "{SERVE_EVENT_PREFIX} {}\n",
+                json!({
+                    "status": "already_running",
+                    "engine": cfg.engine.as_str(),
+                    "host": cfg.host,
+                    "port": cfg.port,
+                    "openai_url": openai_url,
+                    "command": argv,
+                })
+            );
+            let _ = log_file.write_all(line.as_bytes()).await;
+            let _ = log_file.flush().await;
+
+            let info = ServeProcessInfo {
+                id: id.clone(),
+                engine: cfg.engine.as_str().to_string(),
+                model_path: cfg.model_path.clone(),
+                host: cfg.host.clone(),
+                port: cfg.port,
+                openai_url,
+                status: JobStatus::Completed,
+                started_at: Utc::now().to_rfc3339(),
+                pid: None,
+                log_path: log_path.display().to_string(),
+                error: None,
+            };
+            {
+                let mut procs = self
+                    .inner
+                    .processes
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner());
+                procs.insert(id, info.clone());
+            }
+            return Ok(info);
+        }
+
+        let starting_line = format!(
+            "{SERVE_EVENT_PREFIX} {}\n",
+            json!({
+                "status": "starting",
+                "engine": cfg.engine.as_str(),
+                "host": cfg.host,
+                "port": cfg.port,
+                "openai_url": openai_url,
+                "command": argv,
+            })
+        );
+        let _ = log_file.write_all(starting_line.as_bytes()).await;
+        let _ = log_file.flush().await;
+
+        let mut cmd = Command::new(&native_cmd.program);
+        cmd.args(&native_cmd.args)
             .env("PYTHONUNBUFFERED", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        if dry_run {
-            cmd.arg("--dry-run");
+        for (k, v) in &native_cmd.env {
+            cmd.env(k, v);
         }
 
-        let mut child = cmd.spawn().with_context(|| {
-            format!(
-                "failed to spawn serve bridge using {} {}",
-                python_bin,
-                bridge_path.display()
-            )
-        })?;
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(err) => {
+                let fail_line = format!(
+                    "{SERVE_EVENT_PREFIX} {}\n",
+                    json!({
+                        "status": "not_installed",
+                        "engine": cfg.engine.as_str(),
+                        "command": argv,
+                        "error": format!("failed to launch {}: {}", native_cmd.program, err),
+                        "install_hint": native_cmd.install_hint,
+                    })
+                );
+                let _ = log_file.write_all(fail_line.as_bytes()).await;
+                let _ = log_file.flush().await;
+                return Err(err).with_context(|| {
+                    format!(
+                        "failed to spawn native {} server using '{}' (install hint: {})",
+                        cfg.engine.as_str(),
+                        native_cmd.program,
+                        native_cmd.install_hint
+                    )
+                });
+            }
+        };
 
         let pid = child.id();
+        let running_line = format!(
+            "{SERVE_EVENT_PREFIX} {}\n",
+            json!({
+                "status": "running",
+                "engine": cfg.engine.as_str(),
+                "pid": pid,
+                "host": cfg.host,
+                "port": cfg.port,
+                "openai_url": openai_url,
+                "command": argv,
+            })
+        );
+        let _ = log_file.write_all(running_line.as_bytes()).await;
+        let _ = log_file.flush().await;
+
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
 
-        let openai_url = build_openai_url(cfg.engine, &cfg.host, cfg.port);
         let info = ServeProcessInfo {
             id: id.clone(),
             engine: cfg.engine.as_str().to_string(),
@@ -375,37 +853,153 @@ fn serve_log_path(paths: &StorePaths, id: &str) -> PathBuf {
     paths.deployments.join(format!("serve_{safe_id}.log"))
 }
 
-fn locate_serve_bridge_from(
-    cwd: Option<&Path>,
-    exe_dir: Option<&Path>,
-    manifest_dir: Option<&Path>,
-) -> Option<PathBuf> {
-    let rel = Path::new("bridges").join("serve_bridge.py");
-    let mut candidates: Vec<PathBuf> = Vec::new();
-
-    if let Some(dir) = cwd {
-        candidates.push(dir.join(&rel));
-    } else {
-        candidates.push(rel.clone());
-    }
-
-    if let Some(dir) = exe_dir {
-        for ancestor in dir.ancestors().take(5) {
-            candidates.push(ancestor.join(&rel));
+fn install_hint(engine: DeployEngine) -> &'static str {
+    match engine {
+        DeployEngine::Vllm => "pip install vllm",
+        DeployEngine::Sglang => "pip install 'sglang[all]'",
+        DeployEngine::TensorrtLlm => "pip install tensorrt_llm",
+        DeployEngine::Mlx => "pip install mlx-lm",
+        DeployEngine::LlamaCpp => {
+            "brew install llama.cpp  # or build llama-server from ggml-org/llama.cpp"
+        }
+        DeployEngine::Ollama => "Install Ollama from https://ollama.com/download",
+        DeployEngine::ExllamaV2 => {
+            "pip install exllamav2  # or install TabbyAPI for OpenAI-compatible serving"
+        }
+        DeployEngine::OnnxGenai => "pip install onnxruntime-genai",
+        DeployEngine::OpenVino => {
+            "Install OpenVINO Model Server (ovms): https://docs.openvino.ai/2024/ovms_what_is_openvino_model_server.html"
         }
     }
+}
 
-    if let Some(dir) = manifest_dir {
-        candidates.push(dir.join(&rel));
+fn normalize_token(value: &str) -> String {
+    value.trim().to_ascii_lowercase().replace('-', "_")
+}
+
+fn match_model_family(text: &str) -> Option<&'static str> {
+    let low = text.to_ascii_lowercase();
+    if low.contains("qwen") || low.contains("qwq") {
+        return Some("qwen");
     }
-
-    for candidate in candidates {
-        if candidate.is_file() {
-            return Some(fs::canonicalize(&candidate).unwrap_or(candidate));
-        }
+    if ["mistral", "mixtral", "ministral", "pixtral", "devstral"]
+        .iter()
+        .any(|tok| low.contains(tok))
+    {
+        return Some("mistral");
     }
-
+    if low.contains("llama") || low.contains("typhoon") {
+        return Some("llama3");
+    }
     None
+}
+
+fn is_deepseek_r1(model_path: &str, served_model_name: &str) -> bool {
+    let norm = format!("{model_path} {served_model_name}")
+        .to_ascii_lowercase()
+        .replace(['_', ' '], "-");
+    norm.contains("deepseek-r1") || norm.contains("r1-distill")
+}
+
+fn infer_vllm_tool_parser(model_path: &str, served_model_name: &str) -> &'static str {
+    match match_model_family(model_path).or_else(|| match_model_family(served_model_name)) {
+        Some("llama3") => "llama3_json",
+        Some("mistral") => "mistral",
+        _ => "hermes",
+    }
+}
+
+fn infer_sglang_tool_parser(model_path: &str, served_model_name: &str) -> &'static str {
+    match match_model_family(model_path).or_else(|| match_model_family(served_model_name)) {
+        Some("llama3") => "llama3",
+        Some("mistral") => "mistral",
+        _ => "qwen25",
+    }
+}
+
+fn map_quantization(engine: DeployEngine, quant: &str) -> Option<String> {
+    if matches!(quant, "" | "none" | "auto" | "full" | "bf16" | "fp16" | "fp32") {
+        return None;
+    }
+    match engine {
+        DeployEngine::Vllm | DeployEngine::Sglang => {
+            let mapped = match quant {
+                "int4_awq" | "awq" => "awq",
+                "gptq" => "gptq",
+                "fp8" => "fp8",
+                "4bit" | "bitsandbytes" => "bitsandbytes",
+                other => other,
+            };
+            Some(mapped.to_string())
+        }
+        _ => Some(quant.to_string()),
+    }
+}
+
+fn format_host_port(host: &str, port: u16) -> String {
+    let h = host.trim();
+    if h.contains(':') && !(h.starts_with('[') && h.ends_with(']')) {
+        format!("[{h}]:{port}")
+    } else {
+        format!("{h}:{port}")
+    }
+}
+
+fn is_port_open(host: &str, port: u16) -> bool {
+    let target_host = if matches!(host, "0.0.0.0" | "::" | "") {
+        "127.0.0.1"
+    } else {
+        host
+    };
+    let addr = format_host_port(target_host, port);
+    let Ok(mut addrs) = addr.to_socket_addrs() else {
+        return false;
+    };
+    let Some(sock) = addrs.next() else {
+        return false;
+    };
+    TcpStream::connect_timeout(&sock, Duration::from_millis(500)).is_ok()
+}
+
+fn resolve_cli(name: &str, venv_bin_dir: Option<&Path>) -> Option<String> {
+    if let Some(dir) = venv_bin_dir {
+        let candidate = dir.join(name);
+        if is_executable_file(&candidate) {
+            return Some(candidate.display().to_string());
+        }
+    }
+    let path_var = env::var_os("PATH")?;
+    for dir in env::split_paths(&path_var) {
+        let candidate = dir.join(name);
+        if is_executable_file(&candidate) {
+            return Some(candidate.display().to_string());
+        }
+        #[cfg(windows)]
+        {
+            let exe = dir.join(format!("{name}.exe"));
+            if exe.is_file() {
+                return Some(exe.display().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path)
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
 }
 
 fn validate_deploy_config(cfg: &DeployConfig) -> Result<()> {
@@ -604,33 +1198,116 @@ mod tests {
     }
 
     #[test]
-    fn test_locate_serve_bridge() {
-        let tmp = tempdir().unwrap();
-        let bridge_dir = tmp.path().join("bridges");
-        fs::create_dir_all(&bridge_dir).unwrap();
-        let bridge_file = bridge_dir.join("serve_bridge.py");
-        fs::write(&bridge_file, "#!/usr/bin/env python3\n").unwrap();
+    fn test_locate_serve_bridge_returns_none_in_pure_rust_mode() {
+        assert!(ServeManager::locate_serve_bridge().is_none());
+    }
 
-        let found_cwd = locate_serve_bridge_from(Some(tmp.path()), None, None);
-        assert!(found_cwd.is_some());
-        assert!(found_cwd.unwrap().ends_with("bridges/serve_bridge.py"));
+    #[test]
+    fn test_build_native_serve_commands_for_all_engines() {
+        let base = DeployConfig {
+            model_path: "Qwen/Qwen2.5-7B-Instruct".to_string(),
+            served_model_name: "panya-qwen".to_string(),
+            host: "127.0.0.1".to_string(),
+            port: 8000,
+            tensor_parallel: 2,
+            gpu_memory_utilization: 0.85,
+            max_model_len: 8192,
+            quantization: "int4_awq".to_string(),
+            enable_lora: true,
+            enable_prefix_caching: true,
+            enable_tool_calling: true,
+            adapter_path: Some("/models/lora".to_string()),
+            ..DeployConfig::default()
+        };
 
-        let nested_exe_dir = tmp.path().join("target").join("debug");
-        fs::create_dir_all(&nested_exe_dir).unwrap();
-        let found_exe = locate_serve_bridge_from(None, Some(&nested_exe_dir), None);
-        assert!(found_exe.is_some());
+        // vLLM
+        let vllm = ServeManager::build_native_serve_command(
+            &DeployConfig {
+                engine: DeployEngine::Vllm,
+                ..base.clone()
+            },
+            None,
+        );
+        assert!(vllm.program.ends_with("vllm"));
+        assert_eq!(vllm.args.first().map(String::as_str), Some("serve"));
+        assert!(vllm.args.contains(&"--quantization".to_string()));
+        assert!(vllm.args.contains(&"awq".to_string()));
+        assert!(vllm.args.contains(&"--enable-lora".to_string()));
+        assert!(vllm.args.contains(&"--enable-prefix-caching".to_string()));
+        assert!(!vllm.argv().join(" ").contains("serve_bridge.py"));
 
-        let found_manifest = locate_serve_bridge_from(None, None, Some(tmp.path()));
-        assert!(found_manifest.is_some());
+        // SGLang
+        let sglang = ServeManager::build_native_serve_command(
+            &DeployConfig {
+                engine: DeployEngine::Sglang,
+                ..base.clone()
+            },
+            None,
+        );
+        assert!(sglang.program.ends_with("sglang"));
+        assert_eq!(sglang.args.first().map(String::as_str), Some("serve"));
+        assert!(sglang.args.contains(&"--tool-call-parser".to_string()));
 
-        let empty = tempdir().unwrap();
-        assert!(locate_serve_bridge_from(Some(empty.path()), None, None).is_none());
+        // TensorRT-LLM
+        let trt = ServeManager::build_native_serve_command(
+            &DeployConfig {
+                engine: DeployEngine::TensorrtLlm,
+                ..base.clone()
+            },
+            None,
+        );
+        assert!(trt.program.ends_with("trtllm-serve"));
+        assert!(trt.args.contains(&"--tp_size".to_string()));
 
-        // Exercise the public locator directly (returns Some once bridges/serve_bridge.py exists).
-        if let Some(path) = ServeManager::locate_serve_bridge() {
-            assert!(path.is_file());
-            assert!(path.ends_with("bridges/serve_bridge.py"));
-        }
+        // MLX
+        let mlx = ServeManager::build_native_serve_command(
+            &DeployConfig {
+                engine: DeployEngine::Mlx,
+                ..base.clone()
+            },
+            None,
+        );
+        assert!(mlx.program.contains("mlx_lm"));
+        assert!(mlx.args.contains(&"--adapter-path".to_string()));
+
+        // llama.cpp
+        let llama = ServeManager::build_native_serve_command(
+            &DeployConfig {
+                engine: DeployEngine::LlamaCpp,
+                ..base.clone()
+            },
+            None,
+        );
+        assert!(llama.program.ends_with("llama-server"));
+        assert!(llama.args.contains(&"--lora".to_string()));
+        assert!(llama.args.contains(&"--jinja".to_string()));
+
+        // Ollama
+        let ollama = ServeManager::build_native_serve_command(
+            &DeployConfig {
+                engine: DeployEngine::Ollama,
+                port: 11434,
+                ..base.clone()
+            },
+            None,
+        );
+        assert!(ollama.program.ends_with("ollama"));
+        assert_eq!(ollama.args, vec!["serve".to_string()]);
+        assert_eq!(
+            ollama.env,
+            vec![("OLLAMA_HOST".to_string(), "127.0.0.1:11434".to_string())]
+        );
+
+        // OpenVINO
+        let ov = ServeManager::build_native_serve_command(
+            &DeployConfig {
+                engine: DeployEngine::OpenVino,
+                ..base
+            },
+            None,
+        );
+        assert!(ov.program.ends_with("ovms"));
+        assert!(ov.args.contains(&"--rest_port".to_string()));
     }
 
     #[test]
@@ -831,26 +1508,18 @@ mod tests {
         let mgr = ServeManager::new();
         let info = mgr.start_serve(&paths, vllm_cfg, true).await.unwrap();
         assert_eq!(info.engine, "vllm");
+        assert_eq!(info.status, JobStatus::Completed);
+        assert!(info.pid.is_none());
 
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        let mut final_status = info.status;
-        while tokio::time::Instant::now() < deadline {
-            if let Some(current) = mgr.list_serves().into_iter().find(|p| p.id == info.id) {
-                final_status = current.status;
-                if final_status != JobStatus::Running {
-                    break;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        let listed = mgr
+            .list_serves()
+            .into_iter()
+            .find(|p| p.id == info.id)
+            .expect("dry-run serve process should be tracked");
+        assert_eq!(listed.status, JobStatus::Completed);
 
         let logs = mgr.read_serve_logs(&paths, &info.id, 50).unwrap();
         let joined = logs.join("\n");
-        assert_eq!(
-            final_status,
-            JobStatus::Completed,
-            "expected dry-run serve process to complete; logs: {joined}"
-        );
         assert!(
             joined.contains("[PANYAFORGE_SERVE]"),
             "expected [PANYAFORGE_SERVE] in logs, got: {joined}"
@@ -858,6 +1527,10 @@ mod tests {
         assert!(
             joined.contains("\"dry_run\""),
             "expected \"dry_run\" in logs, got: {joined}"
+        );
+        assert!(
+            joined.contains("Qwen/Qwen2.5-7B-Instruct"),
+            "expected model_path in dry-run plan, got: {joined}"
         );
     }
 }
