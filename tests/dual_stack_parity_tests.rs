@@ -1,19 +1,23 @@
-//! Phase 36 Dual-Stack Rust ↔ Python & Packaging Parity integration tests:
-//! 1. Upstream NoseKnows version parity (`0.1.0`) and `skills/second-brain/SKILL.md`
-//!    compact line budget + Beyond-Paper MCP tool coverage.
-//! 2. `Dockerfile.panyaforge` hardening contract and `.github/workflows/test.yml`
-//!    dual-stack CI wiring.
-//! 3. `panyaforge_cli.py --help` forwarding and isolated `panyaforge doctor --json`
-//!    `beyond_paper` + `mcp_capabilities` contract.
+//! Pure Rust Single-Binary Metadata, Packaging, CLI <-> MCP Parity, and
+//! Beyond-Paper Determinism integration tests:
+//! 1. Pure Rust `Cargo.toml` metadata/version parity (`brand::VERSION`), zero
+//!    Python/JS legacy manifests, and `skills/second-brain/SKILL.md` compact line
+//!    budget + Beyond-Paper MCP tool coverage.
+//! 2. `Dockerfile.panyaforge` security hardening contract and `.github/workflows/test.yml`
+//!    Pure Rust CI wiring (`cargo clippy` + `cargo test`).
+//! 3. Compiled `panyaforge --help` / `--version` / `doctor --json` parity against
+//!    live MCP JSON-RPC (`tools/list`, `resources/list`, `prompts/list`).
 //! 4. Beyond-Paper benchmark determinism SHA-256 fingerprint and SPDX batch
 //!    zero-taint license gate parity.
 
+use panyaforge::brand;
 use panyaforge::bridge::benchmark::{
     run_beyond_paper_benchmark, verify_benchmark_determinism_fingerprint, BenchmarkConfig,
 };
 use panyaforge::config::StorePaths;
 use panyaforge::corpus::license_gate::evaluate_spdx_batch;
-use serde_json::Value;
+use panyaforge::mcp;
+use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -51,30 +55,53 @@ fn isolated_cmd(program: &str, store: &Path) -> Command {
     cmd
 }
 
+fn dummy_show(_open: bool) -> anyhow::Result<String> {
+    Ok(String::new())
+}
+
 #[test]
-fn e2e_upstream_version_parity_and_skill_line_budget() {
-    let plugin_raw = read_repo_file(".claude-plugin/plugin.json");
-    let plugin_json: Value =
-        serde_json::from_str(&plugin_raw).expect("parse .claude-plugin/plugin.json");
-    assert_eq!(
-        plugin_json["version"].as_str(),
-        Some("0.1.0"),
-        ".claude-plugin/plugin.json must preserve upstream version 0.1.0"
-    );
-
-    let pyproject = read_repo_file("pyproject.toml");
+fn e2e_pure_rust_cargo_metadata_zero_legacy_files_and_skill_line_budget() {
+    let cargo_toml = read_repo_file("Cargo.toml");
+    let expected_version_line = format!("version = \"{}\"", brand::VERSION);
     assert!(
-        pyproject
+        cargo_toml
             .lines()
-            .any(|line| line.trim() == r#"version = "0.1.0""#),
-        "pyproject.toml must preserve upstream version \"0.1.0\""
+            .any(|line| line.trim() == r#"name = "panyaforge""#),
+        "Cargo.toml must declare package name \"panyaforge\""
+    );
+    assert!(
+        cargo_toml
+            .lines()
+            .any(|line| line.trim() == expected_version_line),
+        "Cargo.toml version must match brand::VERSION ({expected_version_line})"
+    );
+    assert!(
+        cargo_toml
+            .lines()
+            .any(|line| line.trim() == r#"license = "MIT""#),
+        "Cargo.toml must declare MIT license"
+    );
+    assert!(
+        cargo_toml.contains("[[bin]]") && cargo_toml.contains("[lib]"),
+        "Cargo.toml must declare single-binary [[bin]] and [lib] targets"
     );
 
-    let factory_py = read_repo_file("factory.py");
-    assert!(
-        factory_py.contains(r#""version": "0.1.0""#),
-        "factory.py must preserve upstream MCP serverInfo version \"0.1.0\""
-    );
+    // Pure Rust purity: legacy Python/JS manifests and entrypoints must not exist.
+    for removed in [
+        "pyproject.toml",
+        "package.json",
+        "factory.py",
+        "brain.py",
+        "panyaforge_cli.py",
+        "bridges/serve_bridge.py",
+        "bridges/train_bridge.py",
+        "bridges/paxa_bridge.py",
+    ] {
+        assert!(
+            !repo_root().join(removed).exists(),
+            "legacy non-Rust file must be absent in Pure Rust repository: {removed}"
+        );
+    }
 
     let skill_md = read_repo_file("skills/second-brain/SKILL.md");
     let line_count = skill_md.lines().count();
@@ -95,7 +122,7 @@ fn e2e_upstream_version_parity_and_skill_line_budget() {
 }
 
 #[test]
-fn e2e_dockerfile_and_github_ci_dual_stack_contracts() {
+fn e2e_dockerfile_and_github_ci_pure_rust_contracts() {
     let dockerfile = read_repo_file("Dockerfile.panyaforge");
     assert!(
         dockerfile
@@ -128,14 +155,7 @@ fn e2e_dockerfile_and_github_ci_dual_stack_contracts() {
     );
 
     let ci_yml = read_repo_file(".github/workflows/test.yml");
-    for required in [
-        "cargo clippy",
-        "cargo test",
-        "node --check",
-        "test_factory.py",
-        "test_brain.py",
-        "test_panyaforge_compat.py",
-    ] {
+    for required in ["cargo clippy", "cargo test"] {
         assert!(
             ci_yml.contains(required),
             ".github/workflows/test.yml must wire '{required}'"
@@ -144,35 +164,45 @@ fn e2e_dockerfile_and_github_ci_dual_stack_contracts() {
 }
 
 #[test]
-fn e2e_python_cli_wrapper_help_and_doctor_forwarding() {
+fn e2e_pure_rust_cli_help_version_and_doctor_mcp_parity() {
     let tmp = tempdir().expect("create isolated temp dir");
     let store = tmp.path().join("store");
     fs::create_dir_all(&store).expect("create isolated store dir");
 
-    let help_output = isolated_cmd("python3", &store)
-        .current_dir(repo_root())
-        .env("PANYAFORGE_BIN", BIN)
-        .env("PANYAFORGE_NO_AUTOBUILD", "1")
-        .arg(repo_root().join("panyaforge_cli.py"))
+    // 1. Pure Rust single binary `--help` exposes core subcommands.
+    let help_output = isolated_cmd(BIN, &store)
         .arg("--help")
         .output()
-        .expect("run python3 panyaforge_cli.py --help");
-
+        .expect("run compiled panyaforge --help");
     let help_stdout = String::from_utf8_lossy(&help_output.stdout);
     let help_stderr = String::from_utf8_lossy(&help_output.stderr);
     assert!(
         help_output.status.success(),
-        "python3 panyaforge_cli.py --help failed (status={:?})\nstdout:\n{help_stdout}\nstderr:\n{help_stderr}",
+        "panyaforge --help failed (status={:?})\nstdout:\n{help_stdout}\nstderr:\n{help_stderr}",
         help_output.status
     );
     let help_combined = format!("{help_stdout}\n{help_stderr}");
     for subcmd in ["brain", "rag", "graph", "bridge"] {
         assert!(
             help_combined.contains(subcmd),
-            "panyaforge_cli.py --help missing subcommand '{subcmd}':\n{help_combined}"
+            "panyaforge --help missing subcommand '{subcmd}':\n{help_combined}"
         );
     }
 
+    // 2. Pure Rust single binary `--version` matches Cargo.toml / brand::VERSION.
+    let ver_output = isolated_cmd(BIN, &store)
+        .arg("--version")
+        .output()
+        .expect("run compiled panyaforge --version");
+    assert!(ver_output.status.success(), "panyaforge --version failed");
+    let ver_stdout = String::from_utf8_lossy(&ver_output.stdout);
+    assert!(
+        ver_stdout.contains(brand::VERSION),
+        "panyaforge --version expected '{}', got: {ver_stdout}",
+        brand::VERSION
+    );
+
+    // 3. `panyaforge doctor --json` matches live MCP surface counts & metadata.
     let doctor_output = isolated_cmd(BIN, &store)
         .args(["doctor", "--json"])
         .output()
@@ -188,6 +218,12 @@ fn e2e_python_cli_wrapper_help_and_doctor_forwarding() {
 
     let doctor_json: Value = serde_json::from_str(&doctor_stdout)
         .unwrap_or_else(|e| panic!("invalid JSON from doctor --json: {e}\n{doctor_stdout}"));
+
+    assert_eq!(
+        doctor_json["version"].as_str(),
+        Some(brand::VERSION),
+        "doctor --json version must match brand::VERSION"
+    );
 
     let beyond_paper = doctor_json["beyond_paper"]
         .as_object()
@@ -232,6 +268,60 @@ fn e2e_python_cli_wrapper_help_and_doctor_forwarding() {
     assert!(
         prompts >= 19,
         "expected mcp_capabilities.prompts >= 19, got {prompts}"
+    );
+
+    // 4. Verify strict CLI `doctor --json` <-> live MCP JSON-RPC parity.
+    let paths = StorePaths::from_root(store);
+    paths.ensure_dirs().expect("ensure store dirs");
+    let mut opened = false;
+    let mut on_show = dummy_show;
+
+    let mcp_tools = mcp::handle_request(
+        &paths,
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
+        &mut opened,
+        &mut on_show,
+    )
+    .expect("MCP tools/list reply");
+    let live_tools = mcp_tools["result"]["tools"]
+        .as_array()
+        .map(|a| a.len() as u64)
+        .expect("MCP tools/list array");
+    assert_eq!(
+        tools, live_tools,
+        "doctor --json tools count must match live MCP tools/list"
+    );
+
+    let mcp_resources = mcp::handle_request(
+        &paths,
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": "resources/list", "params": {} }),
+        &mut opened,
+        &mut on_show,
+    )
+    .expect("MCP resources/list reply");
+    let live_resources = mcp_resources["result"]["resources"]
+        .as_array()
+        .map(|a| a.len() as u64)
+        .expect("MCP resources/list array");
+    assert_eq!(
+        resources, live_resources,
+        "doctor --json resources count must match live MCP resources/list"
+    );
+
+    let mcp_prompts = mcp::handle_request(
+        &paths,
+        &json!({ "jsonrpc": "2.0", "id": 3, "method": "prompts/list", "params": {} }),
+        &mut opened,
+        &mut on_show,
+    )
+    .expect("MCP prompts/list reply");
+    let live_prompts = mcp_prompts["result"]["prompts"]
+        .as_array()
+        .map(|a| a.len() as u64)
+        .expect("MCP prompts/list array");
+    assert_eq!(
+        prompts, live_prompts,
+        "doctor --json prompts count must match live MCP prompts/list"
     );
 }
 

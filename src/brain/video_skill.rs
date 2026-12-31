@@ -425,69 +425,64 @@ pub fn approve_video_skill_draft(
     Ok((merged, node))
 }
 
-/// Locate the optional thin Python Paxa bridge (`bridges/paxa_bridge.py`), either via
-/// `PANYAFORGE_PAXA_BRIDGE` or next to the current working directory / executable.
-fn find_paxa_bridge_script() -> Option<PathBuf> {
-    if let Some(raw) = env::var_os("PANYAFORGE_PAXA_BRIDGE") {
-        let p = PathBuf::from(raw);
-        if p.is_file() {
-            return Some(p);
-        }
+/// Validate that a Paxa local service URL (`PANYAFORGE_PAXA_ASR_URL` or
+/// `PANYAFORGE_PAXA_OCR_URL`) is a clean `http://` or `https://` URL targeting
+/// strictly loopback (`127.0.0.1`, `localhost`, or `::1`) to prevent SSRF.
+pub fn validate_loopback_paxa_url(raw_url: &str, label: &str) -> Result<String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        bail!("{label} must not be empty");
     }
-    if let Ok(cwd) = env::current_dir() {
-        let candidate = cwd.join("bridges").join("paxa_bridge.py");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
+    let validated = validate_upstream_url(trimmed, false)
+        .with_context(|| format!("{label} must be a valid loopback http(s) URL"))?;
+    let parsed =
+        Url::parse(&validated).with_context(|| format!("{label} could not be parsed as a URL"))?;
+    let raw_host = parsed
+        .host_str()
+        .ok_or_else(|| anyhow!("{label} is missing a host"))?;
+    let host = raw_host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(raw_host);
+    let is_loopback = if host.eq_ignore_ascii_case("localhost") {
+        true
+    } else if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        ip.is_loopback()
+    } else {
+        false
+    };
+    if !is_loopback {
+        bail!(
+            "{label} host {host:?} is not loopback (only 127.0.0.1, localhost, and ::1 are allowed)"
+        );
     }
-    if let Ok(exe) = env::current_exe() {
-        for ancestor in exe.ancestors().skip(1).take(4) {
-            let candidate = ancestor.join("bridges").join("paxa_bridge.py");
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
-}
-
-fn find_python_binary() -> Option<PathBuf> {
-    ["python3", "python"]
-        .iter()
-        .find_map(|bin| find_binary_on_path(bin))
+    Ok(validated)
 }
 
 /// Detect optional local Tier-1 media CLI tools (`ffmpeg`, Paxa ASR, Paxa OCR) on `PATH`
-/// or configured via `PANYAFORGE_PAXA_ASR_URL` / `PANYAFORGE_PAXA_OCR_URL` /
-/// `PANYAFORGE_PAXA_BRIDGE` with `bridges/paxa_bridge.py`, reporting canonical Paxa
-/// default models (`paxalabs/paxa-poopeyasr-50m` and `wayu-ai/wayu-paxa-ocr-zero`).
+/// or configured via loopback-only `PANYAFORGE_PAXA_ASR_URL` / `PANYAFORGE_PAXA_OCR_URL`,
+/// reporting canonical Paxa default models (`paxalabs/paxa-poopeyasr-50m` and
+/// `wayu-ai/wayu-paxa-ocr-zero`). Runs 100% natively in pure Rust with zero Python bridge.
 /// Never requires Whisper or Qwen2.5-VL.
 pub fn detect_tier1_media_tools() -> Tier1Capabilities {
     let has_ffmpeg = find_binary_on_path("ffmpeg").is_some();
-    let has_bridge_python = find_paxa_bridge_script().is_some() && find_python_binary().is_some();
-    let has_explicit_bridge = env::var_os("PANYAFORGE_PAXA_BRIDGE")
-        .filter(|v| !v.is_empty())
-        .is_some()
-        && has_bridge_python;
     let has_asr_url = env::var("PANYAFORGE_PAXA_ASR_URL")
-        .map(|v| !v.trim().is_empty())
-        .unwrap_or(false)
-        && has_bridge_python;
+        .ok()
+        .as_deref()
+        .is_some_and(|u| validate_loopback_paxa_url(u, "PANYAFORGE_PAXA_ASR_URL").is_ok());
     let has_ocr_url = env::var("PANYAFORGE_PAXA_OCR_URL")
-        .map(|v| !v.trim().is_empty())
-        .unwrap_or(false)
-        && has_bridge_python;
+        .ok()
+        .as_deref()
+        .is_some_and(|u| validate_loopback_paxa_url(u, "PANYAFORGE_PAXA_OCR_URL").is_ok());
 
     let has_paxa_asr = ["paxa-asr", "paxa-poopeyasr", "paxa_asr"]
         .iter()
         .any(|bin| find_binary_on_path(bin).is_some())
-        || has_asr_url
-        || has_explicit_bridge;
+        || has_asr_url;
     let has_paxa_ocr = ["paxa-ocr", "wayu-paxa-ocr-zero", "paxa_ocr"]
         .iter()
         .any(|bin| find_binary_on_path(bin).is_some())
-        || has_ocr_url
-        || has_explicit_bridge;
+        || has_ocr_url;
 
     Tier1Capabilities {
         has_ffmpeg,
@@ -820,7 +815,7 @@ pub async fn ingest_video_skill(
             if local_path.is_file() {
                 let tier1 = detect_tier1_media_tools();
                 if tier1.has_ffmpeg && tier1.has_paxa_asr {
-                    match extract_local_media_via_paxa(local_path) {
+                    match extract_local_media_via_paxa(local_path).await {
                         Ok(text) if !text.trim().is_empty() => {
                             raw_transcript = Some(text);
                         }
@@ -1587,78 +1582,297 @@ fn decode_html_entities(input: &str) -> String {
 }
 
 // ============================================================================
-// Optional Tier-1 Media Tools (ffmpeg + Paxa ASR/OCR)
+// Optional Tier-1 Media Tools (Native ffmpeg + Paxa CLI / Loopback HTTP)
 // ============================================================================
 
-fn extract_local_media_via_paxa(media_path: &Path) -> Result<String> {
-    let ffmpeg = find_binary_on_path("ffmpeg")
-        .ok_or_else(|| anyhow!("ffmpeg not found on PATH"))?;
+async fn extract_local_media_via_paxa(media_path: &Path) -> Result<String> {
+    let ffmpeg =
+        find_binary_on_path("ffmpeg").ok_or_else(|| anyhow!("ffmpeg not found on PATH"))?;
     let direct_asr = ["paxa-asr", "paxa-poopeyasr", "paxa_asr"]
         .iter()
         .find_map(|bin| find_binary_on_path(bin));
-    let bridge_pair = if direct_asr.is_none() {
-        find_python_binary().zip(find_paxa_bridge_script())
+    let loopback_asr_url = if direct_asr.is_none() {
+        match env::var("PANYAFORGE_PAXA_ASR_URL") {
+            Ok(raw) if !raw.trim().is_empty() => {
+                Some(validate_loopback_paxa_url(&raw, "PANYAFORGE_PAXA_ASR_URL")?)
+            }
+            _ => None,
+        }
     } else {
         None
     };
-    if direct_asr.is_none() && bridge_pair.is_none() {
+
+    if direct_asr.is_none() && loopback_asr_url.is_none() {
         bail!(
-            "Paxa ASR CLI or bridges/paxa_bridge.py ({PAXA_DEFAULT_ASR_MODEL}) not found"
+            "Paxa ASR CLI or loopback PANYAFORGE_PAXA_ASR_URL ({PAXA_DEFAULT_ASR_MODEL}) not configured"
         );
     }
 
     let wav_guard = TempPathGuard::new("panyaforge-media", "wav");
-    let ff_out = Command::new(&ffmpeg)
-        .args(["-y", "-i"])
-        .arg(media_path)
-        .args(["-vn", "-ac", "1", "-ar", "16000", "-f", "wav"])
-        .arg(wav_guard.path())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .context("failed to spawn ffmpeg for audio extraction")?;
+    let wav_path = wav_guard.path().to_path_buf();
+    let media_owned = media_path.to_path_buf();
+    let ff_out = tokio::task::spawn_blocking(move || {
+        Command::new(&ffmpeg)
+            .args(["-y", "-i"])
+            .arg(&media_owned)
+            .args(["-vn", "-ac", "1", "-ar", "16000", "-f", "wav"])
+            .arg(&wav_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .context("failed to spawn ffmpeg for audio extraction")
+    })
+    .await
+    .context("ffmpeg worker panicked")??;
 
     if !ff_out.status.success() {
         bail!("ffmpeg failed with status {}", ff_out.status);
     }
 
-    let asr_out = if let Some(paxa_asr) = direct_asr {
-        Command::new(&paxa_asr)
-            .arg("--model")
-            .arg(PAXA_DEFAULT_ASR_MODEL)
-            .arg(wav_guard.path())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .context("failed to spawn Paxa ASR CLI")?
-    } else if let Some((python_bin, bridge_script)) = bridge_pair {
-        Command::new(&python_bin)
-            .arg(&bridge_script)
-            .arg("asr")
-            .arg(wav_guard.path())
-            .arg("--model")
-            .arg(PAXA_DEFAULT_ASR_MODEL)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .context("failed to spawn bridges/paxa_bridge.py for Paxa ASR")?
-    } else {
-        unreachable!()
-    };
+    if let Some(paxa_asr) = direct_asr {
+        let wav_for_cli = wav_guard.path().to_path_buf();
+        let asr_out = tokio::task::spawn_blocking(move || {
+            Command::new(&paxa_asr)
+                .arg("--model")
+                .arg(PAXA_DEFAULT_ASR_MODEL)
+                .arg(&wav_for_cli)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output()
+                .context("failed to spawn Paxa ASR CLI")
+        })
+        .await
+        .context("Paxa ASR CLI worker panicked")??;
 
-    if !asr_out.status.success() {
-        let stderr = String::from_utf8_lossy(&asr_out.stderr);
-        bail!(
-            "Paxa ASR failed with status {}: {}",
-            asr_out.status,
-            stderr.trim()
-        );
+        if !asr_out.status.success() {
+            let stderr = String::from_utf8_lossy(&asr_out.stderr);
+            bail!(
+                "Paxa ASR failed with status {}: {}",
+                asr_out.status,
+                stderr.trim()
+            );
+        }
+        return Ok(String::from_utf8_lossy(&asr_out.stdout).into_owned());
     }
 
-    Ok(String::from_utf8_lossy(&asr_out.stdout).into_owned())
+    let asr_url = loopback_asr_url.expect("checked loopback_asr_url above");
+    transcribe_audio_via_paxa_http(wav_guard.path(), &asr_url, PAXA_DEFAULT_ASR_MODEL).await
+}
+
+/// Transcribe a local WAV file via a strictly loopback OpenAI-compatible
+/// `/v1/audio/transcriptions` endpoint (`PANYAFORGE_PAXA_ASR_URL`) in pure Rust.
+pub async fn transcribe_audio_via_paxa_http(
+    wav_path: &Path,
+    endpoint: &str,
+    model: &str,
+) -> Result<String> {
+    let validated_base = validate_loopback_paxa_url(endpoint, "PANYAFORGE_PAXA_ASR_URL")?;
+    let target_url = build_paxa_asr_endpoint(&validated_base);
+    let audio_bytes = tokio::fs::read(wav_path)
+        .await
+        .with_context(|| format!("failed to read WAV audio {}", wav_path.display()))?;
+    let safe_name = sanitize_multipart_filename(
+        wav_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("audio.wav"),
+    );
+
+    let boundary = format!("----PanyaForgePaxaBoundary{}", Uuid::new_v4().simple());
+    let mut body = Vec::with_capacity(audio_bytes.len() + 512);
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{model}\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\nverbose_json\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{safe_name}\"\r\nContent-Type: audio/wav\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(&audio_bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(180))
+        .build()
+        .context("failed to build HTTP client for Paxa ASR")?;
+
+    let mut req_builder = client
+        .post(&target_url)
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(body);
+    if let Some(api_key) = safe_paxa_api_key()? {
+        req_builder = req_builder.bearer_auth(api_key);
+    }
+
+    let resp = req_builder
+        .send()
+        .await
+        .context("failed calling loopback Paxa ASR HTTP endpoint")?;
+    if !resp.status().is_success() {
+        bail!("loopback Paxa ASR endpoint returned HTTP {}", resp.status());
+    }
+
+    let raw = read_bounded_response_text(resp, MAX_REMOTE_FETCH_BYTES).await?;
+    Ok(parse_paxa_asr_response(&raw))
+}
+
+/// Run frame OCR on a validated in-memory base64 `data:image/...` URL via a strictly
+/// loopback OpenAI-compatible `/v1/chat/completions` endpoint (`PANYAFORGE_PAXA_OCR_URL`)
+/// in pure Rust (zero disk writes, zero Python).
+pub async fn ocr_keyframe_via_paxa_http(
+    data_url: &str,
+    endpoint: &str,
+    model: &str,
+) -> Result<String> {
+    validate_keyframe_data_url(data_url)?;
+    let validated_base = validate_loopback_paxa_url(endpoint, "PANYAFORGE_PAXA_OCR_URL")?;
+    let target_url = build_paxa_ocr_endpoint(&validated_base);
+
+    let payload = json!({
+        "model": model,
+        "temperature": 0.1,
+        "stream": false,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "Transcribe all visible Thai/English text, commands, and UI labels verbatim."
+                    },
+                    {
+                        "type": "image_url",
+                        "image_url": { "url": data_url }
+                    }
+                ]
+            }
+        ]
+    });
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(180))
+        .build()
+        .context("failed to build HTTP client for Paxa OCR")?;
+
+    let mut req_builder = client.post(&target_url).json(&payload);
+    if let Some(api_key) = safe_paxa_api_key()? {
+        req_builder = req_builder.bearer_auth(api_key);
+    }
+
+    let resp = req_builder
+        .send()
+        .await
+        .context("failed calling loopback Paxa OCR HTTP endpoint")?;
+    if !resp.status().is_success() {
+        bail!("loopback Paxa OCR endpoint returned HTTP {}", resp.status());
+    }
+
+    let raw = read_bounded_response_text(resp, MAX_REMOTE_FETCH_BYTES).await?;
+    let body: Value =
+        serde_json::from_str(&raw).context("loopback Paxa OCR returned invalid JSON")?;
+    Ok(body
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string())
+}
+
+fn build_paxa_asr_endpoint(base: &str) -> String {
+    let trimmed = base.trim_end_matches('/');
+    if trimmed.ends_with("/audio/transcriptions") {
+        trimmed.to_string()
+    } else if trimmed.ends_with("/v1") {
+        format!("{trimmed}/audio/transcriptions")
+    } else {
+        format!("{trimmed}/v1/audio/transcriptions")
+    }
+}
+
+fn build_paxa_ocr_endpoint(base: &str) -> String {
+    let trimmed = base.trim_end_matches('/');
+    if trimmed.ends_with("/chat/completions") {
+        trimmed.to_string()
+    } else if trimmed.ends_with("/v1") {
+        format!("{trimmed}/chat/completions")
+    } else {
+        format!("{trimmed}/v1/chat/completions")
+    }
+}
+
+fn sanitize_multipart_filename(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_control())
+        .map(|c| match c {
+            '"' | '\\' => '_',
+            other => other,
+        })
+        .collect()
+}
+
+fn safe_paxa_api_key() -> Result<Option<String>> {
+    let Ok(raw) = env::var("PANYAFORGE_PAXA_API_KEY") else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().any(char::is_control) {
+        bail!("PANYAFORGE_PAXA_API_KEY must not contain control characters");
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+fn parse_paxa_asr_response(raw: &str) -> String {
+    let Ok(val) = serde_json::from_str::<Value>(raw) else {
+        return raw.trim().to_string();
+    };
+    if let Some(segments) = val.get("segments").and_then(Value::as_array) {
+        let mut lines = Vec::new();
+        for seg in segments {
+            let text = seg
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if text.is_empty() {
+                continue;
+            }
+            let start = seg
+                .get("start")
+                .and_then(Value::as_f64)
+                .filter(|f| f.is_finite() && *f >= 0.0)
+                .unwrap_or(0.0);
+            let total = start as u64;
+            lines.push(format!("[{:02}:{:02}] {text}", total / 60, total % 60));
+        }
+        if !lines.is_empty() {
+            return lines.join("\n");
+        }
+    }
+    val.get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string()
 }
 
 fn find_binary_on_path(binary: &str) -> Option<PathBuf> {
@@ -2879,5 +3093,161 @@ mod tests {
             data_url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=".to_string(),
         }])
         .is_ok());
+    }
+
+    #[test]
+    fn test_validate_loopback_paxa_url_ssrf_guard() {
+        for good in [
+            "http://127.0.0.1:8001",
+            "http://127.0.0.1:8001/v1",
+            "http://localhost:8002/v1",
+            "http://[::1]:8003",
+            "https://127.0.0.1:8443/v1",
+        ] {
+            assert!(
+                validate_loopback_paxa_url(good, "TEST_PAXA_URL").is_ok(),
+                "expected loopback URL to be allowed: {good}"
+            );
+        }
+
+        for bad in [
+            "",
+            "   ",
+            "http://169.254.169.254/latest/meta-data",
+            "http://0.0.0.0:8001",
+            "https://evil.example.com/v1",
+            "http://localhost.evil.com:8001",
+            "http://10.0.0.5:8001",
+            "http://192.168.1.2:8001",
+            "http://user:pass@127.0.0.1:8001",
+            "ftp://127.0.0.1:8001",
+            "http://127.0.0.1:8001/v1?token=secret",
+            "http://127.0.0.1:8001\r\nX-Injected: 1",
+        ] {
+            assert!(
+                validate_loopback_paxa_url(bad, "TEST_PAXA_URL").is_err(),
+                "expected non-loopback or unsafe URL to be rejected: {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_paxa_http_endpoints_and_asr_response_parsing() {
+        assert_eq!(
+            build_paxa_asr_endpoint("http://127.0.0.1:8001"),
+            "http://127.0.0.1:8001/v1/audio/transcriptions"
+        );
+        assert_eq!(
+            build_paxa_asr_endpoint("http://127.0.0.1:8001/v1/"),
+            "http://127.0.0.1:8001/v1/audio/transcriptions"
+        );
+        assert_eq!(
+            build_paxa_asr_endpoint("http://127.0.0.1:8001/v1/audio/transcriptions"),
+            "http://127.0.0.1:8001/v1/audio/transcriptions"
+        );
+
+        assert_eq!(
+            build_paxa_ocr_endpoint("http://127.0.0.1:8002"),
+            "http://127.0.0.1:8002/v1/chat/completions"
+        );
+        assert_eq!(
+            build_paxa_ocr_endpoint("http://127.0.0.1:8002/v1"),
+            "http://127.0.0.1:8002/v1/chat/completions"
+        );
+
+        let verbose = r#"{"segments":[{"start":5.2,"text":"ติดตั้ง cargo test"},{"start":65.0,"text":"Verify output"}]}"#;
+        assert_eq!(
+            parse_paxa_asr_response(verbose),
+            "[00:05] ติดตั้ง cargo test\n[01:05] Verify output"
+        );
+
+        let simple = r#"{"text":"  plain transcript  "}"#;
+        assert_eq!(parse_paxa_asr_response(simple), "plain transcript");
+
+        assert_eq!(parse_paxa_asr_response("raw text fallback"), "raw text fallback");
+    }
+
+    #[tokio::test]
+    async fn test_pure_rust_paxa_asr_and_ocr_loopback_http_roundtrip() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let dir = tempdir().expect("tempdir");
+        let wav_path = dir.path().join("sample.wav");
+        fs::write(&wav_path, b"RIFF0000WAVEfmt ").expect("write dummy wav");
+
+        // 1. Ephemeral loopback mock server for ASR (/v1/audio/transcriptions)
+        let asr_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind asr");
+        let asr_addr = asr_listener.local_addr().expect("asr addr");
+        let asr_server = tokio::spawn(async move {
+            let (mut sock, _) = asr_listener.accept().await.expect("accept asr");
+            let mut buf = vec![0u8; 4096];
+            let n = sock.read(&mut buf).await.expect("read req");
+            let req_text = String::from_utf8_lossy(&buf[..n]);
+            assert!(req_text.contains("POST /v1/audio/transcriptions HTTP/1.1"));
+            assert!(req_text.contains("multipart/form-data"));
+            let body = r#"{"segments":[{"start":12.0,"text":"รัน cargo test"}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.expect("write resp");
+        });
+
+        let transcript = transcribe_audio_via_paxa_http(
+            &wav_path,
+            &format!("http://{asr_addr}"),
+            PAXA_DEFAULT_ASR_MODEL,
+        )
+        .await
+        .expect("loopback ASR http");
+        asr_server.await.expect("asr server join");
+        assert_eq!(transcript, "[00:12] รัน cargo test");
+
+        // 2. Ephemeral loopback mock server for OCR (/v1/chat/completions)
+        let ocr_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ocr");
+        let ocr_addr = ocr_listener.local_addr().expect("ocr addr");
+        let ocr_server = tokio::spawn(async move {
+            let (mut sock, _) = ocr_listener.accept().await.expect("accept ocr");
+            let mut buf = vec![0u8; 4096];
+            let n = sock.read(&mut buf).await.expect("read ocr req");
+            let req_text = String::from_utf8_lossy(&buf[..n]);
+            assert!(req_text.contains("POST /v1/chat/completions HTTP/1.1"));
+            let body = r#"{"choices":[{"message":{"content":"cargo test --all-targets"}}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.expect("write ocr resp");
+        });
+
+        let data_url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        let ocr_text = ocr_keyframe_via_paxa_http(
+            data_url,
+            &format!("http://{ocr_addr}"),
+            PAXA_DEFAULT_FRAME_OCR_MODEL,
+        )
+        .await
+        .expect("loopback OCR http");
+        ocr_server.await.expect("ocr server join");
+        assert_eq!(ocr_text, "cargo test --all-targets");
+
+        // 3. Reject non-loopback endpoints before any HTTP request is issued.
+        assert!(transcribe_audio_via_paxa_http(
+            &wav_path,
+            "http://169.254.169.254/v1",
+            PAXA_DEFAULT_ASR_MODEL
+        )
+        .await
+        .is_err());
+        assert!(ocr_keyframe_via_paxa_http(
+            data_url,
+            "https://evil.example.com/v1",
+            PAXA_DEFAULT_FRAME_OCR_MODEL
+        )
+        .await
+        .is_err());
     }
 }

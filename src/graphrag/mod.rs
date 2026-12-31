@@ -5,15 +5,19 @@
 //! retrieval, entity neighborhood and shortest-path traversal, and
 //! Mermaid/GraphML exports.
 
+pub mod causal_reasoner;
 pub mod code_impact;
 pub mod community;
 pub mod concept_lineage;
+pub mod entity_canonicalizer;
 pub mod extractor;
 pub mod graph;
+pub mod graph_diff;
 pub mod hippo;
 pub mod lineage;
 pub mod patch;
 pub mod search;
+pub mod symbol_graph;
 pub mod temporal;
 
 pub use code_impact::{

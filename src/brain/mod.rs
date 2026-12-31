@@ -1,12 +1,26 @@
+pub mod belief_revision;
+pub mod audit_chain;
 pub mod blackboard;
 pub mod chunker;
 pub mod consolidate;
+pub mod episodic_replay;
+pub mod drift_guard;
+pub mod contradiction_matrix;
 pub mod exclude;
 pub mod export_noseknows;
+pub mod goal_dag;
 pub mod heal;
 pub mod ingest;
 pub mod learn;
+pub mod lease_arbiter;
+pub mod mailbox;
+pub mod maintenance_scheduler;
 pub mod memory;
+pub mod memory_tiering;
+pub mod policy_firewall;
+pub mod merkle_sync;
+pub mod metrics_slo;
+pub mod skill_registry;
 pub mod start;
 pub mod sync_bundle;
 pub mod tokens;
@@ -14,6 +28,8 @@ pub mod types;
 pub mod video_skill;
 pub mod watcher;
 pub mod workflows;
+pub mod working_ring;
+pub mod workspace;
 
 pub use blackboard::{
     blackboard_path, list_blackboard, list_blackboard_scoped, post_blackboard,
@@ -81,6 +97,20 @@ pub use watcher::{
 pub use workflows::{
     detect_knowledge_gaps_scoped, mine_recurring_workflows_scoped, GapCategory, KnowledgeGap,
     KnowledgeGapReport, MinedWorkflow, RecurringErrorFix, WorkflowMiningReport,
+};
+pub use workspace::{
+    check_topic_drift_scoped, checkpoint_task, clear_temp_memories, complete_agent, complete_task,
+    get_task_stack_scoped, interrupt_task, list_suspended_task_reminders_scoped,
+    promote_temp_memory, read_temp_memories_scoped, register_agent, resume_task, start_task,
+    workspace_overview_scoped, workspace_path, write_temp_memory, AgentCompleteRequest,
+    AgentCompleteResult, AgentRecord, AgentRegisterRequest, AgentRegisterResult, AgentStatus,
+    AgentTreeNode, DriftLevel, DriftRecommendedAction, OwnershipConflict, PullbackBriefing,
+    SuspendedTaskReminder, TaskCheckpointRequest, TaskCompleteRequest, TaskCompleteResult,
+    TaskFrame, TaskFrameStatus, TaskInterruptRequest, TaskInterruptResult, TaskPriority,
+    TaskResumeRequest, TaskStackView, TaskStartRequest, TaskStep, TaskStepStatus,
+    TempMemoryClearRequest, TempMemoryClearResult, TempMemoryItem, TempMemoryKind,
+    TempMemoryPromoteRequest, TempMemoryPromoteResult, TempMemoryReadQuery, TempMemoryVisibility,
+    TempMemoryWriteRequest, TopicDriftAssessment, TopicDriftRequest, WorkspaceOverview,
 };
 
 use self::types::{

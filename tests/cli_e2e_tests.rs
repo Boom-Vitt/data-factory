@@ -2888,24 +2888,20 @@ fn e2e_cli_phase31_studio_v4_static_export_and_doctor() {
         static_html.contains("<!DOCTYPE html>") || static_html.contains("<!doctype html>"),
         "static index.html must begin with an HTML doctype"
     );
-    assert!(
-        static_html.contains("window.__PF_LIVE_MODE__ = false"),
-        "static index.html must set window.__PF_LIVE_MODE__ = false"
-    );
-    assert!(
-        static_html.contains("PF.governance") || static_html.contains("studio_governance"),
-        "static index.html must bundle web/studio_governance.js"
-    );
-    assert!(
-        static_html.contains("PF.beyondPaper") || static_html.contains("studio_beyond_paper"),
-        "static index.html must bundle web/studio_beyond_paper.js"
-    );
-
     let static_lower = static_html.to_ascii_lowercase();
     assert_eq!(
+        static_lower.matches("<script").count(),
+        0,
+        "Pure Rust SSR static index.html must contain ZERO <script tags"
+    );
+    assert_eq!(
         static_lower.matches("</script").count(),
-        2,
-        "static index.html must contain exactly 2 closing script tags (no script breakout)"
+        0,
+        "Pure Rust SSR static index.html must contain ZERO closing script tags"
+    );
+    assert!(
+        static_html.contains("<svg"),
+        "Pure Rust SSR static index.html must render inline SVG"
     );
     assert_eq!(
         static_lower.matches("</style").count(),

@@ -514,9 +514,9 @@ fn test_v06_mcp_e2e_temporal_crosslingual_heal_and_tool_count_contract() {
     .unwrap_err();
     assert!(ro_imp_err.to_ascii_lowercase().contains("forbidden"));
 
-    // 5. Rendered Web Studio HTML includes studio_telemetry.js and preserves 2-<script> invariant.
+    // 5. Rendered Web Studio HTML uses Pure Rust SSR with zero <script> tags and inline SVG.
     let html = panyaforge::ui::render_live_app(&paths);
     assert!(html.contains("brain-telemetry-panel"));
-    assert!(html.contains("PF.telemetry"));
-    assert_eq!(html.matches("<script").count(), 2);
+    assert!(html.contains("<svg"));
+    assert_eq!(html.to_ascii_lowercase().matches("<script").count(), 0);
 }
