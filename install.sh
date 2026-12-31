@@ -249,7 +249,7 @@ if [ "$DOWNLOADED" = "0" ]; then
     cargo install --git "https://github.com/$REPO.git" --bin panyaforge --locked --root "$HOME/.local"
   else
     log_err "Could not download verified prebuilt binary and 'cargo' fallback is unavailable."
-    log_err "Install Rust (https://rustup.rs) or run: npx github:$REPO"
+    log_err "Install Rust (https://rustup.rs) or run: npx panyaforge"
     exit 1
   fi
 fi

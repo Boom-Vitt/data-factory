@@ -53,7 +53,7 @@ panyaforge
 
 **หรือรันผ่าน npm / npx (ดาวน์โหลดไบนารีจาก GitHub Release พร้อมตรวจสอบ SHA-256):**
 ```bash
-npx github:Boom-Vitt/panyaforge
+npx panyaforge
 ```
 
 *(หรือดาวน์โหลดไฟล์ไบนารีพร้อม `SHA256SUMS.txt` ได้โดยตรงจาก [GitHub Releases](https://github.com/Boom-Vitt/panyaforge/releases/latest) — รองรับ macOS ARM64/Intel, Linux x64/ARM64 และ Windows x64 · อัปเดตเวอร์ชันใหม่ได้ด้วยคำสั่ง `panyaforge update`)*

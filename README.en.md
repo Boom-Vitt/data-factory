@@ -53,7 +53,7 @@ panyaforge
 
 **Or run via npm / npx (downloads the SHA-256 verified GitHub Release):**
 ```bash
-npx github:Boom-Vitt/panyaforge
+npx panyaforge
 ```
 
 *(Prebuilt binaries with `SHA256SUMS.txt` for macOS ARM64/Intel, Linux x64/ARM64, and Windows x64 are published on [GitHub Releases](https://github.com/Boom-Vitt/panyaforge/releases/latest). Update later with `panyaforge update`.)*

@@ -5105,9 +5105,9 @@
       '  -d \'{"model":"panyaforge-brain","messages":[{"role":"user","content":"สรุปกฎโปรเจกต์ทั้งหมด"}]}\'';
     const npxCmd =
       '# Install & launch Studio + MCP + API in 1 command\n' +
-      'npx github:Boom-Vitt/panyaforge\n\n' +
+      'npx panyaforge\n\n' +
       '# Or install globally once\n' +
-      'npm install -g github:Boom-Vitt/panyaforge && panyaforge\n\n' +
+      'npm install -g panyaforge && panyaforge\n\n' +
       '# Streamable HTTP MCP Endpoint\n' +
       mcpUrl;
     box.innerHTML =

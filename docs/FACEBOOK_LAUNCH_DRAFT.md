@@ -56,9 +56,9 @@
 
 ```bash
 # วิธีที่ 1: ผ่าน npm / npx (ง่ายสุด!)
-npm install -g github:Boom-Vitt/panyaforge
+npm install -g panyaforge
 panyaforge
-# หรือรันทันทีไม่ต้องลงเครื่อง: npx github:Boom-Vitt/panyaforge
+# หรือรันทันทีไม่ต้องลงเครื่อง: npx panyaforge
 
 # วิธีที่ 2: ผ่าน CLI 1 บรรทัด (macOS / Linux)
 curl -fsSL https://raw.githubusercontent.com/Boom-Vitt/panyaforge/main/install.sh | sh
@@ -87,7 +87,7 @@ panyaforge
 🌟 **ต่อได้ทุกค่าย**: Claude Code, Codex, Gemini CLI, Cursor, Windsurf, Local AI ผ่าน MCP ครบ 62 Tools
 🔒 **ส่วนตัว 100%**: ข้อมูลทุกบรรทัดอยู่บนเครื่องคุณ ลบ API Key/ความลับอัตโนมัติ
 
-💎 ติดตั้งง่ายแค่ `npm i -g github:Boom-Vitt/panyaforge && panyaforge` (หรือ `npx github:Boom-Vitt/panyaforge`) — โหลดฟรีที่ GitHub:
+💎 ติดตั้งง่ายแค่ `npm i -g panyaforge && panyaforge` (หรือ `npx panyaforge`) — โหลดฟรีที่ GitHub:
 👉 https://github.com/Boom-Vitt/panyaforge
 
 อยากให้ทำคลิปสอนตั้งค่าแบบจับมือทำ Step-by-Step ไหมครับ? พิมพ์ **"อยากดู"** ไว้ใต้โพสต์ได้เลย! 👇

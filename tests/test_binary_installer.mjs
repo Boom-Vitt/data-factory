@@ -371,7 +371,7 @@ test('install.sh verifies SHA256SUMS, blocks tampering/symlinks/traversal, and i
     fs.writeFileSync(archivePath, validTar);
     const noSums = runInstaller({ PANYAFORGE_NO_CARGO_FALLBACK: '1' });
     assert.notEqual(noSums.status, 0);
-    assert.match(noSums.stderr, /npx github:Boom-Vitt\/panyaforge/);
+    assert.match(noSums.stderr, /npx panyaforge/);
     assert.equal(fs.existsSync(installedBin), false);
 
     // 5. Missing asset entry in SHA256SUMS.txt fails closed immediately (no cargo fallback)
@@ -417,7 +417,7 @@ test('install.sh verifies SHA256SUMS, blocks tampering/symlinks/traversal, and i
   }
 });
 
-test('install.ps1 enforces SHA-256 + zip safety and user docs use github: npx specifier', () => {
+test('install.ps1 enforces SHA-256 + zip safety and user docs reference npx panyaforge', () => {
   const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
   const ps1 = fs.readFileSync(path.join(repoRoot, 'install.ps1'), 'utf8');
 
@@ -427,8 +427,7 @@ test('install.ps1 enforces SHA-256 + zip safety and user docs use github: npx sp
   assert.match(ps1, /ExternalAttributes/);
   assert.match(ps1, /ReparsePoint/);
   assert.match(ps1, /Tls12/);
-  assert.match(ps1, /npx github:\$Repo/);
-  assert.doesNotMatch(ps1, /npx panyaforge\b/);
+  assert.match(ps1, /npx panyaforge\b/);
 
   for (const rel of [
     'README.md',
@@ -436,13 +435,12 @@ test('install.ps1 enforces SHA-256 + zip safety and user docs use github: npx sp
     'install.sh',
     'install.ps1',
     'web/studio_brain.js',
-    'docs/FACEBOOK_LAUNCH_DRAFT.md',
   ]) {
     const content = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
-    assert.doesNotMatch(
+    assert.match(
       content,
-      /\b(?:npx|npm\s+(?:i|install)\s+-g)\s+panyaforge\b/,
-      `${rel} must not instruct bare npm registry package 'panyaforge'; use github:Boom-Vitt/panyaforge`
+      /\bnpx panyaforge\b/,
+      `${rel} should document 'npx panyaforge'`
     );
   }
 });

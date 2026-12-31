@@ -200,7 +200,7 @@ try {
       & cargo install --git "https://github.com/$Repo.git" --bin panyaforge --locked
       $Installed = $true
     } else {
-      throw "[panyaforge] Could not download verified prebuilt binary and 'cargo' fallback is unavailable. Install Rust from https://rustup.rs or run: npx github:$Repo"
+      throw "[panyaforge] Could not download verified prebuilt binary and 'cargo' fallback is unavailable. Install Rust from https://rustup.rs or run: npx panyaforge"
     }
   }
 } finally {
