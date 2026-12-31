@@ -1,3 +1,4 @@
+pub mod audit_chain;
 pub mod blackboard;
 pub mod chunker;
 pub mod consolidate;
@@ -7,6 +8,7 @@ pub mod heal;
 pub mod ingest;
 pub mod learn;
 pub mod memory;
+pub mod memory_tiering;
 pub mod start;
 pub mod sync_bundle;
 pub mod tokens;
