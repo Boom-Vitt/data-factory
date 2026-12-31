@@ -29,4 +29,5 @@ pub mod sync_readme;
 pub mod trainer;
 pub mod types;
 pub mod ui;
+pub mod ui_visuals;
 pub mod updater;
