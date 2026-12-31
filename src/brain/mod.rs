@@ -7,6 +7,7 @@ pub mod heal;
 pub mod ingest;
 pub mod learn;
 pub mod memory;
+pub mod metrics_slo;
 pub mod start;
 pub mod sync_bundle;
 pub mod tokens;
